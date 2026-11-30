@@ -18,26 +18,25 @@ type Decision = {
   operation: z.infer<typeof operationSchema>["operation"];
   memoryId: string | null;
 };
-type Mem0Model = {
+export type Mem0Model = {
   extract(messages: readonly string[]): unknown | Promise<unknown>;
   embed(text: string): readonly number[] | Promise<readonly number[]>;
   classify(fact: string, candidates: readonly Candidate[]): unknown | Promise<unknown>;
 };
 
-export async function runMem0WriteBaseline(input: unknown, model: Mem0Model) {
-  const { candidateLimit } = optionsSchema.parse(input);
-  const benchmark = buildMemoryBenchmark();
+type Session = ReturnType<typeof buildMemoryBenchmark>["projects"][number]["sessions"][number];
+type EmbeddedMemory = { memory: Memory; vector: number[] };
+type Snapshot = { sessionId: string; decisions: Decision[]; entries: EmbeddedMemory[] };
+
+export function createMem0Replay(model: Mem0Model, candidateLimit: number) {
   const embed = createBaselineEmbedder((text) => model.embed(text));
-  const projects: {
-    projectId: string;
-    sessions: { sessionId: string; decisions: Decision[]; memories: Memory[] }[];
-  }[] = [];
   let nextId = 1;
 
-  for (const project of benchmark.projects) {
-    const active = new Map<string, { memory: Memory; vector: number[] }>();
-    const sessions: (typeof projects)[number]["sessions"] = [];
-    for (const session of project.sessions) {
+  function createProject() {
+    const active = new Map<string, EmbeddedMemory>();
+    const snapshots: Snapshot[] = [];
+
+    async function ingest(session: Session): Promise<Snapshot> {
       const messages = Object.freeze(session.messages.map(({ text }) => text));
       const facts = extractedFacts.parse(await model.extract(messages));
       const decisions: Decision[] = [];
@@ -73,13 +72,39 @@ export async function runMem0WriteBaseline(input: unknown, model: Mem0Model) {
         }
         decisions.push({ fact, operation: decision.operation, memoryId });
       }
-      sessions.push({
-        sessionId: session.id,
-        decisions,
-        memories: [...active.values()].map(({ memory }) => memory),
-      });
+      return { sessionId: session.id, decisions, entries: [...active.values()] };
     }
-    projects.push({ projectId: project.id, sessions });
+
+    return {
+      // Each call supplies a prefix of this project's ordered sessions.
+      async through(sessions: readonly Session[]) {
+        for (const session of sessions.slice(snapshots.length)) {
+          snapshots.push(await ingest(session));
+        }
+        return snapshots[sessions.length - 1];
+      },
+      records() {
+        return snapshots.map(({ sessionId, decisions, entries }) => ({
+          sessionId,
+          decisions,
+          memories: entries.map(({ memory }) => memory),
+        }));
+      },
+    };
+  }
+
+  return { embed, createProject };
+}
+
+export async function runMem0WriteBaseline(input: unknown, model: Mem0Model) {
+  const { candidateLimit } = optionsSchema.parse(input);
+  const benchmark = buildMemoryBenchmark();
+  const replay = createMem0Replay(model, candidateLimit);
+  const projects = [];
+  for (const project of benchmark.projects) {
+    const writer = replay.createProject();
+    await writer.through(project.sessions);
+    projects.push({ projectId: project.id, sessions: writer.records() });
   }
 
   return { schemaVersion: 1, datasetId: benchmark.datasetId, candidateLimit, projects };

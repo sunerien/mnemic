@@ -125,9 +125,29 @@ Update and deletion targets must appear in the retrieved candidate set.
 The runner validates adapter results and rejects malformed facts or
 decisions. Each decision takes effect before processing the next fact.
 
-The report stores decisions and a snapshot of active memories after each
-session. An evaluator can look up the snapshot at the question's
-`untilSessionId`. The active index only holds current facts during the
-replay. The snapshots belong to the offline evaluation artifact. Answer
-generation from these snapshots and comparative scoring remain separate
-work.
+The write report stores decisions and a snapshot of active memories after
+each session. The active index only holds current facts during the replay.
+The snapshots belong to the offline evaluation artifact.
+
+### Answering benchmark questions
+
+`runMem0Baseline` in `apps/server/scripts/context-baselines.ts` combines the
+write and answer adapters. It takes `candidateLimit` for write-time lookup,
+`topK` for question retrieval, `inputTokenBudget`, and optional
+`questionIds`. Set the generation and embedding models consistently with
+the other baselines.
+
+For each question, replay advances only as far as `untilSessionId`. The
+runner reuses earlier cutoff snapshots when the dataset order revisits
+them. It ranks active facts at the question's cutoff by cosine similarity
+and sends their texts through the shared answer prompt. The effective time
+in the question is part of that prompt. Updates replace earlier fact text
+in the active index, so historical questions can expose gaps in that
+baseline.
+
+Each row records the cutoff, selected memory IDs and their source session
+IDs. Resolve the memory IDs against that cutoff's snapshot in
+`writeReplay` to recover the exact selected facts. The shared token budget
+still applies. A `context-overflow` row records the planned selection and
+skips generation, so its memories were not delivered. Live provider runs,
+comparative scoring and cost reporting remain separate work.
