@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createBaselineEmbedder, rankByCosine } from "./baseline-embeddings.js";
+import { createMem0Replay, type Mem0Model } from "./mem0-write-baseline.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 
 const prompt = "Answer from the provided project history. If the evidence is insufficient, say so.";
@@ -29,22 +30,36 @@ const vectorOptions = baselineOptions.extend({ topK: z.number().int().positive()
 
 type Baseline = "no-memory" | "sliding-window" | "full-context" | "vector-memory";
 type Session = ReturnType<typeof buildMemoryBenchmark>["projects"][number]["sessions"][number];
-type Context = readonly [Baseline, readonly Session[]];
+type ContextRefs = { sessionIds: string[] } & (
+  { baseline: Baseline } | { baseline: "mem0-style"; untilSessionId: string; memoryIds: string[] }
+);
+type Context = ContextRefs & { history: Message[] };
 type VectorModel = ContextModel & {
   embed(text: string): readonly number[] | Promise<readonly number[]>;
 };
 
-type ResultRow = {
-  questionId: string;
-  baseline: Baseline;
-  sessionIds: string[];
-  inputTokens: number;
-} & ({ status: "answered"; answer: string } | { status: "context-overflow" });
+type ResultRow = ContextRefs & { questionId: string; inputTokens: number } & (
+    { status: "answered"; answer: string } | { status: "context-overflow" }
+  );
+
+function sessionContext(baseline: Baseline, sessions: readonly Session[]): Context {
+  return {
+    baseline,
+    sessionIds: sessions.map((session) => session.id),
+    history: sessions.flatMap((session) =>
+      session.messages.map(({ speaker, text }) => ({ role: speaker, content: text })),
+    ),
+  };
+}
 
 async function runBaselines(
   options: z.infer<typeof baselineOptions>,
   model: ContextModel,
-  contextsFor: (visible: readonly Session[], question: string) => Context[] | Promise<Context[]>,
+  contextsFor: (
+    visible: readonly Session[],
+    question: string,
+    projectId: string,
+  ) => Context[] | Promise<Context[]>,
 ) {
   const benchmark = buildMemoryBenchmark();
   const cases = benchmark.projects.flatMap((project) =>
@@ -62,12 +77,10 @@ async function runBaselines(
     const cutoff = project.sessions.findIndex((session) => session.id === question.untilSessionId);
     if (cutoff < 0) throw Error("UNKNOWN_BENCHMARK_CUTOFF");
     const visible = project.sessions.slice(0, cutoff + 1);
-    for (const [baseline, sessions] of await contextsFor(visible, question.text)) {
+    for (const { history, ...refs } of await contextsFor(visible, question.text, project.id)) {
       const inputMessages: Message[] = [
         { role: "system", content: prompt },
-        ...sessions.flatMap((session) =>
-          session.messages.map(({ speaker, text }) => ({ role: speaker, content: text })),
-        ),
+        ...history,
         { role: "user", content: question.text },
       ];
       const messages = Object.freeze(inputMessages.map((message) => Object.freeze(message)));
@@ -78,8 +91,7 @@ async function runBaselines(
 
       const row = {
         questionId: question.id,
-        baseline,
-        sessionIds: sessions.map((session) => session.id),
+        ...refs,
         inputTokens,
       };
       if (inputTokens > options.inputTokenBudget) {
@@ -102,9 +114,9 @@ async function runBaselines(
 export async function runContextBaselines(input: unknown, model: ContextModel) {
   const options = contextOptions.parse(input);
   const report = await runBaselines(options, model, (visible) => [
-    ["no-memory", []],
-    ["sliding-window", visible.slice(-options.windowSessionCount)],
-    ["full-context", visible],
+    sessionContext("no-memory", []),
+    sessionContext("sliding-window", visible.slice(-options.windowSessionCount)),
+    sessionContext("full-context", visible),
   ]);
   return { ...report, windowSessionCount: options.windowSessionCount };
 }
@@ -130,7 +142,42 @@ export async function runVectorMemoryBaseline(input: unknown, model: VectorModel
       .slice(0, options.topK)
       .sort((a, b) => a.index - b.index)
       .map(({ index }) => visible[index]!);
-    return [["vector-memory", selected]];
+    return [sessionContext("vector-memory", selected)];
   });
   return { ...report, topK: options.topK };
+}
+
+const mem0Options = vectorOptions.extend({ candidateLimit: z.number().int().positive().safe() });
+
+export async function runMem0Baseline(input: unknown, model: ContextModel & Mem0Model) {
+  const options = mem0Options.parse(input);
+  const replay = createMem0Replay(model, options.candidateLimit);
+  const projects = new Map<string, ReturnType<typeof replay.createProject>>();
+  const report = await runBaselines(options, model, async (visible, question, projectId) => {
+    let writer = projects.get(projectId);
+    if (!writer) {
+      writer = replay.createProject();
+      projects.set(projectId, writer);
+    }
+    const snapshot = await writer.through(visible);
+    if (!snapshot) throw Error("UNKNOWN_BENCHMARK_CUTOFF");
+
+    const selected = snapshot.entries.length
+      ? rankByCosine(await replay.embed(question), snapshot.entries).slice(0, options.topK)
+      : [];
+    return [
+      {
+        baseline: "mem0-style",
+        untilSessionId: snapshot.sessionId,
+        memoryIds: selected.map(({ memory }) => memory.id),
+        sessionIds: [...new Set(selected.map(({ memory }) => memory.sourceSessionId))],
+        history: selected.map(({ memory }) => ({ role: "user", content: memory.text })),
+      },
+    ];
+  });
+  const writeReplay = [...projects].map(([projectId, writer]) => ({
+    projectId,
+    sessions: writer.records(),
+  }));
+  return { ...report, candidateLimit: options.candidateLimit, topK: options.topK, writeReplay };
 }
