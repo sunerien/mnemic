@@ -76,6 +76,25 @@ failure rejects the run. Preserve the model version and generation
 parameters alongside the eventual report.
 
 Offline tests execute all three paths with an injected adapter. The runner
-prepares answer artifacts for later grading. Provider wiring, measured
-billing, vector memory and Mem0-style write-time classification remain
-separate work.
+prepares answer artifacts for later grading.
+
+## Vector memory baseline
+
+`runVectorMemoryBaseline` uses the same dataset, prompts, input budget and
+answer adapter as the context baselines. Set `topK` to the maximum number
+of retrieved sessions and supply an `embed(text)` method with a consistent
+model and vector dimension.
+
+Each question is embedded once. The runner embeds each visible session's
+original message text, joined with newlines, and caches the result within
+the run. Candidate sessions belong to the question's project and visible
+prefix. It selects up to `topK` sessions by descending cosine similarity,
+breaking ties by source order. The selected sessions are passed to the
+answer adapter in chronological order. The row records their IDs and uses
+the same `context-overflow` behavior as the other baselines.
+
+The index stores original sessions, including previous choices and their
+withdrawal messages. It performs no fact extraction or conflict resolution.
+Keep the embedding model version and `topK` with the evaluation artifacts.
+Provider wiring, measured quality and costs, and Mem0-style write-time
+classification remain separate work.
