@@ -20,7 +20,7 @@ const question = z
   .strict()
   .refine(({ expected, observed }) => expected !== "abstain" || observed !== "correct");
 
-const run = z
+export const memoryMetricRunSchema = z
   .object({
     schemaVersion: z.literal(1),
     writes: z.array(write).max(10_000),
@@ -40,7 +40,14 @@ function answerAccuracy(questions: readonly z.infer<typeof question>[]) {
 }
 
 export function scoreMemoryMetrics(input: unknown) {
-  const { schemaVersion, writes, questions } = run.parse(input);
+  return scoreMemoryMetricRun(memoryMetricRunSchema.parse(input));
+}
+
+export function scoreMemoryMetricRun({
+  schemaVersion,
+  writes,
+  questions,
+}: z.infer<typeof memoryMetricRunSchema>) {
   const answerable = questions.filter((entry) => entry.expected === "answer");
   let recalled = 0;
   let stale = 0;
