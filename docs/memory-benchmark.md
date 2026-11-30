@@ -96,5 +96,38 @@ the same `context-overflow` behavior as the other baselines.
 The index stores original sessions, including previous choices and their
 withdrawal messages. It performs no fact extraction or conflict resolution.
 Keep the embedding model version and `topK` with the evaluation artifacts.
-Provider wiring, measured quality and costs, and Mem0-style write-time
-classification remain separate work.
+Provider wiring and measured quality and costs remain separate work.
+
+## Mem0-style write baseline
+
+`runMem0WriteBaseline` in `apps/server/scripts/mem0-write-baseline.ts` replays
+each project's sessions into an independent active memory index. It follows
+the extraction, candidate retrieval and operation loop from
+[Mem0 §2.1](https://arxiv.org/html/2504.19413v1#S2.SS1). This benchmark
+implementation supplies one session at a time to the extractor. The
+classifier decides whether a candidate fact merits an update.
+
+Set `candidateLimit` to the maximum number of existing memories supplied
+to the classifier. The injected adapter receives each session's original
+message texts in order and extracts candidate facts as strings. For each
+fact, the runner embeds it, retrieves the nearest active facts by cosine
+similarity and calls `classify(fact, candidates)`. Candidates contain only
+memory IDs and text. Gold labels stay with the evaluator.
+
+| Classifier result                   | Effect                                                         |
+| ----------------------------------- | -------------------------------------------------------------- |
+| `{ operation: "ADD" }`              | Store the extracted fact under a new ID.                       |
+| `{ operation: "UPDATE", targetId }` | Replace the selected fact and its embedding under the same ID. |
+| `{ operation: "DELETE", targetId }` | Remove the selected fact from the active index.                |
+| `{ operation: "NOOP" }`             | Leave the active index as it is.                               |
+
+Update and deletion targets must appear in the retrieved candidate set.
+The runner validates adapter results and rejects malformed facts or
+decisions. Each decision takes effect before processing the next fact.
+
+The report stores decisions and a snapshot of active memories after each
+session. An evaluator can look up the snapshot at the question's
+`untilSessionId`. The active index only holds current facts during the
+replay. The snapshots belong to the offline evaluation artifact. Answer
+generation from these snapshots and comparative scoring remain separate
+work.

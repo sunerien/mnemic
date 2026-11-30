@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createBaselineEmbedder, rankByCosine } from "./baseline-embeddings.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 
 const prompt = "Answer from the provided project history. If the evidence is insufficient, say so.";
@@ -108,46 +109,24 @@ export async function runContextBaselines(input: unknown, model: ContextModel) {
   return { ...report, windowSessionCount: options.windowSessionCount };
 }
 
-function unitVector(vector: readonly number[]) {
-  let largest = 0;
-  for (const value of vector) {
-    if (!Number.isFinite(value)) throw Error("INVALID_BENCHMARK_EMBEDDING");
-    largest = Math.max(largest, Math.abs(value));
-  }
-  if (largest === 0) throw Error("INVALID_BENCHMARK_EMBEDDING");
-
-  // Rescaling first avoids overflow and underflow in the squared norm.
-  const scaled = vector.map((value) => value / largest);
-  const norm = Math.sqrt(scaled.reduce((sum, value) => sum + value * value, 0));
-  return scaled.map((value) => value / norm);
-}
-
 export async function runVectorMemoryBaseline(input: unknown, model: VectorModel) {
   const options = vectorOptions.parse(input);
   const embeddings = new Map<string, number[]>();
-  let dimensions: number | undefined;
-  async function embed(text: string) {
-    const vector = unitVector(await model.embed(text));
-    dimensions ??= vector.length;
-    if (vector.length !== dimensions) throw Error("INCOMPATIBLE_BENCHMARK_EMBEDDING");
-    return vector;
-  }
+  const embed = createBaselineEmbedder((text) => model.embed(text));
 
   const report = await runBaselines(options, model, async (visible, question) => {
     const query = await embed(question);
-    const candidates: { index: number; score: number }[] = [];
+    const candidates: { index: number; vector: number[] }[] = [];
     for (const [index, session] of visible.entries()) {
       let vector = embeddings.get(session.id);
       if (!vector) {
         vector = await embed(session.messages.map(({ text }) => text).join("\n"));
         embeddings.set(session.id, vector);
       }
-      const score = vector.reduce((sum, value, axis) => sum + value * query[axis]!, 0);
-      candidates.push({ index, score });
+      candidates.push({ index, vector });
     }
 
-    candidates.sort((a, b) => b.score - a.score || a.index - b.index);
-    const selected = candidates
+    const selected = rankByCosine(query, candidates)
       .slice(0, options.topK)
       .sort((a, b) => a.index - b.index)
       .map(({ index }) => visible[index]!);
