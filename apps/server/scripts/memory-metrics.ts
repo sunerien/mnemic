@@ -20,16 +20,19 @@ const question = z
   .strict()
   .refine(({ expected, observed }) => expected !== "abstain" || observed !== "correct");
 
-export const memoryMetricRunSchema = z
+export const memoryMetricAnnotationSchema = z
   .object({
     schemaVersion: z.literal(1),
     writes: z.array(write).max(10_000),
     questions: z.array(question).max(1000),
   })
   .strict()
-  .refine(({ writes, questions }) => writes.length + questions.length > 0)
   .refine(({ writes }) => distinct(writes.map((entry) => entry.id)))
   .refine(({ questions }) => distinct(questions.map((entry) => entry.id)));
+
+const memoryMetricRunSchema = memoryMetricAnnotationSchema.refine(
+  ({ writes, questions }) => writes.length + questions.length > 0,
+);
 
 function rate(numerator: number, denominator: number) {
   return { numerator, denominator, value: denominator === 0 ? null : numerator / denominator };
@@ -48,6 +51,18 @@ export function scoreMemoryMetricRun({
   writes,
   questions,
 }: z.infer<typeof memoryMetricRunSchema>) {
+  return {
+    schemaVersion,
+    writePrecision: rate(
+      writes.filter((entry) => entry.label === "relevant").length,
+      writes.length,
+    ),
+    noiseRate: rate(writes.filter((entry) => entry.label === "noise").length, writes.length),
+    ...scoreMemoryQuestionMetrics(questions),
+  };
+}
+
+export function scoreMemoryQuestionMetrics(questions: readonly z.infer<typeof question>[]) {
   const answerable = questions.filter((entry) => entry.expected === "answer");
   let recalled = 0;
   let stale = 0;
@@ -61,12 +76,6 @@ export function scoreMemoryMetricRun({
   ).length;
 
   return {
-    schemaVersion,
-    writePrecision: rate(
-      writes.filter((entry) => entry.label === "relevant").length,
-      writes.length,
-    ),
-    noiseRate: rate(writes.filter((entry) => entry.label === "noise").length, writes.length),
     conflictResolutionAccuracy: answerAccuracy(
       answerable.filter((entry) => entry.kind === "conflict"),
     ),

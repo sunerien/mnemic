@@ -154,6 +154,126 @@ describe("memory run comparison", () => {
   });
 });
 
+function withOverflow(...ids: string[]) {
+  const data = input();
+  const fullContext = data.runs.find(({ method }) => method === "full-context")!;
+  fullContext.annotations.questions = fullContext.annotations.questions.filter(
+    ({ id }) => !ids.includes(id),
+  );
+  return { ...data, fullContextOverflowQuestionIds: ids };
+}
+
+describe("full-context overflow comparison", () => {
+  it("scores fitting and overflowing questions on separate matched populations", () => {
+    const data = withOverflow(correction.id);
+    const mem0 = data.runs.find(({ method }) => method === "mem0-style")!;
+    mem0.annotations.questions.find(({ id }) => id === correction.id)!.observed = "incorrect";
+    const report = compareMemoryRuns(data);
+
+    expect(report.questionIds).toEqual([historical.id, deleted.id]);
+    expect(report.rows.map(({ method }) => method)).toEqual(methods);
+    expect(report.rows[0]).toMatchObject({
+      totalTokens: "9007199254740993",
+      estimatedCost: { currency: "USD", amount: "0.010000000001" },
+      metrics: { writePrecision: { numerator: 1, denominator: 1, value: 1 } },
+    });
+    for (const row of report.rows) {
+      expect(row.metrics.conflictResolutionAccuracy).toEqual({
+        numerator: 0,
+        denominator: 0,
+        value: null,
+      });
+      expect(row.metrics.abstentionAccuracy.denominator).toBe(2);
+    }
+
+    const overflow = report.fullContextOverflow!;
+    expect(overflow.questionIds).toEqual([correction.id]);
+    expect(overflow.rows.map(({ method }) => method)).toEqual(
+      methods.filter((method) => method !== "full-context"),
+    );
+    expect(overflow.rows.find(({ method }) => method === "mem0-style")).toEqual({
+      method: "mem0-style",
+      metrics: {
+        conflictResolutionAccuracy: { numerator: 0, denominator: 1, value: 0 },
+        temporalAccuracy: { numerator: 0, denominator: 0, value: null },
+        staleRecallRate: { numerator: 1, denominator: 1, value: 1 },
+        abstentionAccuracy: { numerator: 1, denominator: 1, value: 1 },
+      },
+    });
+  });
+
+  it("retains the eligible methods when no full-context questions fit", () => {
+    const report = compareMemoryRuns(withOverflow(deleted.id, historical.id, correction.id));
+    expect(report.questionIds).toEqual([]);
+    expect(report.rows.find(({ method }) => method === "full-context")?.metrics).toMatchObject({
+      conflictResolutionAccuracy: { denominator: 0, value: null },
+      abstentionAccuracy: { denominator: 0, value: null },
+    });
+    expect(report.fullContextOverflow?.questionIds).toEqual([
+      correction.id,
+      historical.id,
+      deleted.id,
+    ]);
+    expect(report.fullContextOverflow?.rows[0]?.metrics.abstentionAccuracy).toEqual({
+      numerator: 3,
+      denominator: 3,
+      value: 1,
+    });
+  });
+
+  it("preserves the report shape when no overflow is declared", () => {
+    expect(compareMemoryRuns(input())).not.toHaveProperty("fullContextOverflow");
+    expect(compareMemoryRuns(withOverflow())).toEqual(compareMemoryRuns(input()));
+  });
+
+  it.each([
+    ["a duplicate overflow question", () => withOverflow(correction.id, correction.id)],
+    ["an unselected overflow question", () => withOverflow("database-before-correction")],
+    [
+      "a full-context answer for an overflowing question",
+      () => ({
+        ...input(),
+        fullContextOverflowQuestionIds: [correction.id],
+      }),
+    ],
+    [
+      "a missing answer from another baseline",
+      () => {
+        const data = withOverflow(correction.id);
+        data.runs.find(({ method }) => method === "mem0-style")!.annotations.questions.shift();
+        return data;
+      },
+    ],
+    [
+      "a full-context omission beyond the declared overflow",
+      () => {
+        const data = withOverflow(correction.id);
+        data.runs.find(({ method }) => method === "full-context")!.annotations.questions.pop();
+        return data;
+      },
+    ],
+    [
+      "a same-length full-context swap of a fitting and overflowing question",
+      () => {
+        const data = withOverflow(correction.id);
+        data.runs.find(({ method }) => method === "full-context")!.annotations.questions[0] =
+          input().runs[0]!.annotations.questions[0]!;
+        return data;
+      },
+    ],
+    [
+      "gold drift on an overflowing question",
+      () => {
+        const data = withOverflow(correction.id);
+        data.runs[0]!.annotations.questions[0]!.staleFactIds = ["wrong-judgment"];
+        return data;
+      },
+    ],
+  ])("rejects %s", (_label, data) => {
+    expect(() => compareMemoryRuns(data())).toThrow();
+  });
+});
+
 describe("comparison command", () => {
   function execute(input: string) {
     return spawnSync(process.execPath, ["--import", "tsx", "scripts/compare-memory-runs.ts"], {
