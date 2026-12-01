@@ -1,0 +1,199 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { expect, it } from "vitest";
+import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
+import { assessMemoryScale } from "../scripts/memory-scale-acceptance.js";
+
+const dataset = buildMemoryBenchmark();
+const questions = dataset.projects[0]!.questions.slice(1, 4);
+const methods = [
+  "mnemic",
+  "no-memory",
+  "sliding-window",
+  "vector-memory",
+  "full-context",
+  "mem0-style",
+];
+
+function writes(relevant: number, other: "neutral" | "noise" = "neutral") {
+  return Array.from({ length: 10 }, (_, i) => ({
+    id: `write-${i}`,
+    label: i < relevant ? "relevant" : other,
+  }));
+}
+
+function input(overflowIds: string[] = []) {
+  return {
+    schemaVersion: 1,
+    datasetId: dataset.datasetId,
+    generationModel: "offline-example",
+    seed: 1,
+    fullContextOverflowQuestionIds: overflowIds,
+    runs: methods.map((method) => ({
+      method,
+      annotations: {
+        schemaVersion: 1,
+        writes: writes(10),
+        questions: questions
+          .filter(({ id }) => method !== "full-context" || !overflowIds.includes(id))
+          .map(({ id, kind, gold }) => ({
+            id,
+            kind,
+            expected: gold.expected,
+            observed: gold.expected === "abstain" ? "abstain" : "correct",
+            staleFactIds: gold.staleFactIds,
+            recalledFactIds: ["fresh-example"],
+          })),
+      },
+      totalTokens: (method === "full-context" ? "18014398509481986" : "9007199254740993") as
+        string | null,
+      estimatedCost: null,
+    })),
+  };
+}
+
+function run(data: ReturnType<typeof input>, method: string) {
+  return data.runs.find((entry) => entry.method === method)!;
+}
+
+it("accepts the exact 5-point quality gap and 50% token budget without rounding", () => {
+  const data = input();
+  run(data, "mnemic").annotations.writes = writes(7);
+  expect(assessMemoryScale(data)).toMatchObject({
+    regime: "fits",
+    status: "pass",
+    quality: {
+      status: "pass",
+      baselineMethod: "full-context",
+      observedPercentagePoints: 5,
+      shortfallPercentagePoints: 0,
+    },
+    tokens: { status: "pass", maximumTotalTokens: "9007199254740993", excessTokens: "0" },
+  });
+});
+
+it("reports a one-token excess beyond tenable integer precision", () => {
+  const data = input();
+  run(data, "mnemic").totalTokens = "9007199254740994";
+  expect(assessMemoryScale(data)).toMatchObject({
+    regime: "fits",
+    status: "fail",
+    quality: { status: "pass" },
+    tokens: { status: "fail", excessTokens: "1" },
+  });
+});
+
+it("inverts noise and stale recall and uses an absolute gap for fitting runs", () => {
+  const data = input();
+  const full = run(data, "full-context");
+  full.annotations.writes = writes(7, "noise");
+  full.annotations.questions[0]!.recalledFactIds = [...full.annotations.questions[0]!.staleFactIds];
+  expect(assessMemoryScale(data)).toMatchObject({
+    regime: "fits",
+    status: "fail",
+    quality: {
+      status: "fail",
+      observedPercentagePoints: 140 / 9,
+      shortfallPercentagePoints: 95 / 9,
+    },
+  });
+});
+
+it("leaves quality unassessed when required denominators are absent", () => {
+  const data = input();
+  run(data, "full-context").annotations.writes = [];
+  const report = assessMemoryScale(data);
+  expect(report).toMatchObject({
+    status: "insufficient-data",
+    quality: { status: "insufficient-data", observedPercentagePoints: null },
+    tokens: { status: "pass" },
+  });
+  expect(report.quality?.scores).toContainEqual({
+    method: "full-context",
+    scorePercent: null,
+    missingMetrics: ["writePrecision", "noiseRate"],
+  });
+});
+
+it.each([null, "0"])("keeps absent or zero full-context token counts unassessed (%j)", (total) => {
+  const data = input();
+  run(data, "full-context").totalTokens = total;
+  expect(assessMemoryScale(data)).toMatchObject({
+    status: "insufficient-data",
+    quality: { status: "pass" },
+    tokens: { status: "insufficient-data", maximumTotalTokens: null, excessTokens: null },
+  });
+});
+
+it("accepts a 10-point lead over the strongest remaining baseline on the overflowing cohort", () => {
+  const data = input(questions.map(({ id }) => id));
+  for (const method of methods.slice(1)) run(data, method).annotations.writes = writes(1);
+  run(data, "vector-memory").annotations.writes = writes(4);
+  expect(assessMemoryScale(data)).toMatchObject({
+    regime: "overflows",
+    status: "pass",
+    tokens: null,
+    quality: {
+      status: "pass",
+      baselineMethod: "vector-memory",
+      thresholdPercentagePoints: 10,
+      observedPercentagePoints: 10,
+      shortfallPercentagePoints: 0,
+    },
+  });
+});
+
+it("keeps an incomplete eligible method from establishing the strongest baseline", () => {
+  const data = input(questions.map(({ id }) => id));
+  run(data, "mem0-style").annotations.writes = [];
+  expect(assessMemoryScale(data)).toMatchObject({
+    regime: "overflows",
+    status: "insufficient-data",
+    quality: { status: "insufficient-data", baselineMethod: null },
+  });
+});
+
+it("preserves a negative lead and its shortfall when a baseline wins", () => {
+  const data = input(questions.map(({ id }) => id));
+  run(data, "mnemic").annotations.writes = writes(4);
+  expect(assessMemoryScale(data)).toMatchObject({
+    regime: "overflows",
+    status: "fail",
+    quality: {
+      status: "fail",
+      baselineMethod: "no-memory",
+      observedPercentagePoints: -10,
+      shortfallPercentagePoints: 20,
+    },
+  });
+});
+
+it("returns both question sets without reusing whole-run metrics for mixed cohorts", () => {
+  const id = questions[0]!.id;
+  expect(assessMemoryScale(input([id]))).toMatchObject({
+    regime: "mixed",
+    status: "insufficient-data",
+    reason: "mixed-cohorts",
+    quality: null,
+    tokens: null,
+    overflowQuestionIds: [id],
+    fittingQuestionIds: questions.slice(1).map(({ id }) => id),
+  });
+});
+
+it("runs the acceptance CLI and emits a sanitized error for invalid input", () => {
+  const execute = (input: string) =>
+    spawnSync(process.execPath, ["--import", "tsx", "scripts/assess-memory-scale.ts"], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      input,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+  const good = execute(JSON.stringify(input()));
+  expect(good.status).toBe(0);
+  expect(JSON.parse(good.stdout)).toMatchObject({ status: "pass", datasetId: dataset.datasetId });
+  const bad = execute("private-input");
+  expect(bad.status).toBe(1);
+  expect(bad.stdout).toBe("");
+  expect(bad.stderr).toBe("INVALID_MEMORY_SCALE_COMPARISON\n");
+});

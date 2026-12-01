@@ -175,4 +175,38 @@ allocation. Invalid input exits with `INVALID_MEMORY_RUN_COMPARISON`.
 A smaller shared question set is useful for smoke runs. Keep the listed
 question IDs with the report so subset results can be identified. Track
 failed or overflowing requests from other methods in the run artifacts.
-Provider execution and acceptance threshold checks are separate work.
+Provider execution is a separate step.
+
+## Check scale thresholds
+
+`eval:scale` accepts the same annotation bundle as `eval:compare` and checks
+the scale thresholds in Issue #12 for the questions listed in the report.
+
+```bash
+pnpm --filter @mnemic/server --silent run eval:scale < comparison-input.json > scale-report.json
+```
+
+The quality score equally weights the six targeted metrics. Each metric uses
+its original population. The score uses `1 − Noise Rate` and
+`1 − Stale Recall Rate` so all six terms favor higher values.
+
+| Full-context regime              | Quality threshold                                                                                | Token threshold                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| All selected questions fit       | Absolute quality gap from full context is at most 5 percentage points.                           | Mnemic's complete-run Token total is at most 50% of full context's. |
+| All selected questions overflow  | Mnemic leads the strongest of the other four baselines by at least 10 percentage points.         | Unused in this regime.                                              |
+| Some selected questions overflow | Report `insufficient-data`. Whole-run write metrics and usage totals need a run for each regime. | Unassessed.                                                         |
+
+The Token threshold uses the exact integer counts in `totalTokens`.
+`estimatedCost` in the comparison report remains the separate monetary
+estimate. Outcomes preserve the compared baseline, the observed quality
+gap or lead, and the amount by which a check missed its threshold. A
+zero metric denominator leaves that metric unassessed. For example, a
+baseline with no writes leaves Write Precision and Noise Rate unavailable.
+Missing scores on an eligible overflow baseline prevent identification
+of the strongest baseline.
+
+A checked violation yields `fail`. Otherwise, missing data for an
+applicable check yields `insufficient-data`, and meeting all applicable
+checks yields `pass`. Valid reports exit 0 for all three outcomes. Invalid
+input exits 1 with `INVALID_MEMORY_SCALE_COMPARISON`. The report quantifies
+deviations from the thresholds. Causal attribution requires run evidence.
