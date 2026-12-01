@@ -121,3 +121,43 @@ Keep the frozen annotations, run configuration, and source commit alongside
 the report for reproduction. The command scores supplied annotations without
 opening a database or invoking a model. Baseline execution, survival tests,
 costs and ablation runs are separate stages of Issue #12.
+
+## Compare baseline runs
+
+`eval:compare` scores completed annotations for Mnemic and the five
+baselines on a shared set of benchmark questions:
+
+```bash
+pnpm --filter @mnemic/server --silent run eval:compare < comparison-input.json > comparison.json
+```
+
+Supply an object with `schemaVersion: 1`, the benchmark's `datasetId`, the
+shared `generationModel` version, the integer `seed`, and `runs`. Provide one
+run for each of these method IDs: `mnemic`, `no-memory`, `sliding-window`,
+`vector-memory`, `full-context`, and `mem0-style`.
+
+Each run supplies its `method`, an `annotations` object in the
+`eval:memory` format above, and two usage fields:
+
+| Field           | Value                                                                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `totalTokens`   | A decimal integer string for the complete run, or `null` when unavailable or incomplete.                                                               |
+| `estimatedCost` | An object with a three-letter uppercase `currency` and an `amount` decimal string with 12 fractional digits, or `null` when unavailable or incomplete. |
+
+Use usage totals for the same run and question set, including write-time
+and answer calls as applicable. The report preserves the supplied decimal
+amounts and currencies.
+
+Every run must use exactly the same nonempty set of question IDs from the
+dataset. The command checks each question kind, expected answerability,
+and stale fact labels against the frozen benchmark. The output lists the
+question IDs in benchmark order and the six method rows in the order above.
+Each row includes the six metrics with their original numerators,
+denominators and nullable values. Invalid input exits with
+`INVALID_MEMORY_RUN_COMPARISON`.
+
+A smaller shared question set is useful for smoke runs. Keep the listed
+question IDs with the report so subset results can be identified. Record
+overflowed or failed requests in the run artifacts and use the common set
+of completed questions for this report. Whole-benchmark comparisons with
+overflow, provider execution, and threshold checks are separate work.
