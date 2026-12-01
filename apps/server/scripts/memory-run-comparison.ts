@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
-import { memoryMetricRunSchema, scoreMemoryMetricRun } from "./memory-metrics.js";
+import {
+  memoryMetricAnnotationSchema,
+  scoreMemoryMetricRun,
+  scoreMemoryQuestionMetrics,
+} from "./memory-metrics.js";
 
 const methods = [
   "mnemic",
@@ -16,12 +20,17 @@ const comparisonSchema = z
     datasetId: z.string().min(1),
     generationModel: z.string().trim().min(1),
     seed: z.number().int().safe(),
+    fullContextOverflowQuestionIds: z
+      .array(z.string())
+      .max(1000)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .default([]),
     runs: z
       .array(
         z
           .object({
             method: z.enum(methods),
-            annotations: memoryMetricRunSchema,
+            annotations: memoryMetricAnnotationSchema,
             totalTokens: z.string().regex(/^\d+$/).nullable(),
             estimatedCost: z
               .object({
@@ -39,7 +48,7 @@ const comparisonSchema = z
   .strict();
 
 export function compareMemoryRuns(input: unknown) {
-  const { runs, ...metadata } = comparisonSchema.parse(input);
+  const { runs, fullContextOverflowQuestionIds, ...metadata } = comparisonSchema.parse(input);
   const benchmark = buildMemoryBenchmark();
   if (metadata.datasetId !== benchmark.datasetId) throw Error("UNKNOWN_MEMORY_BENCHMARK");
 
@@ -53,14 +62,22 @@ export function compareMemoryRuns(input: unknown) {
   if (questions.length !== reference.size) throw Error("UNKNOWN_COMPARISON_QUESTION");
   const benchmarkQuestions = new Map(questions.map((question) => [question.id, question]));
 
-  const rows = methods.map((method) => {
-    const { annotations, totalTokens, estimatedCost } = byMethod.get(method)!;
-    if (annotations.questions.length !== questions.length) {
+  const overflowIds = new Set(fullContextOverflowQuestionIds);
+  if (fullContextOverflowQuestionIds.some((id) => !benchmarkQuestions.has(id))) {
+    throw Error("UNKNOWN_COMPARISON_OVERFLOW_QUESTION");
+  }
+  const fittingCount = questions.length - overflowIds.size;
+
+  for (const { method, annotations } of runs) {
+    const expectedCount = method === "full-context" ? fittingCount : questions.length;
+    if (annotations.questions.length !== expectedCount) {
       throw Error("INCOMPATIBLE_COMPARISON_QUESTIONS");
     }
     for (const question of annotations.questions) {
       const frozen = benchmarkQuestions.get(question.id);
-      if (!frozen) throw Error("INCOMPATIBLE_COMPARISON_QUESTIONS");
+      if (!frozen || (method === "full-context" && overflowIds.has(question.id))) {
+        throw Error("INCOMPATIBLE_COMPARISON_QUESTIONS");
+      }
       if (
         question.kind !== frozen.kind ||
         question.expected !== frozen.gold.expected ||
@@ -70,10 +87,40 @@ export function compareMemoryRuns(input: unknown) {
         throw Error("INCOMPATIBLE_COMPARISON_GOLD");
       }
     }
+  }
 
-    const { schemaVersion: _schemaVersion, ...metrics } = scoreMemoryMetricRun(annotations);
+  const rows = methods.map((method) => {
+    const { annotations, totalTokens, estimatedCost } = byMethod.get(method)!;
+    const { schemaVersion: _schemaVersion, ...metrics } = scoreMemoryMetricRun({
+      ...annotations,
+      questions: annotations.questions.filter(({ id }) => !overflowIds.has(id)),
+    });
     return { method, totalTokens, estimatedCost, metrics };
   });
 
-  return { ...metadata, questionIds: questions.map(({ id }) => id), rows };
+  const report = {
+    ...metadata,
+    questionIds: questions.filter(({ id }) => !overflowIds.has(id)).map(({ id }) => id),
+    rows,
+  };
+  return {
+    ...report,
+    ...(overflowIds.size
+      ? {
+          fullContextOverflow: {
+            questionIds: questions.filter(({ id }) => overflowIds.has(id)).map(({ id }) => id),
+            rows: methods
+              .filter((method) => method !== "full-context")
+              .map((method) => ({
+                method,
+                metrics: scoreMemoryQuestionMetrics(
+                  byMethod
+                    .get(method)!
+                    .annotations.questions.filter(({ id }) => overflowIds.has(id)),
+                ),
+              })),
+          },
+        }
+      : {}),
+  };
 }

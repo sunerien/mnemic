@@ -148,16 +148,31 @@ Use usage totals for the same run and question set, including write-time
 and answer calls as applicable. The report preserves the supplied decimal
 amounts and currencies.
 
-Every run must use exactly the same nonempty set of question IDs from the
-dataset. The command checks each question kind, expected answerability,
-and stale fact labels against the frozen benchmark. The output lists the
-question IDs in benchmark order and the six method rows in the order above.
-Each row includes the six metrics with their original numerators,
-denominators and nullable values. Invalid input exits with
-`INVALID_MEMORY_RUN_COMPARISON`.
+Use the same nonempty set of benchmark questions for Mnemic and the four
+baselines other than full context. By default full context uses that set
+too. For a run with budget overflows, supply the full-context runner's
+`context-overflow` question IDs in `fullContextOverflowQuestionIds`. The
+full-context annotations must cover exactly the remaining questions. Each
+provided annotation is checked against the frozen question kind, expected
+answerability and stale-fact labels.
+
+The output lists question IDs in benchmark order and method rows in the
+order above. With full-context overflow, the question metrics are split
+into two populations:
+
+- Top-level `questionIds` and the question metrics in `rows` cover the
+  fitting questions, scored on all six methods. An empty fitting set
+  yields null question metrics.
+- `fullContextOverflow` lists the overflowing question IDs and scores
+  Conflict Resolution Accuracy, Temporal Accuracy, Stale Recall Rate,
+  and Abstention Accuracy for the five methods that ran those questions.
+
+Each metric retains its numerator, denominator and nullable value. Write
+Precision, Noise Rate, `totalTokens` and `estimatedCost` in the top-level
+rows describe the supplied run as a whole. They have no per-question
+allocation. Invalid input exits with `INVALID_MEMORY_RUN_COMPARISON`.
 
 A smaller shared question set is useful for smoke runs. Keep the listed
-question IDs with the report so subset results can be identified. Record
-overflowed or failed requests in the run artifacts and use the common set
-of completed questions for this report. Whole-benchmark comparisons with
-overflow, provider execution, and threshold checks are separate work.
+question IDs with the report so subset results can be identified. Track
+failed or overflowing requests from other methods in the run artifacts.
+Provider execution and acceptance threshold checks are separate work.
