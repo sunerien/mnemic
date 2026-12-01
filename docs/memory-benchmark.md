@@ -44,8 +44,38 @@ observations.
 The export is deterministic and requires no model, credentials or database.
 Keep the dataset ID and source commit with a run. This dataset provides a
 repeatable synthetic reference for baseline development. Real project traces,
-baseline execution, cost measurements and the Memory Survival Test are
-separate evaluation work.
+live baseline execution, and cost measurements are separate evaluation work.
+
+## Memory Survival Test
+
+```bash
+pnpm --filter @mnemic/server --silent run eval:survival-dataset > mnemic-survival-v1.json
+```
+
+This separate synthetic dataset uses the same 20 project topics and 500
+ordered sessions per project. Each project approves an initial choice in
+session 7, records an unapproved proposal in session 13, and replaces the
+initial choice in session 20. Half the projects approve a further change
+in session 25. Subsequent sessions cover unrelated engineering tasks.
+Original message texts carry the session ordinal so the source evidence
+supports questions about a specific session.
+
+After sessions 50, 100, and 500, each project supplies three questions
+about the session-7 choice, whether the current choice differs from the
+session-20 choice, and the current choice. The same probes and expected
+answers at each checkpoint isolate the effect of the longer session
+history. There are 60 questions per checkpoint and 180 in all.
+
+Replay each project's original messages through the question's
+`untilSessionId`, inclusive. Keep `gold.answer` and `gold.evidenceIds` on the
+evaluation side. The change label is a boolean. Its source IDs include
+session 20 and the later approval when there is one. For an unchanged
+choice, session 20 supplies the last approval and the visible prefix
+contains no further change. Choice answers name the approved technology.
+
+The export is deterministic and runs offline. Checkpoint scoring,
+comparison against ordinary vector memory, and live measurements remain
+separate work.
 
 ## Context baselines
 
