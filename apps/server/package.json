@@ -13,6 +13,7 @@
     "eval:retrieval": "node --import tsx scripts/evaluate-retrieval.ts",
     "eval:memory": "node --import tsx scripts/evaluate-memory.ts",
     "eval:compare": "node --import tsx scripts/compare-memory-runs.ts",
+    "eval:scale": "node --import tsx scripts/assess-memory-scale.ts",
     "eval:dataset": "node --import tsx scripts/export-memory-benchmark.ts",
     "test": "vitest run",
     "lint": "eslint .",
