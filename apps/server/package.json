@@ -16,6 +16,7 @@
     "eval:scale": "node --import tsx scripts/assess-memory-scale.ts",
     "eval:dataset": "node --import tsx scripts/export-memory-benchmark.ts",
     "eval:survival-dataset": "node --import tsx scripts/export-memory-survival.ts",
+    "eval:survival": "node --import tsx scripts/evaluate-memory-survival.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
