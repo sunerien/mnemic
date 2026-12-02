@@ -73,9 +73,37 @@ session 20 and the later approval when there is one. For an unchanged
 choice, session 20 supplies the last approval and the visible prefix
 contains no further change. Choice answers name the approved technology.
 
-The export is deterministic and runs offline. Checkpoint scoring,
-comparison against ordinary vector memory, and live measurements remain
-separate work.
+The export is deterministic and runs offline.
+
+### Score survival checkpoints
+
+Supply graded outcomes from paired runs using the exported question IDs.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival < survival-outcomes.json
+```
+
+The input object contains `schemaVersion: 1`, `datasetId: "mnemic-survival-v1"`,
+`generationModel`, an integer `seed`, and `runs`. Provide one run for each
+`method` (`mnemic` and `vector-memory`) under the same model and seed. A run
+contains an `outcomes` array of objects with `questionId` and `outcome`.
+Grade each answer as `correct`, `incorrect`, or `abstain`. Record a context
+budget overflow as `context-overflow` and an execution failure as `error`.
+Omit questions that have yet to run. The scorer rejects unknown or duplicate
+question IDs.
+
+Accuracy uses all 60 questions at each checkpoint. An abstention counts as
+a graded miss. Missing, overflow, and error outcomes leave accuracy unknown
+for that method at that checkpoint. To pass, Mnemic must reach 80%, 70%,
+and 60% at sessions 50, 100, and 500, respectively, and strictly beat
+ordinary vector memory at each checkpoint. A known threshold miss is a failure
+even with an incomplete baseline. An undecidable result is
+`insufficient-data`.
+
+The report includes threshold shortfall and baseline lead in percentage
+points, outcome counts by probe kind, and question IDs for unscored outcomes.
+Use those breakdowns to investigate deviations. The scorer consumes supplied
+grades offline. Generating and grading live answers is a separate step.
 
 ## Context baselines
 
