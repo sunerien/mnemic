@@ -75,6 +75,21 @@ contains no further change. Choice answers name the approved technology.
 
 The export is deterministic and runs offline.
 
+### Run the ordinary vector baseline
+
+Call `runSurvivalVectorBaseline(options, model)` from
+`apps/server/scripts/context-baselines.ts` with the same `topK`,
+`inputTokenBudget`, and model adapter described under [Vector memory
+baseline](#vector-memory-baseline). Supply an optional `questionIds` list
+for a smoke run, or omit it to execute all 180 questions. Each query ranks
+only sessions in its project through its assigned checkpoint. The runner
+reuses session embeddings as the visible prefix grows and keeps gold labels
+with the evaluator.
+
+Grade answered rows by question ID and map `context-overflow` rows directly
+to the scoring input. Adapter failures stop the run. Keep the embedding model,
+generation model, seed, and budget with the results.
+
 ### Score survival checkpoints
 
 Supply graded outcomes from paired runs using the exported question IDs.
