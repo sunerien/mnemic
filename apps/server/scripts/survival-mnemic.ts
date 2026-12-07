@@ -1,0 +1,108 @@
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { uuidv7 } from "uuidv7";
+import { answerMemories } from "../src/chat/answer-memory.js";
+import { buildChatSystemPrompt } from "../src/chat/prompt.js";
+import { enterMessage } from "../src/chat/respond.js";
+import { createConversation } from "../src/chat/service.js";
+import { runExtractionWriteback } from "../src/chat/writeback.js";
+import { projects } from "../src/db/schema.js";
+import type { ProviderFactory } from "../src/providers/factory.js";
+import { retrieve } from "../src/retrieval/search.js";
+import { answerWithBudget, baselineOptions, type ContextModel } from "./benchmark-answer.js";
+import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
+
+export async function runSurvivalMnemic(
+  input: unknown,
+  dependencies: {
+    db: PostgresJsDatabase;
+    masterKey: Buffer;
+    providerName: string;
+    factory: ProviderFactory;
+    answerModel: ContextModel;
+  },
+) {
+  const { inputTokenBudget, questionIds } = baselineOptions.parse(input);
+  const { db, masterKey, providerName, factory, answerModel } = dependencies;
+  const models = { providerName, factory };
+  const dataset = buildMemorySurvivalDataset();
+  const requested = new Set(questionIds);
+  const selected = dataset.projects.map((project) => ({
+    project,
+    questions: project.questions.filter(({ id }) => !questionIds || requested.has(id)),
+  }));
+  if (
+    questionIds &&
+    selected.reduce((sum, { questions }) => sum + questions.length, 0) !== requested.size
+  ) {
+    throw Error("UNKNOWN_BENCHMARK_QUESTION");
+  }
+
+  const rows: ({
+    projectId: string;
+    questionId: string;
+    untilSessionId: string;
+    traceId: string;
+    beliefVersionIds: string[];
+    retrievalAbstained: boolean;
+  } & Awaited<ReturnType<typeof answerWithBudget>>)[] = [];
+
+  for (const { project, questions } of selected) {
+    if (questions.length === 0) continue;
+    const projectId = uuidv7();
+    await db.insert(projects).values({ id: projectId, name: `Survival evaluation: ${project.id}` });
+    let replayed = 0;
+
+    for (const question of questions) {
+      // The frozen dataset orders each project's probes by increasing checkpoint.
+      const cutoff = project.sessions.findIndex(({ id }) => id === question.untilSessionId);
+      if (cutoff < 0 || replayed > cutoff + 1) throw Error("INVALID_SURVIVAL_CUTOFF");
+      while (replayed <= cutoff) {
+        const session = project.sessions[replayed]!;
+        const conversation = await createConversation(db, { projectId, title: session.id });
+        if (!conversation) throw Error("SURVIVAL_CONVERSATION_NOT_CREATED");
+        for (const { text } of session.messages) {
+          const entered = await enterMessage(db, conversation.id, text, projectId);
+          if (entered.kind !== "ok") throw Error("SURVIVAL_EVIDENCE_NOT_RECORDED");
+          const written = await runExtractionWriteback(
+            db,
+            masterKey,
+            { projectId, evidenceId: entered.userMessageId, text },
+            models,
+          );
+          if (written.degraded) throw Error("SURVIVAL_EXTRACTION_DEGRADED");
+        }
+        replayed++;
+      }
+
+      const result = await retrieve(db, masterKey, projectId, question.text, {
+        ...models,
+        reinforce: false,
+      });
+      const { memories, abstained } = answerMemories(result, projectId);
+      rows.push({
+        projectId,
+        questionId: question.id,
+        untilSessionId: question.untilSessionId,
+        traceId: result.traceId,
+        beliefVersionIds: result.candidates.map(({ beliefVersionId }) => beliefVersionId),
+        retrievalAbstained: abstained,
+        ...(await answerWithBudget(
+          answerModel,
+          [
+            { role: "system", content: buildChatSystemPrompt(memories) },
+            { role: "user", content: question.text },
+          ],
+          inputTokenBudget,
+        )),
+      });
+    }
+  }
+
+  return {
+    schemaVersion: dataset.schemaVersion,
+    datasetId: dataset.datasetId,
+    method: "mnemic" as const,
+    inputTokenBudget,
+    rows,
+  };
+}

@@ -1,0 +1,156 @@
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { runSurvivalMnemic } from "../scripts/survival-mnemic.js";
+import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
+import { createProvider } from "../src/providers/repository.js";
+import { setupTestDb, type TestDb } from "./db-helper.js";
+import { durableModels, candidate } from "./fixtures/durable-models.js";
+import { TEST_MASTER_KEY } from "./test-keys.js";
+
+const [first, second] = buildMemorySurvivalDataset().projects;
+const [at50, at100, at500] = first!.questions.filter(({ kind }) => kind === "current-choice");
+const secondAt50 = second!.questions.find(({ checkpoint }) => checkpoint === 50)!;
+const providerName = "survival-offline";
+let t: TestDb;
+beforeAll(async () => {
+  t = await setupTestDb({ isolated: true });
+  await createProvider(t.db, TEST_MASTER_KEY, {
+    name: providerName,
+    protocol: "openai-compatible",
+    baseUrl: "https://example.invalid",
+    apiKey: "offline",
+    models: { extraction: "extract", embedding: "embed" },
+  });
+}, 180_000);
+afterAll(async () => {
+  await t?.close();
+});
+
+function setup(output: unknown) {
+  const models = durableModels();
+  models.output(output);
+  const answerModel = {
+    countInputTokens: vi.fn((_messages: readonly unknown[]) => 25),
+    answer: vi.fn(
+      async (_messages: readonly { role: string; content: string }[]) => "offline answer",
+    ),
+  };
+  return {
+    models,
+    answerModel,
+    deps: {
+      db: t.db,
+      masterKey: TEST_MASTER_KEY,
+      providerName,
+      factory: models.factory,
+      answerModel,
+    },
+  };
+}
+
+it("answers at each cutoff after writeback and keeps probe turns out of evidence", async () => {
+  const { models, answerModel, deps } = setup([]);
+  let extraction = 0;
+  const generate = models.generate.getMockImplementation()!;
+  const updates = new Map([
+    [7, candidate()],
+    [20, candidate({ value: "SQLite", assertion_intent: "UPDATE", valid_time: "2026-11-09" })],
+    [25, candidate({ value: "MySQL", assertion_intent: "UPDATE", valid_time: "2026-11-14" })],
+  ]);
+  models.generate.mockImplementation(async () => {
+    extraction++;
+    const fact = updates.get(extraction);
+    models.output(fact ? [fact] : []);
+    return generate();
+  });
+  const observed: number[] = [];
+  answerModel.answer.mockImplementation(async () => {
+    observed.push(extraction);
+    return "offline answer";
+  });
+  const report = await runSurvivalMnemic(
+    { inputTokenBudget: 25, questionIds: [secondAt50.id, at100!.id, at500!.id, at50!.id] },
+    deps,
+  );
+  expect(observed).toEqual([50, 100, 500, 550]);
+  expect(report).toMatchObject({ datasetId: "mnemic-survival-v1", method: "mnemic" });
+  expect(
+    report.rows.map(({ questionId, untilSessionId, status }) => [
+      questionId,
+      untilSessionId,
+      status,
+    ]),
+  ).toEqual(
+    [at50!, at100!, at500!, secondAt50].map((question) => [
+      question.id,
+      question.untilSessionId,
+      "answered",
+    ]),
+  );
+  const [early, later, last, other] = report.rows;
+  expect(later!.projectId).toBe(early!.projectId);
+  expect(other!.projectId).not.toBe(early!.projectId);
+  expect(early!.beliefVersionIds).toHaveLength(1);
+  expect(later!.beliefVersionIds).toEqual(early!.beliefVersionIds);
+  expect(last!.beliefVersionIds).toEqual(early!.beliefVersionIds);
+  expect(other!.beliefVersionIds).toEqual([]);
+  expect(answerModel.answer.mock.calls[0]![0]).toBe(answerModel.countInputTokens.mock.calls[0]![0]);
+  expect(answerModel.answer.mock.calls[0]![0][0]?.content).toContain("MySQL");
+  expect(answerModel.answer.mock.calls[3]![0][0]?.content).not.toContain("MySQL");
+  const traces = await t.sql`
+    select id, project_id, reinforce_enabled
+    from retrieval_traces where id in ${t.sql(report.rows.map((row) => row.traceId))}
+  `;
+  expect(traces).toHaveLength(4);
+  for (const row of report.rows) {
+    expect(traces).toContainEqual({
+      id: row.traceId,
+      project_id: row.projectId,
+      reinforce_enabled: false,
+    });
+  }
+  const [origin] = await t.sql`
+    select c.title from belief_versions v
+    join observations o on o.id = v.source_observation_id
+    join messages m on m.id = o.evidence_id
+    join conversations c on c.id = m.conversation_id
+    where v.id = ${early!.beliefVersionIds[0]!}
+  `;
+  expect(origin?.title).toBe(first!.sessions[24]!.id);
+  const source = await t.sql`
+    select m.raw_text from messages m join conversations c on c.id = m.conversation_id
+    where c.project_id = ${early!.projectId} order by c.id
+  `;
+  expect(source.map(({ raw_text }) => raw_text)).toEqual(
+    first!.sessions.map(({ messages }) => messages[0].text),
+  );
+}, 30_000);
+
+it("skips generation when the complete request exceeds the budget", async () => {
+  const { answerModel, deps } = setup([]);
+  const report = await runSurvivalMnemic({ inputTokenBudget: 24, questionIds: [at50!.id] }, deps);
+  expect(report.rows).toMatchObject([
+    { questionId: at50!.id, status: "context-overflow", inputTokens: 25 },
+  ]);
+  expect(report.rows[0]).not.toHaveProperty("answer");
+  expect(answerModel.answer).not.toHaveBeenCalled();
+});
+
+it("rejects invalid selection before creating a project or invoking an adapter", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const before = await t.sql`select id from projects order by id`;
+  await expect(
+    runSurvivalMnemic({ inputTokenBudget: 25, questionIds: [at50!.id, "unknown"] }, deps),
+  ).rejects.toThrow("UNKNOWN_BENCHMARK_QUESTION");
+  expect(await t.sql`select id from projects order by id`).toEqual(before);
+  expect(models.generate).not.toHaveBeenCalled();
+  expect(answerModel.answer).not.toHaveBeenCalled();
+});
+
+it("stops on degraded extraction before answering a checkpoint", async () => {
+  const { models, answerModel, deps } = setup({ invalid: true });
+  await expect(
+    runSurvivalMnemic({ inputTokenBudget: 25, questionIds: [at50!.id] }, deps),
+  ).rejects.toThrow("SURVIVAL_EXTRACTION_DEGRADED");
+  expect(models.generate).toHaveBeenCalledTimes(2);
+  expect(answerModel.answer).not.toHaveBeenCalled();
+});
