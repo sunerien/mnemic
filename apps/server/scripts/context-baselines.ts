@@ -1,28 +1,16 @@
 import { z } from "zod";
+import {
+  answerWithBudget,
+  baselineOptions,
+  type ContextModel,
+  type Message,
+} from "./benchmark-answer.js";
 import { createBaselineEmbedder, rankByCosine } from "./baseline-embeddings.js";
 import { createMem0Replay, type Mem0Model } from "./mem0-write-baseline.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 
 const prompt = "Answer from the provided project history. If the evidence is insufficient, say so.";
-
-type Message = Readonly<{ role: "system" | "user"; content: string }>;
-
-type ContextModel = {
-  countInputTokens(messages: readonly Message[]): number | Promise<number>;
-  answer(messages: readonly Message[]): string | Promise<string>;
-};
-
-const baselineOptions = z
-  .object({
-    inputTokenBudget: z.number().int().positive().safe(),
-    questionIds: z
-      .array(z.string())
-      .min(1)
-      .refine((ids) => new Set(ids).size === ids.length)
-      .optional(),
-  })
-  .strict();
 
 const contextOptions = baselineOptions.extend({
   windowSessionCount: z.number().int().positive().safe(),
@@ -95,23 +83,11 @@ async function runBaselines<SourceSession extends Session>(
         ...history,
         { role: "user", content: question.text },
       ];
-      const messages = Object.freeze(inputMessages.map((message) => Object.freeze(message)));
-      const inputTokens = await model.countInputTokens(messages);
-      if (!Number.isSafeInteger(inputTokens) || inputTokens <= 0) {
-        throw Error("INVALID_CONTEXT_TOKEN_COUNT");
-      }
-
-      const row = {
+      rows.push({
         questionId: question.id,
         ...refs,
-        inputTokens,
-      };
-      if (inputTokens > options.inputTokenBudget) {
-        rows.push({ ...row, status: "context-overflow" });
-      } else {
-        const answer = await model.answer(messages);
-        rows.push({ ...row, status: "answered", answer });
-      }
+        ...(await answerWithBudget(model, inputMessages, options.inputTokenBudget)),
+      });
     }
   }
 

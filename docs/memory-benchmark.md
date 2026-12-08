@@ -90,6 +90,30 @@ Grade answered rows by question ID and map `context-overflow` rows directly
 to the scoring input. Adapter failures stop the run. Keep the embedding model,
 generation model, seed, and budget with the results.
 
+### Run Mnemic at the survival checkpoints
+
+Call `runSurvivalMnemic(options, dependencies)` from
+`apps/server/scripts/survival-mnemic.ts`. Pass the same `inputTokenBudget`
+and optional `questionIds` as for the vector run. Dependencies are a migrated
+evaluation database (`db`), its `masterKey`, a configured `providerName`,
+a `factory` for the extraction and embedding slots, and the paired run's
+generation and token-counting adapter (`answerModel`).
+
+Use a dedicated database with fixed feature flags and no server workers.
+The runner creates fresh projects, admits the original user messages in
+session order, and waits for writeback before querying each cutoff. It uses
+normal admission timestamps and synchronous writeback, so the experiment
+measures survival across session count. Each probe uses hybrid retrieval and
+the normal memory prompt with read-time reinforcement disabled. Probe text
+is recorded in the retrieval trace. Probes and answers never become conversation
+messages or extraction inputs.
+
+The report includes project, cutoff, trace and selected belief version IDs,
+alongside the answer or `context-overflow`. Retrieval abstention describes
+the memory context. Grade the actual answer separately by question ID. An
+extraction failure that exhausts its attempts stops the run. Evidence and
+traces remain available in the evaluation database for attribution.
+
 ### Score survival checkpoints
 
 Supply graded outcomes from paired runs using the exported question IDs.
