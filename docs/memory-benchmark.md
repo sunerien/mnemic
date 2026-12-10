@@ -133,13 +133,29 @@ run, or omit it to run all 180 probes.
 The artifact pairs `mnemic` and `vectorMemory` results by question ID in
 dataset order. A context overflow is recorded for that method and question.
 A runner exception stops the pair and leaves any records already written
-in the evaluation database for diagnosis. Keep the paired artifact separate
-from the grading input. Transfer its dataset ID, generation model, seed,
-and each method's graded outcomes to the scorer below.
+in the evaluation database for diagnosis. Save the entire paired artifact
+as JSON and keep its provenance for reviewing individual answers.
 
 ### Score survival checkpoints
 
-Supply graded outcomes from paired runs using the exported question IDs.
+Score a paired artifact with the manual grades for its answers:
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival-pair < survival-review.json
+```
+
+Use a JSON object with `pair` (the unmodified `runSurvivalPair` artifact) and
+`grades` (an array of `{ questionId, method, outcome }` objects). Set
+`method` to `mnemic` or `vector-memory`, and grade actual answers as
+`correct`, `incorrect`, or `abstain`. A retrieval abstention alone does
+not grade the generated answer. The scorer obtains context overflows from
+the paired artifact and treats ungraded answers as missing. It rejects
+duplicate grades, grades for overflows or absent questions, and mismatched
+question IDs, cutoffs, or budget status. The report includes the run's
+model labels, seed, budget and vector `topK`, without answer text.
+
+For runs graded separately, supply outcome arrays directly using the
+exported question IDs:
 
 ```sh
 pnpm --filter @mnemic/server --silent run eval:survival < survival-outcomes.json
