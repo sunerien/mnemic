@@ -182,3 +182,91 @@ it("runs offline via the CLI and keeps failed input out of stderr", () => {
   expect(failure.stdout).toBe("");
   expect(failure.stderr).toBe("INVALID_MEMORY_SURVIVAL_PAIR\n");
 });
+
+const traceId = "01956fd4-265a-76f0-9afa-a64c9f575690";
+const versionId = "01956fd4-265b-76f0-9afa-a64c9f575691";
+
+it("lists the reviewable disagreement with independent gold and retrieved source references", () => {
+  const data = input();
+  const [correct, changed] = data.pair.rows;
+  data.grades[1]!.outcome = "correct";
+  data.grades.push({ questionId: changed!.questionId, method: "mnemic", outcome: "incorrect" });
+  Object.assign(changed!.mnemic, {
+    traceId,
+    beliefVersionIds: [versionId],
+    retrievalAbstained: false,
+    ignored: "private-metadata",
+  });
+  Object.assign(changed!.vectorMemory, { sessionIds: [project.sessions[19]!.id] });
+  data.pair.rows = [changed!, correct!];
+
+  const report = scoreSurvivalPair(data);
+  expect(report.questionReviews).toEqual([
+    {
+      questionId: changed!.questionId,
+      checkpoint: 50,
+      kind: "changed-since-session-20",
+      goldEvidenceIds: ["database-s20-message", "database-s25-message"],
+      mnemic: {
+        outcome: "incorrect",
+        inputTokens: 50,
+        traceId,
+        beliefVersionIds: [versionId],
+        retrievalAbstained: false,
+      },
+      vectorMemory: {
+        outcome: "ungraded",
+        inputTokens: 50,
+        sessionIds: ["database-s20"],
+        selectedGoldEvidenceIds: ["database-s20-message"],
+        missingGoldEvidenceIds: ["database-s25-message"],
+      },
+    },
+  ]);
+  expect(JSON.stringify(report)).not.toMatch(/private-answer|private-metadata/);
+});
+
+it("retains unavailable references and distinguishes selected overflow sources from a grade", () => {
+  const data = input();
+  const side = data.pair.rows[0]!.vectorMemory;
+  Object.assign(side, {
+    status: "context-overflow",
+    inputTokens: 51,
+    sessionIds: [project.sessions[6]!.id],
+  });
+  Reflect.deleteProperty(side, "answer");
+  data.grades.pop();
+  const report = scoreSurvivalPair(data);
+  expect(report.questionReviews[0]).toMatchObject({
+    questionId: first!.id,
+    mnemic: { outcome: "correct", traceId: null, beliefVersionIds: null, retrievalAbstained: null },
+    vectorMemory: {
+      outcome: "context-overflow",
+      sessionIds: ["database-s7"],
+      selectedGoldEvidenceIds: ["database-s7-message"],
+      missingGoldEvidenceIds: [],
+    },
+  });
+  expect(report.questionReviews[1]?.vectorMemory).toMatchObject({
+    outcome: "ungraded",
+    sessionIds: null,
+    selectedGoldEvidenceIds: null,
+    missingGoldEvidenceIds: null,
+  });
+});
+
+it.each([
+  ["outside the project", [dataset.projects[1]!.sessions[0]!.id]],
+  ["after the cutoff", [project.sessions[50]!.id]],
+  ["with duplicates", [project.sessions[0]!.id, project.sessions[0]!.id]],
+  ["out of order", [project.sessions[1]!.id, project.sessions[0]!.id]],
+  ["above topK", project.sessions.slice(0, 4).map(({ id }) => id)],
+])(
+  "rejects a source selection %s even when both answers are graded correct",
+  (_label, sessionIds) => {
+    const data = input();
+    data.grades[1]!.outcome = "correct";
+    Object.assign(data.pair.rows[0]!.vectorMemory, { sessionIds });
+    expect(() => scoreSurvivalPair(data)).toThrow("INVALID_SURVIVAL_VECTOR_SOURCES");
+  },
+);
