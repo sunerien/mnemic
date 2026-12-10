@@ -114,6 +114,27 @@ the memory context. Grade the actual answer separately by question ID. An
 extraction failure that exhausts its attempts stops the run. Evidence and
 traces remain available in the evaluation database for attribution.
 
+### Plan a paired run offline
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival-plan < survival-plan.json
+```
+
+Pass `{ "options": ... }` with the same options as `runSurvivalPair`.
+The plan lists the selected probes and the inclusive stop session for each
+project. It counts each visible message once for first-attempt extraction
+and each visible session once for cached vector-memory embedding. Each
+selected probe contributes one query and up to one answer per method.
+Mnemic query embedding applies when the vector route is enabled.
+
+Optionally supply `"unitCostMicroUsd": { "extraction": 200, "embedding": 10,
+"answer": 300 }` with caller-estimated average costs per call in millionths of
+one US dollar. The numbers above are illustrative. The estimate assumes
+Mnemic vector retrieval is enabled and every answer fits. Candidate-dependent
+Mnemic indexing, retries and any remote work in the tokenizer are excluded.
+Use provider usage records to measure actual cost. The planner itself runs
+without a database, credentials, or model calls.
+
 ### Run both methods together
 
 Use `runSurvivalPair(options, dependencies)` from

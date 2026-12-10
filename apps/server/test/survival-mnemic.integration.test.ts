@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
+import { planSurvivalRun } from "../scripts/survival-preflight.js";
 import { runSurvivalPair } from "../scripts/survival-pair.js";
 import { runSurvivalMnemic } from "../scripts/survival-mnemic.js";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
@@ -212,6 +213,22 @@ it("pairs the same probes and records a one-sided overflow without answering it"
   expect(model.embed).toHaveBeenCalledTimes(102);
   expect(countInputTokens).toHaveBeenCalledTimes(4);
   expect(model.answer).toHaveBeenCalledTimes(2);
+  const plan = planSurvivalRun({
+    options: { ...pairOptions, questionIds: [at100!.id, at50!.id] },
+  });
+  expect(plan.calls).toEqual({
+    mnemic: {
+      extractionFirstAttempts: models.generate.mock.calls.length,
+      queryEmbeddingsIfEnabled: models.embedding.mock.calls.length,
+      indexEmbeddings: null,
+      maxAnswers: report.rows.length,
+    },
+    vectorMemory: {
+      sessionEmbeddings: model.embed.mock.calls.length - report.rows.length,
+      queryEmbeddings: report.rows.length,
+      maxAnswers: report.rows.length,
+    },
+  });
   const counted = countInputTokens.mock.calls.map(([messages]) => messages);
   for (const [messages] of model.answer.mock.calls) expect(counted).toContain(messages);
   const draft = prepareSurvivalReview(JSON.parse(JSON.stringify(report)));

@@ -1,0 +1,113 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { expect, it } from "vitest";
+import { planSurvivalRun } from "../scripts/survival-preflight.js";
+
+const options = {
+  generationModel: "offline-chat",
+  extractionModel: "offline-extraction",
+  embeddingModel: "offline-embedding",
+  inputTokenBudget: 500,
+  topK: 3,
+  seed: 42,
+};
+
+it("counts the full dataset without replaying each checkpoint independently", () => {
+  const plan = planSurvivalRun({ options });
+  expect(plan).toMatchObject({
+    schemaVersion: 1,
+    datasetId: "mnemic-survival-v1",
+    questionCount: 180,
+    projectCount: 20,
+    checkpoints: [
+      { checkpoint: 50, questionCount: 60 },
+      { checkpoint: 100, questionCount: 60 },
+      { checkpoint: 500, questionCount: 60 },
+    ],
+    calls: {
+      mnemic: { extractionFirstAttempts: 10000, queryEmbeddingsIfEnabled: 180, maxAnswers: 180 },
+      vectorMemory: { sessionEmbeddings: 10000, queryEmbeddings: 180, maxAnswers: 180 },
+    },
+    nominalEstimateUsd: null,
+  });
+  expect(plan.projects).toHaveLength(20);
+});
+
+it("uses each project's longest selected prefix and estimates the counted calls exactly", () => {
+  const questionIds = [
+    "package-manager-at-50-current-choice",
+    "database-at-100-current-choice",
+    "database-at-50-current-choice",
+  ];
+  const plan = planSurvivalRun({
+    options: { ...options, questionIds },
+    unitCostMicroUsd: { extraction: 200, embedding: 10, answer: 300 },
+  });
+  expect(plan).toMatchObject({
+    questionCount: 3,
+    projectCount: 2,
+    checkpoints: [
+      { checkpoint: 50, questionCount: 2 },
+      { checkpoint: 100, questionCount: 1 },
+      { checkpoint: 500, questionCount: 0 },
+    ],
+    projects: [
+      {
+        projectId: "database",
+        stopAfterSessionId: "database-s100",
+        sessionCount: 100,
+        messageCount: 100,
+      },
+      {
+        projectId: "package-manager",
+        stopAfterSessionId: "package-manager-s50",
+        sessionCount: 50,
+        messageCount: 50,
+      },
+    ],
+    calls: {
+      mnemic: { extractionFirstAttempts: 150, queryEmbeddingsIfEnabled: 3, maxAnswers: 3 },
+      vectorMemory: { sessionEmbeddings: 150, queryEmbeddings: 3, maxAnswers: 3 },
+    },
+    nominalEstimateUsd: { mnemic: "0.030930", vectorMemory: "0.002430", total: "0.033360" },
+  });
+  expect(
+    planSurvivalRun({ options, unitCostMicroUsd: { extraction: 0, embedding: 0, answer: 0 } })
+      .nominalEstimateUsd?.total,
+  ).toBe("0.000000");
+});
+
+it.each([
+  { ...options, questionIds: ["unknown"] },
+  { ...options, questionIds: ["database-at-50-current-choice", "database-at-50-current-choice"] },
+  { ...options, questionIds: [] },
+  { ...options, topK: 0 },
+])("rejects a run plan the paired runner cannot execute (%j)", (invalid) => {
+  expect(() => planSurvivalRun({ options: invalid })).toThrow();
+});
+
+it("rejects invalid pricing assumptions", () => {
+  expect(() =>
+    planSurvivalRun({ options, unitCostMicroUsd: { extraction: -1, embedding: 0, answer: 0 } }),
+  ).toThrow();
+});
+
+it("plans from stdin and hides invalid inputs in diagnostics", () => {
+  const cwd = fileURLToPath(new URL("..", import.meta.url));
+  const run = (input: string) =>
+    spawnSync(process.execPath, ["--import", "tsx", "scripts/plan-survival-run.ts"], {
+      cwd,
+      encoding: "utf8",
+      input,
+      timeout: 10_000,
+    });
+  const valid = run(
+    JSON.stringify({ options: { ...options, questionIds: ["database-at-50-current-choice"] } }),
+  );
+  expect(valid.status).toBe(0);
+  expect(JSON.parse(valid.stdout)).toMatchObject({ questionCount: 1 });
+  const invalid = run("private-input");
+  expect(invalid.status).toBe(1);
+  expect(invalid.stdout).toBe("");
+  expect(invalid.stderr).toBe("INVALID_MEMORY_SURVIVAL_PLAN\n");
+});
