@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 import { runSurvivalPair } from "../scripts/survival-pair.js";
 import { runSurvivalMnemic } from "../scripts/survival-mnemic.js";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
@@ -213,6 +214,14 @@ it("pairs the same probes and records a one-sided overflow without answering it"
   expect(model.answer).toHaveBeenCalledTimes(2);
   const counted = countInputTokens.mock.calls.map(([messages]) => messages);
   for (const [messages] of model.answer.mock.calls) expect(counted).toContain(messages);
+  const scored = scoreSurvivalPair({
+    pair: JSON.parse(JSON.stringify(report)),
+    grades: [{ questionId: at50!.id, method: "mnemic", outcome: "incorrect" }],
+  });
+  expect(scored.checkpoints[0]).toMatchObject({
+    mnemic: { outcomeCounts: { incorrect: 1, missing: 59 } },
+    vectorMemory: { outcomeCounts: { "context-overflow": 1, missing: 59 } },
+  });
 });
 
 it("rejects invalid pair metadata before database writes or model calls", async () => {
