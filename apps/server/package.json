@@ -17,6 +17,7 @@
     "eval:dataset": "node --import tsx scripts/export-memory-benchmark.ts",
     "eval:survival-dataset": "node --import tsx scripts/export-memory-survival.ts",
     "eval:survival": "node --import tsx scripts/evaluate-memory-survival.ts",
+    "eval:survival-review": "node --import tsx scripts/prepare-survival-review.ts",
     "eval:survival-pair": "node --import tsx scripts/evaluate-survival-pair.ts",
     "test": "vitest run",
     "lint": "eslint .",

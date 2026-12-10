@@ -136,6 +136,22 @@ A runner exception stops the pair and leaves any records already written
 in the evaluation database for diagnosis. Save the entire paired artifact
 as JSON and keep its provenance for reviewing individual answers.
 
+### Prepare a manual grading draft
+
+Save the paired output to `survival-pair.json` and generate a draft:
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival-review < survival-pair.json > survival-review.json
+```
+
+The draft adds the question, canonical reference answer and evidence IDs
+beside the two method results. Use it only for evaluation after generation.
+Each answered method has a grade entry with `outcome: null`. Edit it to
+`correct`, `incorrect`, or `abstain` after reading the answer. The scorer
+accepts a partially filled draft and counts remaining null grades as missing.
+An overflow has no grade entry. The scorer uses the supplied outcomes and
+canonical question IDs, so edits to draft reference text have no scoring effect.
+
 ### Score survival checkpoints
 
 Score a paired artifact with the manual grades for its answers:
@@ -144,8 +160,8 @@ Score a paired artifact with the manual grades for its answers:
 pnpm --filter @mnemic/server --silent run eval:survival-pair < survival-review.json
 ```
 
-Use a JSON object with `pair` (the unmodified `runSurvivalPair` artifact) and
-`grades` (an array of `{ questionId, method, outcome }` objects). Set
+Use the filled draft or a JSON object with `pair` (the `runSurvivalPair`
+artifact) and `grades` (an array of `{ questionId, method, outcome }` objects). Set
 `method` to `mnemic` or `vector-memory`, and grade actual answers as
 `correct`, `incorrect`, or `abstain`. A retrieval abstention alone does
 not grade the generated answer. The scorer obtains context overflows from
