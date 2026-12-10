@@ -114,6 +114,29 @@ the memory context. Grade the actual answer separately by question ID. An
 extraction failure that exhausts its attempts stops the run. Evidence and
 traces remain available in the evaluation database for attribution.
 
+### Run both methods together
+
+Use `runSurvivalPair(options, dependencies)` from
+`apps/server/scripts/survival-pair.ts` to run Mnemic and ordinary vector
+memory with one question selection and input token budget. Provide the
+same evaluation database dependencies as for Mnemic, with `model`
+in place of `answerModel`. This adapter supplies `answer`,
+`countInputTokens`, and `embed` for ordinary vector memory. Use
+stateless generation with the same settings for both methods.
+
+Set `topK` for the vector baseline and record `generationModel`,
+`embeddingModel`, `extractionModel`, and `seed` in the options. These are
+run metadata. Configure the adapters and Mnemic provider to use those
+versions and seed before running the pair. Supply `questionIds` for a smoke
+run, or omit it to run all 180 probes.
+
+The artifact pairs `mnemic` and `vectorMemory` results by question ID in
+dataset order. A context overflow is recorded for that method and question.
+A runner exception stops the pair and leaves any records already written
+in the evaluation database for diagnosis. Keep the paired artifact separate
+from the grading input. Transfer its dataset ID, generation model, seed,
+and each method's graded outcomes to the scorer below.
+
 ### Score survival checkpoints
 
 Supply graded outcomes from paired runs using the exported question IDs.

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { runSurvivalPair } from "../scripts/survival-pair.js";
 import { runSurvivalMnemic } from "../scripts/survival-mnemic.js";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
 import { createProvider } from "../src/providers/repository.js";
@@ -153,4 +154,76 @@ it("stops on degraded extraction before answering a checkpoint", async () => {
   ).rejects.toThrow("SURVIVAL_EXTRACTION_DEGRADED");
   expect(models.generate).toHaveBeenCalledTimes(2);
   expect(answerModel.answer).not.toHaveBeenCalled();
+});
+
+const pairOptions = {
+  inputTokenBudget: 25,
+  topK: 1,
+  generationModel: "offline-answer@1",
+  embeddingModel: "offline-embedding@1",
+  extractionModel: "offline-extraction@1",
+  seed: 42,
+};
+
+it("pairs the same probes and records a one-sided overflow without answering it", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const countInputTokens = vi.fn((messages: readonly { role: string; content: string }[]) =>
+    // An actual source session is supplied to the vector baseline alone.
+    messages.length === 3 ? 26 : 25,
+  );
+  const model = {
+    countInputTokens,
+    answer: answerModel.answer,
+    embed: vi.fn(() => [1, 0]),
+  };
+  const report = await runSurvivalPair(
+    { ...pairOptions, questionIds: [at100!.id, at50!.id] },
+    { ...deps, model },
+  );
+  expect(report).toMatchObject({
+    ...pairOptions,
+    schemaVersion: 1,
+    datasetId: "mnemic-survival-v1",
+  });
+  expect(report.rows.map(({ questionId }) => questionId)).toEqual([at50!.id, at100!.id]);
+  for (const [index, row] of report.rows.entries()) {
+    const question = [at50!, at100!][index]!;
+    expect(row).toMatchObject({
+      questionId: question.id,
+      mnemic: {
+        questionId: question.id,
+        untilSessionId: question.untilSessionId,
+        status: "answered",
+        inputTokens: 25,
+        answer: "offline answer",
+      },
+      vectorMemory: {
+        questionId: question.id,
+        sessionIds: [first!.sessions[0]!.id],
+        status: "context-overflow",
+        inputTokens: 26,
+      },
+    });
+    expect(row.vectorMemory).not.toHaveProperty("answer");
+    expect(row.mnemic.traceId).toMatch(/^[a-f0-9-]{36}$/);
+  }
+  expect(models.generate).toHaveBeenCalledTimes(100);
+  expect(model.embed).toHaveBeenCalledTimes(102);
+  expect(countInputTokens).toHaveBeenCalledTimes(4);
+  expect(model.answer).toHaveBeenCalledTimes(2);
+  const counted = countInputTokens.mock.calls.map(([messages]) => messages);
+  for (const [messages] of model.answer.mock.calls) expect(counted).toContain(messages);
+});
+
+it("rejects invalid pair metadata before database writes or model calls", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
+  const before = await t.sql`select id from projects order by id`;
+  await expect(
+    runSurvivalPair({ ...pairOptions, seed: 1.5, questionIds: [at50!.id] }, { ...deps, model }),
+  ).rejects.toThrow();
+  expect(await t.sql`select id from projects order by id`).toEqual(before);
+  expect(models.generate).not.toHaveBeenCalled();
+  expect(model.embed).not.toHaveBeenCalled();
+  expect(model.answer).not.toHaveBeenCalled();
 });
