@@ -1,0 +1,95 @@
+import { z } from "zod";
+import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
+import { survivalPairOptions } from "./survival-pair-options.js";
+
+const unitCost = z.number().int().nonnegative().safe();
+const inputSchema = z
+  .object({
+    options: survivalPairOptions,
+    unitCostMicroUsd: z
+      .object({ extraction: unitCost, embedding: unitCost, answer: unitCost })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+function formatUsd(microUsd: bigint) {
+  const scale = 1_000_000n;
+  return `${microUsd / scale}.${String(microUsd % scale).padStart(6, "0")}`;
+}
+
+export function planSurvivalRun(input: unknown) {
+  const { options, unitCostMicroUsd } = inputSchema.parse(input);
+  const dataset = buildMemorySurvivalDataset();
+  const requested = new Set(options.questionIds);
+  const selected = dataset.projects.flatMap((project) => {
+    const questions = project.questions.filter(
+      ({ id }) => !options.questionIds || requested.has(id),
+    );
+    return questions.length ? [{ project, questions }] : [];
+  });
+  const questions = selected.flatMap((entry) => entry.questions);
+  if (options.questionIds && questions.length !== requested.size) {
+    throw Error("UNKNOWN_BENCHMARK_QUESTION");
+  }
+
+  const projects = selected.map(({ project, questions }) => {
+    const stopAfterSessionId = questions.at(-1)!.untilSessionId;
+    const cutoff = project.sessions.findIndex(({ id }) => id === stopAfterSessionId);
+    if (cutoff < 0) throw Error("INVALID_SURVIVAL_CUTOFF");
+    const prefix = project.sessions.slice(0, cutoff + 1);
+    return {
+      projectId: project.id,
+      stopAfterSessionId,
+      sessionCount: prefix.length,
+      messageCount: prefix.reduce((sum, session) => sum + session.messages.length, 0),
+      questionIds: questions.map(({ id }) => id),
+    };
+  });
+
+  const sessions = projects.reduce((sum, project) => sum + project.sessionCount, 0);
+  const messages = projects.reduce((sum, project) => sum + project.messageCount, 0);
+  const questionCount = questions.length;
+  let nominalEstimateUsd = null;
+  if (unitCostMicroUsd) {
+    const extraction = BigInt(unitCostMicroUsd.extraction);
+    const embedding = BigInt(unitCostMicroUsd.embedding);
+    const answer = BigInt(unitCostMicroUsd.answer);
+    const questionCost = BigInt(questionCount) * (embedding + answer);
+    const mnemic = BigInt(messages) * extraction + questionCost;
+    const vectorMemory = BigInt(sessions) * embedding + questionCost;
+    nominalEstimateUsd = {
+      mnemic: formatUsd(mnemic),
+      vectorMemory: formatUsd(vectorMemory),
+      total: formatUsd(mnemic + vectorMemory),
+    };
+  }
+
+  return {
+    schemaVersion: dataset.schemaVersion,
+    datasetId: dataset.datasetId,
+    options,
+    projectCount: projects.length,
+    questionCount,
+    checkpoints: dataset.checkpoints.map((checkpoint) => ({
+      checkpoint,
+      questionCount: questions.filter((question) => question.checkpoint === checkpoint).length,
+    })),
+    projects,
+    calls: {
+      mnemic: {
+        extractionFirstAttempts: messages,
+        queryEmbeddingsIfEnabled: questionCount,
+        indexEmbeddings: null,
+        maxAnswers: questionCount,
+      },
+      vectorMemory: {
+        sessionEmbeddings: sessions,
+        queryEmbeddings: questionCount,
+        maxAnswers: questionCount,
+      },
+    },
+    unitCostMicroUsd: unitCostMicroUsd ?? null,
+    nominalEstimateUsd,
+  };
+}
