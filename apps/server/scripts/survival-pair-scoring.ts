@@ -15,44 +15,47 @@ const result = z.object({
   answer: z.string().optional(),
 });
 
+const pairSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    datasetId: label,
+    generationModel: label,
+    embeddingModel: label,
+    extractionModel: label,
+    seed: z.number().int().safe(),
+    topK: positiveInteger,
+    inputTokenBudget: positiveInteger,
+    rows: z
+      .array(
+        z.object({
+          questionId: z.string(),
+          mnemic: result.extend({
+            untilSessionId: z.string(),
+            projectId: z.string().uuid().optional(),
+            traceId: z.string().uuid().optional(),
+            beliefVersionIds: z.array(z.string().uuid()).optional(),
+            retrievalAbstained: z.boolean().optional(),
+          }),
+          vectorMemory: result.extend({
+            baseline: z.literal("vector-memory"),
+            sessionIds: z.array(z.string()).max(500).optional(),
+          }),
+        }),
+      )
+      .max(180),
+  })
+  .strict();
+
 const inputSchema = z
   .object({
-    pair: z
-      .object({
-        schemaVersion: z.literal(1),
-        datasetId: label,
-        generationModel: label,
-        embeddingModel: label,
-        extractionModel: label,
-        seed: z.number().int().safe(),
-        topK: positiveInteger,
-        inputTokenBudget: positiveInteger,
-        rows: z
-          .array(
-            z.object({
-              questionId: z.string(),
-              mnemic: result.extend({
-                untilSessionId: z.string(),
-                traceId: z.string().uuid().optional(),
-                beliefVersionIds: z.array(z.string().uuid()).optional(),
-                retrievalAbstained: z.boolean().optional(),
-              }),
-              vectorMemory: result.extend({
-                baseline: z.literal("vector-memory"),
-                sessionIds: z.array(z.string()).max(500).optional(),
-              }),
-            }),
-          )
-          .max(180),
-      })
-      .strict(),
+    pair: pairSchema,
     grades: z
       .array(
         z
           .object({
             questionId: z.string(),
             method: z.enum(methods),
-            outcome: grade,
+            outcome: grade.nullable(),
           })
           .strict(),
       )
@@ -84,8 +87,7 @@ function selectedEvidence(
   return evidenceIds;
 }
 
-export function scoreSurvivalPair(input: unknown) {
-  const { pair, grades } = inputSchema.parse(input);
+function validatePair(pair: z.infer<typeof pairSchema>) {
   const dataset = buildMemorySurvivalDataset();
   if (pair.datasetId !== dataset.datasetId) throw Error("UNKNOWN_SURVIVAL_DATASET");
 
@@ -119,30 +121,7 @@ export function scoreSurvivalPair(input: unknown) {
     rows.set(row.questionId, row);
   }
 
-  function collectOutcomes(method: (typeof methods)[number]) {
-    const outcomes = new Map<string, Outcome>();
-    const key = resultKey[method];
-    for (const row of rows.values()) {
-      if (row[key].status === "context-overflow") outcomes.set(row.questionId, "context-overflow");
-    }
-    for (const entry of grades) {
-      if (entry.method !== method) continue;
-      if (!rows.has(entry.questionId) || outcomes.has(entry.questionId)) {
-        throw Error("INVALID_SURVIVAL_GRADE");
-      }
-      outcomes.set(entry.questionId, entry.outcome);
-    }
-    return outcomes;
-  }
-  const mnemic = collectOutcomes("mnemic");
-  const vectorMemory = collectOutcomes("vector-memory");
-  const outcomes = { mnemic, "vector-memory": vectorMemory };
-  const runs = methods.map((method) => ({
-    method,
-    outcomes: Array.from(outcomes[method], ([questionId, outcome]) => ({ questionId, outcome })),
-  }));
-
-  const questionReviews = Array.from(questions.values()).flatMap(({ question, sessions }) => {
+  return Array.from(questions.values()).flatMap(({ question, sessions }) => {
     const row = rows.get(question.id);
     if (!row) return [];
     const sessionIds = row.vectorMemory.sessionIds;
@@ -154,6 +133,65 @@ export function scoreSurvivalPair(input: unknown) {
           pair.topK,
         )
       : null;
+    return [{ row, question, selected }];
+  });
+}
+
+export function prepareSurvivalReview(input: unknown) {
+  const pair = pairSchema.parse(input);
+  const validated = validatePair(pair);
+  return {
+    pair: {
+      ...pair,
+      rows: validated.map(({ row, question }) => ({
+        ...row,
+        review: {
+          question: question.text,
+          referenceAnswer: question.gold.answer,
+          goldEvidenceIds: question.gold.evidenceIds,
+        },
+      })),
+    },
+    grades: validated.flatMap(({ row }) =>
+      methods
+        .filter((method) => row[resultKey[method]].status === "answered")
+        .map((method) => ({ questionId: row.questionId, method, outcome: null })),
+    ),
+  };
+}
+
+export function scoreSurvivalPair(input: unknown) {
+  const { pair, grades } = inputSchema.parse(input);
+  const validated = validatePair(pair);
+  const rows = new Map(validated.map(({ row }) => [row.questionId, row] as const));
+
+  function collectOutcomes(method: (typeof methods)[number]) {
+    const outcomes = new Map<string, Outcome>();
+    const key = resultKey[method];
+    for (const row of rows.values()) {
+      if (row[key].status === "context-overflow") outcomes.set(row.questionId, "context-overflow");
+    }
+    const seen = new Set<string>();
+    for (const entry of grades) {
+      if (entry.method !== method) continue;
+      if (rows.get(entry.questionId)?.[key].status !== "answered" || seen.has(entry.questionId)) {
+        throw Error("INVALID_SURVIVAL_GRADE");
+      }
+      seen.add(entry.questionId);
+      if (entry.outcome !== null) outcomes.set(entry.questionId, entry.outcome);
+    }
+    return outcomes;
+  }
+  const mnemic = collectOutcomes("mnemic");
+  const vectorMemory = collectOutcomes("vector-memory");
+  const outcomes = { mnemic, "vector-memory": vectorMemory };
+  const runs = methods.map((method) => ({
+    method,
+    outcomes: Array.from(outcomes[method], ([questionId, outcome]) => ({ questionId, outcome })),
+  }));
+
+  const questionReviews = validated.flatMap(({ row, question, selected }) => {
+    const sessionIds = row.vectorMemory.sessionIds;
     const mnemicOutcome = mnemic.get(question.id) ?? "ungraded";
     const vectorOutcome = vectorMemory.get(question.id) ?? "ungraded";
     if (mnemicOutcome === "correct" && vectorOutcome === "correct") return [];

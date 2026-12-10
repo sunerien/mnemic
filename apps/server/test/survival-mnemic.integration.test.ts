@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
+import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 import { runSurvivalPair } from "../scripts/survival-pair.js";
 import { runSurvivalMnemic } from "../scripts/survival-mnemic.js";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
@@ -214,9 +214,21 @@ it("pairs the same probes and records a one-sided overflow without answering it"
   expect(model.answer).toHaveBeenCalledTimes(2);
   const counted = countInputTokens.mock.calls.map(([messages]) => messages);
   for (const [messages] of model.answer.mock.calls) expect(counted).toContain(messages);
+  const draft = prepareSurvivalReview(JSON.parse(JSON.stringify(report)));
+  expect(draft.grades).toEqual(
+    [at50!, at100!].map(({ id }) => ({
+      questionId: id,
+      method: "mnemic",
+      outcome: null,
+    })),
+  );
+  expect(draft.pair.rows[0]?.mnemic.projectId).toBe(report.rows[0]?.mnemic.projectId);
   const scored = scoreSurvivalPair({
-    pair: JSON.parse(JSON.stringify(report)),
-    grades: [{ questionId: at50!.id, method: "mnemic", outcome: "incorrect" }],
+    ...draft,
+    grades: draft.grades.map((entry) => ({
+      ...entry,
+      outcome: entry.questionId === at50!.id ? "incorrect" : null,
+    })),
   });
   expect(scored.checkpoints[0]).toMatchObject({
     mnemic: { outcomeCounts: { incorrect: 1, missing: 59 } },

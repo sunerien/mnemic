@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
-import { scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
+import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 
 const dataset = buildMemorySurvivalDataset();
 const project = dataset.projects[0]!;
@@ -270,3 +270,82 @@ it.each([
     expect(() => scoreSurvivalPair(data)).toThrow("INVALID_SURVIVAL_VECTOR_SOURCES");
   },
 );
+
+it("prepares a draft in dataset order with answers and canonical gold for human grading", () => {
+  const { pair } = input();
+  pair.rows.reverse();
+  const changed = pair.rows[0]!;
+  Object.assign(changed.mnemic, { ignored: "private-metadata" });
+  Object.assign(changed.vectorMemory, { status: "context-overflow", inputTokens: 51 });
+  Reflect.deleteProperty(changed.vectorMemory, "answer");
+  Object.assign(changed, { review: { referenceAnswer: "forged" } });
+  const draft = prepareSurvivalReview(pair);
+  expect(draft.pair.rows.map(({ questionId }) => questionId)).toEqual([first!.id, second!.id]);
+  expect(draft.pair.rows[1]).toMatchObject({
+    review: {
+      question: second!.text,
+      referenceAnswer: true,
+      goldEvidenceIds: ["database-s20-message", "database-s25-message"],
+    },
+    mnemic: { answer: "private-answer" },
+    vectorMemory: { status: "context-overflow" },
+  });
+  expect(JSON.stringify(draft)).not.toMatch(/forged|private-metadata/);
+  expect(draft.grades).toEqual([
+    { questionId: first!.id, method: "mnemic", outcome: null },
+    { questionId: first!.id, method: "vector-memory", outcome: null },
+    { questionId: second!.id, method: "mnemic", outcome: null },
+  ]);
+
+  const scored = scoreSurvivalPair({
+    ...draft,
+    grades: draft.grades.map((entry, index) => ({
+      ...entry,
+      outcome: index === 0 ? "correct" : null,
+    })),
+  });
+  expect(scored.checkpoints[0]).toMatchObject({
+    mnemic: { outcomeCounts: { correct: 1, missing: 59 } },
+    vectorMemory: { outcomeCounts: { "context-overflow": 1, missing: 59 } },
+  });
+  expect(JSON.stringify(scored)).not.toMatch(/private-answer|referenceAnswer/);
+});
+
+it("uses the same validation for draft generation and scoring", () => {
+  const { pair } = input();
+  Object.assign(pair.rows[0]!.vectorMemory, { sessionIds: [project.sessions[50]!.id] });
+  expect(() => prepareSurvivalReview(pair)).toThrow("INVALID_SURVIVAL_VECTOR_SOURCES");
+});
+
+it("rejects duplicate and ineligible draft placeholders", () => {
+  const { pair } = input();
+  const draft = prepareSurvivalReview(pair);
+  expect(() =>
+    scoreSurvivalPair({ ...draft, grades: [...draft.grades, draft.grades[0]!] }),
+  ).toThrow("INVALID_SURVIVAL_GRADE");
+
+  const side = draft.pair.rows[0]!.mnemic;
+  Object.assign(side, { status: "context-overflow", inputTokens: 51 });
+  Reflect.deleteProperty(side, "answer");
+  expect(() => scoreSurvivalPair(draft)).toThrow("INVALID_SURVIVAL_GRADE");
+});
+
+it("writes a directly scoreable draft with the offline CLI", () => {
+  const cwd = fileURLToPath(new URL("..", import.meta.url));
+  const command = (script: string, input: string) =>
+    spawnSync(process.execPath, ["--import", "tsx", script], {
+      cwd,
+      encoding: "utf8",
+      input,
+      timeout: 10_000,
+    });
+  const generation = command("scripts/prepare-survival-review.ts", JSON.stringify(input().pair));
+  expect(generation.status).toBe(0);
+  const scoring = command("scripts/evaluate-survival-pair.ts", generation.stdout);
+  expect(scoring.status).toBe(0);
+  expect(JSON.parse(scoring.stdout)).toMatchObject({ status: "insufficient-data" });
+  const invalid = command("scripts/prepare-survival-review.ts", "private-invalid-input");
+  expect(invalid.status).toBe(1);
+  expect(invalid.stdout).toBe("");
+  expect(invalid.stderr).toBe("INVALID_MEMORY_SURVIVAL_REVIEW\n");
+});
