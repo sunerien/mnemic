@@ -154,6 +154,20 @@ duplicate grades, grades for overflows or absent questions, and mismatched
 question IDs, cutoffs, or budget status. The report includes the run's
 model labels, seed, budget and vector `topK`, without answer text.
 
+Use `questionReviews` to investigate gaps. It lists executed probes where
+either answer needs review, in dataset order, with their expected evidence
+IDs and each method's outcome and input tokens. Both-correct probes are
+omitted. An answered probe without a grade is `ungraded` here and missing in
+the accuracy summary.
+
+For Mnemic, follow the trace and belief version IDs in the evaluation
+database. For vector memory, compare selected and missing gold evidence
+IDs. The scorer checks the selected sessions against project, cutoff, order
+and `topK`. An overflow may list selected evidence because selection comes
+before the token check. Those sessions were never sent for generation.
+Older scoring-only artifacts show `null` for unavailable references.
+Use the original answers and traces to determine the cause of each miss.
+
 For runs graded separately, supply outcome arrays directly using the
 exported question IDs:
 

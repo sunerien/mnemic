@@ -222,6 +222,17 @@ it("pairs the same probes and records a one-sided overflow without answering it"
     mnemic: { outcomeCounts: { incorrect: 1, missing: 59 } },
     vectorMemory: { outcomeCounts: { "context-overflow": 1, missing: 59 } },
   });
+  expect(scored.questionReviews[0]).toMatchObject({
+    questionId: at50!.id,
+    goldEvidenceIds: [first!.sessions[24]!.messages[0].id],
+    mnemic: { traceId: report.rows[0]!.mnemic.traceId, outcome: "incorrect" },
+    vectorMemory: {
+      outcome: "context-overflow",
+      sessionIds: [first!.sessions[0]!.id],
+      selectedGoldEvidenceIds: [],
+      missingGoldEvidenceIds: [first!.sessions[24]!.messages[0].id],
+    },
+  });
 });
 
 it("rejects invalid pair metadata before database writes or model calls", async () => {
