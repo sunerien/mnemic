@@ -10,6 +10,7 @@ import type { ProviderFactory } from "../src/providers/factory.js";
 import { retrieve } from "../src/retrieval/search.js";
 import { answerWithBudget, baselineOptions, type ContextModel } from "./benchmark-answer.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
+import type { SurvivalCallBudget } from "./survival-call-budget.js";
 
 export async function runSurvivalMnemic(
   input: unknown,
@@ -19,11 +20,16 @@ export async function runSurvivalMnemic(
     providerName: string;
     factory: ProviderFactory;
     answerModel: ContextModel;
+    callBudget?: SurvivalCallBudget;
   },
 ) {
   const { inputTokenBudget, questionIds } = baselineOptions.parse(input);
-  const { db, masterKey, providerName, factory, answerModel } = dependencies;
-  const models = { providerName, factory };
+  const { db, masterKey, providerName, factory, answerModel, callBudget } = dependencies;
+  const models = {
+    providerName,
+    factory,
+    ...(callBudget ? { admitModelCall: callBudget.admit } : {}),
+  };
   const dataset = buildMemorySurvivalDataset();
   const requested = new Set(questionIds);
   const selected = dataset.projects.map((project) => ({
@@ -69,6 +75,7 @@ export async function runSurvivalMnemic(
             { projectId, evidenceId: entered.userMessageId, text },
             models,
           );
+          callBudget?.throwIfDenied();
           if (written.degraded) throw Error("SURVIVAL_EXTRACTION_DEGRADED");
         }
         replayed++;
@@ -78,6 +85,7 @@ export async function runSurvivalMnemic(
         ...models,
         reinforce: false,
       });
+      callBudget?.throwIfDenied();
       const { memories, abstained } = answerMemories(result, projectId);
       rows.push({
         projectId,

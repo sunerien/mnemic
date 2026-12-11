@@ -179,13 +179,14 @@ it("pairs the same probes and records a one-sided overflow without answering it"
     embed: vi.fn(() => [1, 0]),
   };
   const report = await runSurvivalPair(
-    { ...pairOptions, questionIds: [at100!.id, at50!.id] },
+    { ...pairOptions, questionIds: [at100!.id, at50!.id], maxModelCalls: 206 },
     { ...deps, model },
   );
   expect(report).toMatchObject({
     ...pairOptions,
     schemaVersion: 1,
     datasetId: "mnemic-survival-v1",
+    modelCallBudget: { limit: 206, used: 206 },
   });
   expect(report.rows.map(({ questionId }) => questionId)).toEqual([at50!.id, at100!.id]);
   for (const [index, row] of report.rows.entries()) {
@@ -247,6 +248,7 @@ it("pairs the same probes and records a one-sided overflow without answering it"
       outcome: entry.questionId === at50!.id ? "incorrect" : null,
     })),
   });
+  expect(scored.modelCallBudget).toEqual({ limit: 206, used: 206 });
   expect(scored.checkpoints[0]).toMatchObject({
     mnemic: { outcomeCounts: { incorrect: 1, missing: 59 } },
     vectorMemory: { outcomeCounts: { "context-overflow": 1, missing: 59 } },
@@ -264,15 +266,42 @@ it("pairs the same probes and records a one-sided overflow without answering it"
   });
 });
 
-it("rejects invalid pair metadata before database writes or model calls", async () => {
-  const { models, answerModel, deps } = setup([]);
+it.each([{ seed: 1.5 }, { maxModelCalls: 1.5 }])(
+  "rejects invalid pair metadata before database writes or model calls (%j)",
+  async (invalid) => {
+    const { models, answerModel, deps } = setup([]);
+    const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
+    const before = await t.sql`select id from projects order by id`;
+    await expect(
+      runSurvivalPair({ ...pairOptions, ...invalid, questionIds: [at50!.id] }, { ...deps, model }),
+    ).rejects.toThrow();
+    expect(await t.sql`select id from projects order by id`).toEqual(before);
+    expect(models.generate).not.toHaveBeenCalled();
+    expect(model.embed).not.toHaveBeenCalled();
+    expect(model.answer).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { phase: "extraction retry", limit: 1, output: "invalid-extraction", calls: [1, 0, 0, 0] },
+  { phase: "Mnemic indexing", limit: 1, output: [candidate()], calls: [1, 0, 0, 0] },
+  { phase: "Mnemic query", limit: 50, output: [], calls: [50, 0, 0, 0] },
+  { phase: "vector embedding", limit: 53, output: [], calls: [50, 1, 1, 1] },
+  { phase: "vector answer", limit: 103, output: [], calls: [50, 1, 51, 1] },
+])("stops at the budget during $phase", async ({ limit, output, calls }) => {
+  const { models, answerModel, deps } = setup(output);
   const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
-  const before = await t.sql`select id from projects order by id`;
   await expect(
-    runSurvivalPair({ ...pairOptions, seed: 1.5, questionIds: [at50!.id] }, { ...deps, model }),
-  ).rejects.toThrow();
-  expect(await t.sql`select id from projects order by id`).toEqual(before);
-  expect(models.generate).not.toHaveBeenCalled();
-  expect(model.embed).not.toHaveBeenCalled();
-  expect(model.answer).not.toHaveBeenCalled();
+    runSurvivalPair(
+      { ...pairOptions, questionIds: [at50!.id], maxModelCalls: limit },
+      { ...deps, model },
+    ),
+  ).rejects.toThrow("SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED");
+  expect([
+    models.generate.mock.calls.length,
+    models.embedding.mock.calls.length,
+    model.embed.mock.calls.length,
+    model.answer.mock.calls.length,
+  ]).toEqual(calls);
+  if (limit <= 50) expect(model.countInputTokens).not.toHaveBeenCalled();
 });

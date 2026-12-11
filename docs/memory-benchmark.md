@@ -151,6 +151,18 @@ run metadata. Configure the adapters and Mnemic provider to use those
 versions and seed before running the pair. Supply `questionIds` for a smoke
 run, or omit it to run all 180 probes.
 
+Set the optional positive integer `maxModelCalls` to cap a single paired run.
+The counter reserves one call before each Mnemic SDK invocation, including
+write indexing and SDK retries. It also reserves a call before each injected
+`answer` or `embed` invocation. Use a local tokenizer and account for any
+retries or extra requests made inside your injected adapter separately.
+The ceiling applies to calls, independent of token usage and billing.
+
+Admission denial stops the run with `SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED`.
+Existing database writes can remain, so use the dedicated evaluation
+database. A completed capped run records `modelCallBudget.limit` and
+`modelCallBudget.used` in the paired artifact and score report.
+
 The artifact pairs `mnemic` and `vectorMemory` results by question ID in
 dataset order. A context overflow is recorded for that method and question.
 A runner exception stops the pair and leaves any records already written
