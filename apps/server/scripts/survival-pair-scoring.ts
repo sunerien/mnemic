@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreMemorySurvival } from "./memory-survival-scoring.js";
+import { survivalCallBudgetSchema } from "./survival-pair-options.js";
 
 const methods = ["mnemic", "vector-memory"] as const;
 const grade = z.enum(["correct", "incorrect", "abstain"]);
@@ -25,6 +26,7 @@ const pairSchema = z
     seed: z.number().int().safe(),
     topK: positiveInteger,
     inputTokenBudget: positiveInteger,
+    modelCallBudget: survivalCallBudgetSchema.optional(),
     rows: z
       .array(
         z.object({
@@ -236,6 +238,7 @@ export function scoreSurvivalPair(input: unknown) {
     extractionModel: pair.extractionModel,
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
+    ...(pair.modelCallBudget ? { modelCallBudget: pair.modelCallBudget } : {}),
     questionReviews,
   };
 }

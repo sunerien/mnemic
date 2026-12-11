@@ -1,17 +1,44 @@
 import { runSurvivalVectorBaseline } from "./context-baselines.js";
+import { createSurvivalCallBudget } from "./survival-call-budget.js";
 import { runSurvivalMnemic } from "./survival-mnemic.js";
 import { survivalPairOptions } from "./survival-pair-options.js";
 
-type Dependencies = Omit<Parameters<typeof runSurvivalMnemic>[1], "answerModel"> & {
+type Dependencies = Omit<Parameters<typeof runSurvivalMnemic>[1], "answerModel" | "callBudget"> & {
   model: Parameters<typeof runSurvivalVectorBaseline>[1];
 };
 
 export async function runSurvivalPair(input: unknown, dependencies: Dependencies) {
-  const { generationModel, embeddingModel, extractionModel, seed, topK, ...options } =
-    survivalPairOptions.parse(input);
+  const {
+    generationModel,
+    embeddingModel,
+    extractionModel,
+    seed,
+    topK,
+    maxModelCalls,
+    ...options
+  } = survivalPairOptions.parse(input);
   const { model, ...mnemicDependencies } = dependencies;
-  const mnemic = await runSurvivalMnemic(options, { ...mnemicDependencies, answerModel: model });
-  const vector = await runSurvivalVectorBaseline({ ...options, topK }, model);
+  const callBudget =
+    maxModelCalls === undefined ? undefined : createSurvivalCallBudget(maxModelCalls);
+  const guardedModel: typeof model = callBudget
+    ? {
+        countInputTokens: (messages) => model.countInputTokens(messages),
+        answer: async (messages) => {
+          await callBudget.admit();
+          return model.answer(messages);
+        },
+        embed: async (text) => {
+          await callBudget.admit();
+          return model.embed(text);
+        },
+      }
+    : model;
+  const mnemic = await runSurvivalMnemic(options, {
+    ...mnemicDependencies,
+    answerModel: guardedModel,
+    ...(callBudget ? { callBudget } : {}),
+  });
+  const vector = await runSurvivalVectorBaseline({ ...options, topK }, guardedModel);
   if (
     mnemic.datasetId !== vector.datasetId ||
     mnemic.schemaVersion !== vector.schemaVersion ||
@@ -37,6 +64,7 @@ export async function runSurvivalPair(input: unknown, dependencies: Dependencies
     seed,
     inputTokenBudget: options.inputTokenBudget,
     topK,
+    ...(callBudget ? { modelCallBudget: callBudget.summary() } : {}),
     rows,
   };
 }
