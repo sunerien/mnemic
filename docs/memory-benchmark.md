@@ -109,7 +109,12 @@ is recorded in the retrieval trace. Probes and answers never become conversation
 messages or extraction inputs.
 
 The report includes project, cutoff, trace and selected belief version IDs,
-alongside the answer or `context-overflow`. Retrieval abstention describes
+alongside the answer or `context-overflow`. Each entry in `sourceEvidenceIds`
+names the dataset message behind the corresponding `beliefVersionIds` entry.
+The runner follows the selected version's source observation and matches its
+message ID against messages already replayed for this project. A missing or
+out-of-scope source stops the run before answer generation. Multiple versions
+can originate from the same message. Retrieval abstention describes
 the memory context. Grade the actual answer separately by question ID. An
 extraction failure that exhausts its attempts stops the run. Evidence and
 traces remain available in the evaluation database for attribution.
@@ -209,13 +214,21 @@ IDs and each method's outcome and input tokens. Both-correct probes are
 omitted. An answered probe without a grade is `ungraded` here and missing in
 the accuracy summary.
 
-For Mnemic, follow the trace and belief version IDs in the evaluation
-database. For vector memory, compare selected and missing gold evidence
-IDs. The scorer checks the selected sessions against project, cutoff, order
-and `topK`. An overflow may list selected evidence because selection comes
-before the token check. Those sessions were never sent for generation.
-Older scoring-only artifacts show `null` for unavailable references.
-Use the original answers and traces to determine the cause of each miss.
+Both methods report `selectedGoldEvidenceIds` and `missingGoldEvidenceIds`.
+Mnemic compares direct version sources with the reference evidence. Vector
+memory compares all messages in the selected sessions. For example, a
+question about a change since session 20 may need both sessions 20 and 25.
+A current version sourced from session 25 alone leaves session 20 missing.
+This comparison describes selection only. A version can summarize earlier
+decisions, and a context overflow prevents generation even with full evidence
+coverage. Only the supplied grades affect answer accuracy.
+
+The offline scorer checks project and cutoff for both methods. It requires
+one source per distinct Mnemic version and checks session order and `topK`
+for vector memory. Empty selections have no matches. Older artifacts without
+source IDs show `null` for unavailable coverage. To verify the actual
+version-to-message links or diagnose a miss, follow the trace and version
+IDs in the evaluation database and inspect the original answer.
 
 For runs graded separately, supply outcome arrays directly using the
 exported question IDs:

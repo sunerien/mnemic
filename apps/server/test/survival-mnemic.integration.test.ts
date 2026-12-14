@@ -96,6 +96,12 @@ it("answers at each cutoff after writeback and keeps probe turns out of evidence
   expect(later!.beliefVersionIds).toEqual(early!.beliefVersionIds);
   expect(last!.beliefVersionIds).toEqual(early!.beliefVersionIds);
   expect(other!.beliefVersionIds).toEqual([]);
+  expect(report.rows.map((row) => row.sourceEvidenceIds)).toEqual([
+    ["database-s25-message"],
+    ["database-s25-message"],
+    ["database-s25-message"],
+    [],
+  ]);
   expect(answerModel.answer.mock.calls[0]![0]).toBe(answerModel.countInputTokens.mock.calls[0]![0]);
   expect(answerModel.answer.mock.calls[0]![0][0]?.content).toContain("MySQL");
   expect(answerModel.answer.mock.calls[3]![0][0]?.content).not.toContain("MySQL");
@@ -127,6 +133,92 @@ it("answers at each cutoff after writeback and keeps probe turns out of evidence
     first!.sessions.map(({ messages }) => messages[0].text),
   );
 }, 30_000);
+
+it("reviews selected version sources against the probe's gold even on overflow", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const generate = models.generate.getMockImplementation()!;
+  let session = 0;
+  models.generate.mockImplementation(async () => {
+    session++;
+    models.output(session === 25 ? [candidate({ value: "MySQL" })] : []);
+    return generate();
+  });
+  const pair = await runSurvivalPair(
+    {
+      ...pairOptions,
+      inputTokenBudget: 24,
+      questionIds: first!.questions.slice(0, 3).map((q) => q.id),
+    },
+    { ...deps, model: { ...answerModel, embed: () => [1, 0] } },
+  );
+  const draft = prepareSurvivalReview(JSON.parse(JSON.stringify(pair)));
+  expect(draft.pair.rows[0]!.mnemic.sourceEvidenceIds).toEqual(["database-s25-message"]);
+  expect(answerModel.answer).not.toHaveBeenCalled();
+  const { questionReviews } = scoreSurvivalPair(draft);
+  expect(questionReviews.map(({ mnemic }) => mnemic)).toMatchObject([
+    {
+      outcome: "context-overflow",
+      selectedGoldEvidenceIds: [],
+      missingGoldEvidenceIds: ["database-s7-message"],
+    },
+    {
+      selectedGoldEvidenceIds: ["database-s25-message"],
+      missingGoldEvidenceIds: ["database-s20-message"],
+    },
+    { selectedGoldEvidenceIds: ["database-s25-message"], missingGoldEvidenceIds: [] },
+  ]);
+});
+
+it("aligns sources with ranked versions even when one decision has later corroboration", async () => {
+  const { models, deps } = setup([]);
+  const generate = models.generate.getMockImplementation()!;
+  let session = 0;
+  models.generate.mockImplementation(async () => {
+    session++;
+    if (session === 7 || session === 13) models.output([candidate()]);
+    else if (session === 20) models.output([candidate({ attribute: "queue", value: "Redis" })]);
+    else models.output([]);
+    return generate();
+  });
+  const { rows } = await runSurvivalMnemic({ inputTokenBudget: 25, questionIds: [at50!.id] }, deps);
+  const versions = await t.sql`
+    select current_version_id, attribute, evidence_count from beliefs
+    where project_id = ${rows[0]!.projectId}
+  `;
+  expect(versions).toHaveLength(2);
+  expect(versions.find((v) => v.attribute === "database")?.evidence_count).toBe(2);
+  const ids = rows[0]!.beliefVersionIds;
+  expect(ids).toHaveLength(2);
+  expect(rows[0]!.sourceEvidenceIds).toEqual(
+    ids.map((id) => {
+      const version = versions.find((v) => v.current_version_id === id)!;
+      return version.attribute === "database" ? "database-s7-message" : "database-s20-message";
+    }),
+  );
+});
+
+it("stops before generation if a selected version loses its source observation", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const generate = models.generate.getMockImplementation()!;
+  let session = 0;
+  models.generate.mockImplementation(async () => {
+    session++;
+    if (session === 50) {
+      const changed = await t.sql`
+        update belief_versions v set source_observation_id = null
+        from beliefs b where b.current_version_id = v.id and b.subject = 'source-check'
+      `;
+      expect(changed.count).toBe(1);
+    }
+    models.output(session === 7 ? [candidate({ subject: "source-check" })] : []);
+    return generate();
+  });
+  await expect(
+    runSurvivalMnemic({ inputTokenBudget: 25, questionIds: [at50!.id] }, deps),
+  ).rejects.toThrow("INVALID_SURVIVAL_MNEMIC_SOURCES");
+  expect(answerModel.countInputTokens).not.toHaveBeenCalled();
+  expect(answerModel.answer).not.toHaveBeenCalled();
+});
 
 it("skips generation when the complete request exceeds the budget", async () => {
   const { answerModel, deps } = setup([]);
@@ -256,7 +348,13 @@ it("pairs the same probes and records a one-sided overflow without answering it"
   expect(scored.questionReviews[0]).toMatchObject({
     questionId: at50!.id,
     goldEvidenceIds: [first!.sessions[24]!.messages[0].id],
-    mnemic: { traceId: report.rows[0]!.mnemic.traceId, outcome: "incorrect" },
+    mnemic: {
+      traceId: report.rows[0]!.mnemic.traceId,
+      outcome: "incorrect",
+      sourceEvidenceIds: [],
+      selectedGoldEvidenceIds: [],
+      missingGoldEvidenceIds: [first!.sessions[24]!.messages[0].id],
+    },
     vectorMemory: {
       outcome: "context-overflow",
       sessionIds: [first!.sessions[0]!.id],
