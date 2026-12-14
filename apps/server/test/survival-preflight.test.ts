@@ -82,8 +82,28 @@ it.each([
   { ...options, questionIds: ["database-at-50-current-choice", "database-at-50-current-choice"] },
   { ...options, questionIds: [] },
   { ...options, topK: 0 },
+  { ...options, mnemicFlagOverrides: { read_time_reinforcement: true } },
+  { ...options, mnemicFlagOverrides: { reranker: true } },
+  { ...options, mnemicFlagOverrides: { retrieval_keyword: "false" } },
 ])("rejects a run plan the paired runner cannot execute (%j)", (invalid) => {
   expect(() => planSurvivalRun({ options: invalid })).toThrow();
+});
+
+it("excludes a disabled Mnemic query route from the estimate and retains vector baseline costs", () => {
+  const plan = planSurvivalRun({
+    options: {
+      ...options,
+      questionIds: ["database-at-50-current-choice"],
+      mnemicFlagOverrides: { retrieval_vector: false },
+    },
+    unitCostMicroUsd: { extraction: 2, embedding: 3, answer: 5 },
+  });
+  expect(plan.options.mnemicFlagOverrides).toEqual({ retrieval_vector: false });
+  expect(plan.nominalEstimateUsd).toEqual({
+    mnemic: "0.000105",
+    vectorMemory: "0.000158",
+    total: "0.000263",
+  });
 });
 
 it("rejects invalid pricing assumptions", () => {

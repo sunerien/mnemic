@@ -99,7 +99,9 @@ evaluation database (`db`), its `masterKey`, a configured `providerName`,
 a `factory` for the extraction and embedding slots, and the paired run's
 generation and token-counting adapter (`answerModel`).
 
-Use a dedicated database with fixed feature flags and no server workers.
+Use a dedicated database with no server workers. The runner captures the
+database's feature flags before replay and uses one effective snapshot for
+every write and recall in the run.
 The runner creates fresh projects, admits the original user messages in
 session order, and waits for writeback before querying each cutoff. It uses
 normal admission timestamps and synchronous writeback, so the experiment
@@ -135,7 +137,8 @@ Mnemic query embedding applies when the vector route is enabled.
 Optionally supply `"unitCostMicroUsd": { "extraction": 200, "embedding": 10,
 "answer": 300 }` with caller-estimated average costs per call in millionths of
 one US dollar. The numbers above are illustrative. The estimate assumes
-Mnemic vector retrieval is enabled and every answer fits. Candidate-dependent
+every answer fits. It includes Mnemic query embeddings unless the run sets
+`mnemicFlagOverrides.retrieval_vector` to false. Candidate-dependent
 Mnemic indexing, retries and any remote work in the tokenizer are excluded.
 Use provider usage records to measure actual cost. The planner itself runs
 without a database, credentials, or model calls.
@@ -155,6 +158,19 @@ Set `topK` for the vector baseline and record `generationModel`,
 run metadata. Configure the adapters and Mnemic provider to use those
 versions and seed before running the pair. Supply `questionIds` for a smoke
 run, or omit it to run all 180 probes.
+
+For an ablation, pass `mnemicFlagOverrides` to the paired or standalone Mnemic
+runner. It accepts boolean overrides for `retrieval_vector`, `retrieval_keyword`,
+`retrieval_entity`, `memory_gate` and `authority_resolution`. For example,
+`{ "mnemicFlagOverrides": { "memory_gate": false } }` disables Gate scoring for
+that run. Redaction still applies. Overrides apply in memory, and read-time
+reinforcement stays off. The runner rejects enabled flags that require
+unsupported capabilities before replay starts.
+
+`mnemicFlagsSnapshot` records the effective flags and the source database
+revision in the artifact, grading draft and score report. Keep the flags
+alongside the model versions and seed when comparing runs. Older artifacts
+can still be scored without this field.
 
 Set the optional positive integer `maxModelCalls` to cap a single paired run.
 The counter reserves one call before each Mnemic SDK invocation, including

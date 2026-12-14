@@ -15,6 +15,7 @@ export async function runSurvivalPair(input: unknown, dependencies: Dependencies
     seed,
     topK,
     maxModelCalls,
+    mnemicFlagOverrides,
     ...options
   } = survivalPairOptions.parse(input);
   const { model, ...mnemicDependencies } = dependencies;
@@ -33,11 +34,14 @@ export async function runSurvivalPair(input: unknown, dependencies: Dependencies
         },
       }
     : model;
-  const mnemic = await runSurvivalMnemic(options, {
-    ...mnemicDependencies,
-    answerModel: guardedModel,
-    ...(callBudget ? { callBudget } : {}),
-  });
+  const mnemic = await runSurvivalMnemic(
+    { ...options, mnemicFlagOverrides },
+    {
+      ...mnemicDependencies,
+      answerModel: guardedModel,
+      ...(callBudget ? { callBudget } : {}),
+    },
+  );
   const vector = await runSurvivalVectorBaseline({ ...options, topK }, guardedModel);
   if (
     mnemic.datasetId !== vector.datasetId ||
@@ -64,6 +68,7 @@ export async function runSurvivalPair(input: unknown, dependencies: Dependencies
     seed,
     inputTokenBudget: options.inputTokenBudget,
     topK,
+    mnemicFlagsSnapshot: mnemic.mnemicFlagsSnapshot,
     ...(callBudget ? { modelCallBudget: callBudget.summary() } : {}),
     rows,
   };

@@ -1,9 +1,21 @@
 import { z } from "zod";
+import { FeatureFlagsSchema } from "@mnemic/shared/flags";
 import { baselineOptions } from "./benchmark-answer.js";
 
 const callLimit = z.number().int().positive().safe();
 const modelLabel = z.string().trim().min(1);
-export const survivalPairOptions = baselineOptions.extend({
+export const survivalMnemicOptions = baselineOptions.extend({
+  mnemicFlagOverrides: FeatureFlagsSchema.pick({
+    retrieval_vector: true,
+    retrieval_keyword: true,
+    retrieval_entity: true,
+    memory_gate: true,
+    authority_resolution: true,
+  })
+    .partial()
+    .optional(),
+});
+export const survivalPairOptions = survivalMnemicOptions.extend({
   maxModelCalls: callLimit.optional(),
   topK: z.number().int().positive().safe(),
   generationModel: modelLabel,

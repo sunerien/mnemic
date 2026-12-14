@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreMemorySurvival } from "./memory-survival-scoring.js";
 import { survivalCallBudgetSchema } from "./survival-pair-options.js";
@@ -27,6 +28,7 @@ const pairSchema = z
     topK: positiveInteger,
     inputTokenBudget: positiveInteger,
     modelCallBudget: survivalCallBudgetSchema.optional(),
+    mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.optional(),
     rows: z
       .array(
         z.object({
@@ -255,6 +257,7 @@ export function scoreSurvivalPair(input: unknown) {
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
     ...(pair.modelCallBudget ? { modelCallBudget: pair.modelCallBudget } : {}),
+    ...(pair.mnemicFlagsSnapshot ? { mnemicFlagsSnapshot: pair.mnemicFlagsSnapshot } : {}),
     questionReviews,
   };
 }

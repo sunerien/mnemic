@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { readFeatureFlags, updateFeatureFlags } from "../src/flags/repository.js";
 import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 import { planSurvivalRun } from "../scripts/survival-preflight.js";
 import { runSurvivalPair } from "../scripts/survival-pair.js";
@@ -258,6 +259,80 @@ const pairOptions = {
   extractionModel: "offline-extraction@1",
   seed: 42,
 };
+
+it("pins the effective flags across writeback, recall, and scoring when stored flags change", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const before = await readFeatureFlags(t.db);
+  const expected = {
+    ...before,
+    flags: { ...before.flags, read_time_reinforcement: false },
+  };
+  const generate = models.generate.getMockImplementation()!;
+  let session = 0;
+  let updatedRevision = before.revision;
+  models.generate.mockImplementation(async () => {
+    session++;
+    if (session === 1) {
+      const { snapshot } = await updateFeatureFlags(t.db, {
+        expected_revision: before.revision,
+        flags: { ...before.flags, retrieval_vector: false, authority_resolution: false },
+      });
+      updatedRevision = snapshot.revision;
+    }
+    models.output(
+      session === 7
+        ? [candidate()]
+        : session === 20
+          ? [candidate({ value: "MySQL", assertion_intent: "UPDATE", valid_time: "2026-11-14" })]
+          : [],
+    );
+    return generate();
+  });
+  try {
+    const pair = await runSurvivalPair(
+      { ...pairOptions, questionIds: [at50!.id, at100!.id] },
+      { ...deps, model: { ...answerModel, embed: () => [1, 0] } },
+    );
+    expect(pair.rows.map(({ mnemic }) => mnemic.sourceEvidenceIds)).toEqual([
+      ["database-s20-message"],
+      ["database-s20-message"],
+    ]);
+    const traceIds = pair.rows.map(({ mnemic }) => mnemic.traceId);
+    const retrieval = await t.sql`
+      select flags_snapshot from retrieval_traces where id in ${t.sql(traceIds)}
+    `;
+    expect(retrieval.map(({ flags_snapshot }) => flags_snapshot)).toEqual([expected, expected]);
+    const resolution = await t.sql`
+      select flags_snapshot from resolution_traces where project_id = ${pair.rows[0]!.mnemic.projectId}
+    `;
+    expect(resolution.map(({ flags_snapshot }) => flags_snapshot)).toEqual([expected]);
+    expect(pair.mnemicFlagsSnapshot).toEqual(expected);
+    expect((await readFeatureFlags(t.db)).flags).toEqual({
+      ...before.flags,
+      retrieval_vector: false,
+      authority_resolution: false,
+    });
+    const draft = prepareSurvivalReview(JSON.parse(JSON.stringify(pair)));
+    expect(draft.pair.mnemicFlagsSnapshot).toEqual(expected);
+    expect(scoreSurvivalPair(draft).mnemicFlagsSnapshot).toEqual(expected);
+  } finally {
+    await updateFeatureFlags(t.db, { expected_revision: updatedRevision, flags: before.flags });
+  }
+});
+
+it("disables Mnemic vector queries for one run while the vector baseline still executes", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const before = await readFeatureFlags(t.db);
+  const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
+  const pair = await runSurvivalPair(
+    { ...pairOptions, questionIds: [at50!.id], mnemicFlagOverrides: { retrieval_vector: false } },
+    { ...deps, model },
+  );
+  expect(pair.mnemicFlagsSnapshot.flags.retrieval_vector).toBe(false);
+  expect(models.embedding).not.toHaveBeenCalled();
+  expect(model.embed).toHaveBeenCalledTimes(51);
+  expect(await readFeatureFlags(t.db)).toEqual(before);
+});
 
 it("pairs the same probes and records a one-sided overflow without answering it", async () => {
   const { models, answerModel, deps } = setup([]);

@@ -7,11 +7,14 @@ import { enterMessage } from "../src/chat/respond.js";
 import { createConversation } from "../src/chat/service.js";
 import { runExtractionWriteback } from "../src/chat/writeback.js";
 import { beliefs, beliefVersions, observations, projects } from "../src/db/schema.js";
+import { readFeatureFlags } from "../src/flags/repository.js";
+import { captureFeatureFlags } from "../src/flags/runtime.js";
 import type { ProviderFactory } from "../src/providers/factory.js";
 import { retrieve, type RetrievalCandidate } from "../src/retrieval/search.js";
-import { answerWithBudget, baselineOptions, type ContextModel } from "./benchmark-answer.js";
+import { answerWithBudget, type ContextModel } from "./benchmark-answer.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import type { SurvivalCallBudget } from "./survival-call-budget.js";
+import { survivalMnemicOptions } from "./survival-pair-options.js";
 
 async function selectedSources(
   db: PostgresJsDatabase,
@@ -60,13 +63,8 @@ export async function runSurvivalMnemic(
     callBudget?: SurvivalCallBudget;
   },
 ) {
-  const { inputTokenBudget, questionIds } = baselineOptions.parse(input);
+  const { inputTokenBudget, questionIds, mnemicFlagOverrides } = survivalMnemicOptions.parse(input);
   const { db, masterKey, providerName, factory, answerModel, callBudget } = dependencies;
-  const models = {
-    providerName,
-    factory,
-    ...(callBudget ? { admitModelCall: callBudget.admit } : {}),
-  };
   const dataset = buildMemorySurvivalDataset();
   const requested = new Set(questionIds);
   const selected = dataset.projects.map((project) => ({
@@ -79,6 +77,23 @@ export async function runSurvivalMnemic(
   ) {
     throw Error("UNKNOWN_BENCHMARK_QUESTION");
   }
+
+  const stored = await readFeatureFlags(db);
+  const overrides = Object.fromEntries(
+    Object.entries(mnemicFlagOverrides ?? {}).filter(([, enabled]) => enabled !== undefined),
+  );
+  const mnemicFlagsSnapshot = await captureFeatureFlags(db, {
+    flagsSnapshot: {
+      ...stored,
+      flags: { ...stored.flags, ...overrides, read_time_reinforcement: false },
+    },
+  });
+  const models = {
+    providerName,
+    factory,
+    flagsSnapshot: mnemicFlagsSnapshot,
+    ...(callBudget ? { admitModelCall: callBudget.admit } : {}),
+  };
 
   const rows: ({
     projectId: string;
@@ -121,10 +136,7 @@ export async function runSurvivalMnemic(
         replayed++;
       }
 
-      const result = await retrieve(db, masterKey, projectId, question.text, {
-        ...models,
-        reinforce: false,
-      });
+      const result = await retrieve(db, masterKey, projectId, question.text, models);
       callBudget?.throwIfDenied();
       const { memories, abstained } = answerMemories(result, projectId);
       rows.push({
@@ -157,6 +169,7 @@ export async function runSurvivalMnemic(
     datasetId: dataset.datasetId,
     method: "mnemic" as const,
     inputTokenBudget,
+    mnemicFlagsSnapshot,
     rows,
   };
 }
