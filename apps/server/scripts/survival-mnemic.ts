@@ -1,3 +1,4 @@
+import { and, eq, inArray } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { uuidv7 } from "uuidv7";
 import { answerMemories } from "../src/chat/answer-memory.js";
@@ -5,12 +6,48 @@ import { buildChatSystemPrompt } from "../src/chat/prompt.js";
 import { enterMessage } from "../src/chat/respond.js";
 import { createConversation } from "../src/chat/service.js";
 import { runExtractionWriteback } from "../src/chat/writeback.js";
-import { projects } from "../src/db/schema.js";
+import { beliefs, beliefVersions, observations, projects } from "../src/db/schema.js";
 import type { ProviderFactory } from "../src/providers/factory.js";
-import { retrieve } from "../src/retrieval/search.js";
+import { retrieve, type RetrievalCandidate } from "../src/retrieval/search.js";
 import { answerWithBudget, baselineOptions, type ContextModel } from "./benchmark-answer.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import type { SurvivalCallBudget } from "./survival-call-budget.js";
+
+async function selectedSources(
+  db: PostgresJsDatabase,
+  projectId: string,
+  candidates: RetrievalCandidate[],
+  evidenceByMessage: ReadonlyMap<string, string>,
+) {
+  if (!candidates.length) return [];
+  const sources = await db
+    .select({
+      versionId: beliefVersions.id,
+      beliefId: beliefs.id,
+      messageId: observations.evidenceId,
+    })
+    .from(beliefVersions)
+    .innerJoin(beliefs, eq(beliefs.id, beliefVersions.beliefId))
+    .innerJoin(observations, eq(observations.id, beliefVersions.sourceObservationId))
+    .where(
+      and(
+        eq(beliefs.projectId, projectId),
+        eq(observations.projectId, projectId),
+        inArray(
+          beliefVersions.id,
+          candidates.map((c) => c.beliefVersionId),
+        ),
+      ),
+    );
+  const byVersion = new Map(sources.map((source) => [source.versionId, source]));
+  return candidates.map(({ beliefId, beliefVersionId }) => {
+    const source = byVersion.get(beliefVersionId);
+    const evidenceId = source && evidenceByMessage.get(source.messageId);
+    if (!evidenceId || source?.beliefId !== beliefId)
+      throw Error("INVALID_SURVIVAL_MNEMIC_SOURCES");
+    return evidenceId;
+  });
+}
 
 export async function runSurvivalMnemic(
   input: unknown,
@@ -49,12 +86,14 @@ export async function runSurvivalMnemic(
     untilSessionId: string;
     traceId: string;
     beliefVersionIds: string[];
+    sourceEvidenceIds: string[];
     retrievalAbstained: boolean;
   } & Awaited<ReturnType<typeof answerWithBudget>>)[] = [];
 
   for (const { project, questions } of selected) {
     if (questions.length === 0) continue;
     const projectId = uuidv7();
+    const evidenceByMessage = new Map<string, string>();
     await db.insert(projects).values({ id: projectId, name: `Survival evaluation: ${project.id}` });
     let replayed = 0;
 
@@ -66,9 +105,10 @@ export async function runSurvivalMnemic(
         const session = project.sessions[replayed]!;
         const conversation = await createConversation(db, { projectId, title: session.id });
         if (!conversation) throw Error("SURVIVAL_CONVERSATION_NOT_CREATED");
-        for (const { text } of session.messages) {
+        for (const { id, text } of session.messages) {
           const entered = await enterMessage(db, conversation.id, text, projectId);
           if (entered.kind !== "ok") throw Error("SURVIVAL_EVIDENCE_NOT_RECORDED");
+          evidenceByMessage.set(entered.userMessageId, id);
           const written = await runExtractionWriteback(
             db,
             masterKey,
@@ -93,6 +133,12 @@ export async function runSurvivalMnemic(
         untilSessionId: question.untilSessionId,
         traceId: result.traceId,
         beliefVersionIds: result.candidates.map(({ beliefVersionId }) => beliefVersionId),
+        sourceEvidenceIds: await selectedSources(
+          db,
+          projectId,
+          result.candidates,
+          evidenceByMessage,
+        ),
         retrievalAbstained: abstained,
         ...(await answerWithBudget(
           answerModel,

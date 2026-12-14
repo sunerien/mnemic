@@ -212,6 +212,9 @@ it("lists the reviewable disagreement with independent gold and retrieved source
         inputTokens: 50,
         traceId,
         beliefVersionIds: [versionId],
+        sourceEvidenceIds: null,
+        selectedGoldEvidenceIds: null,
+        missingGoldEvidenceIds: null,
         retrievalAbstained: false,
       },
       vectorMemory: {
@@ -224,6 +227,52 @@ it("lists the reviewable disagreement with independent gold and retrieved source
     },
   ]);
   expect(JSON.stringify(report)).not.toMatch(/private-answer|private-metadata/);
+});
+
+it("keeps the selected version order but counts shared message evidence only once", () => {
+  const data = input();
+  const sourceEvidenceIds = [
+    "database-s25-message",
+    "database-s25-message",
+    "database-s20-message",
+  ];
+  Object.assign(data.pair.rows[1]!.mnemic, {
+    beliefVersionIds: [
+      versionId,
+      "01956fd4-265b-76f0-9afa-a64c9f575692",
+      "01956fd4-265b-76f0-9afa-a64c9f575693",
+    ],
+    sourceEvidenceIds,
+  });
+  const report = scoreSurvivalPair(data);
+  expect(report.questionReviews[1]!.mnemic).toMatchObject({
+    sourceEvidenceIds,
+    selectedGoldEvidenceIds: ["database-s20-message", "database-s25-message"],
+    missingGoldEvidenceIds: [],
+    outcome: "ungraded",
+  });
+});
+
+it.each([
+  { beliefVersionIds: [versionId], sourceEvidenceIds: ["package-manager-s7-message"] },
+  { beliefVersionIds: [versionId], sourceEvidenceIds: ["database-s51-message"] },
+  { beliefVersionIds: [versionId], sourceEvidenceIds: ["database-s7"] },
+  { beliefVersionIds: [versionId], sourceEvidenceIds: [] },
+  {
+    beliefVersionIds: [versionId, versionId],
+    sourceEvidenceIds: ["database-s7-message", "database-s8-message"],
+  },
+  {
+    beliefVersionIds: [versionId, versionId.toUpperCase()],
+    sourceEvidenceIds: ["database-s7-message", "database-s8-message"],
+  },
+  { sourceEvidenceIds: ["database-s7-message"] },
+])("rejects invalid version provenance even on a both-correct probe (%j)", (sources) => {
+  const data = input();
+  data.grades[1]!.outcome = "correct";
+  Object.assign(data.pair.rows[0]!.mnemic, sources);
+  expect(() => scoreSurvivalPair(data)).toThrow("INVALID_SURVIVAL_MNEMIC_SOURCES");
+  expect(() => prepareSurvivalReview(data.pair)).toThrow("INVALID_SURVIVAL_MNEMIC_SOURCES");
 });
 
 it("retains unavailable references and distinguishes selected overflow sources from a grade", () => {

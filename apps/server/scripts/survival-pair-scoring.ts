@@ -36,6 +36,7 @@ const pairSchema = z
             projectId: z.string().uuid().optional(),
             traceId: z.string().uuid().optional(),
             beliefVersionIds: z.array(z.string().uuid()).optional(),
+            sourceEvidenceIds: z.array(z.string()).optional(),
             retrievalAbstained: z.boolean().optional(),
           }),
           vectorMemory: result.extend({
@@ -101,7 +102,14 @@ function validatePair(pair: z.infer<typeof pairSchema>) {
           { index, evidenceIds: messages.map((message) => message.id) },
         ]),
       );
-      return project.questions.map((question) => [question.id, { question, sessions }] as const);
+      const evidenceIndex = new Map(
+        project.sessions.flatMap(({ messages }, index) =>
+          messages.map(({ id }) => [id, index] as const),
+        ),
+      );
+      return project.questions.map(
+        (question) => [question.id, { question, sessions, evidenceIndex }] as const,
+      );
     }),
   );
   const rows = new Map<string, (typeof pair.rows)[number]>();
@@ -123,20 +131,30 @@ function validatePair(pair: z.infer<typeof pairSchema>) {
     rows.set(row.questionId, row);
   }
 
-  return Array.from(questions.values()).flatMap(({ question, sessions }) => {
+  return Array.from(questions.values()).flatMap(({ question, sessions, evidenceIndex }) => {
     const row = rows.get(question.id);
     if (!row) return [];
+    const cutoff = sessions.get(question.untilSessionId)!.index;
+    const { beliefVersionIds, sourceEvidenceIds } = row.mnemic;
+    if (
+      sourceEvidenceIds &&
+      (beliefVersionIds?.length !== sourceEvidenceIds.length ||
+        new Set(beliefVersionIds.map((id) => id.toLowerCase())).size !== beliefVersionIds.length ||
+        sourceEvidenceIds.some((id) => (evidenceIndex.get(id) ?? Infinity) > cutoff))
+    ) {
+      throw Error("INVALID_SURVIVAL_MNEMIC_SOURCES");
+    }
     const sessionIds = row.vectorMemory.sessionIds;
-    const selected = sessionIds
-      ? selectedEvidence(
-          sessionIds,
-          sessions,
-          sessions.get(question.untilSessionId)!.index,
-          pair.topK,
-        )
-      : null;
+    const selected = sessionIds ? selectedEvidence(sessionIds, sessions, cutoff, pair.topK) : null;
     return [{ row, question, selected }];
   });
+}
+
+function goldCoverage(gold: string[], selected: ReadonlySet<string> | null) {
+  return {
+    selectedGoldEvidenceIds: selected ? gold.filter((id) => selected.has(id)) : null,
+    missingGoldEvidenceIds: selected ? gold.filter((id) => !selected.has(id)) : null,
+  };
 }
 
 export function prepareSurvivalReview(input: unknown) {
@@ -198,6 +216,7 @@ export function scoreSurvivalPair(input: unknown) {
     const vectorOutcome = vectorMemory.get(question.id) ?? "ungraded";
     if (mnemicOutcome === "correct" && vectorOutcome === "correct") return [];
     const goldEvidenceIds = question.gold.evidenceIds;
+    const { sourceEvidenceIds } = row.mnemic;
     return [
       {
         questionId: question.id,
@@ -209,18 +228,15 @@ export function scoreSurvivalPair(input: unknown) {
           inputTokens: row.mnemic.inputTokens,
           traceId: row.mnemic.traceId ?? null,
           beliefVersionIds: row.mnemic.beliefVersionIds ?? null,
+          sourceEvidenceIds: sourceEvidenceIds ?? null,
+          ...goldCoverage(goldEvidenceIds, sourceEvidenceIds ? new Set(sourceEvidenceIds) : null),
           retrievalAbstained: row.mnemic.retrievalAbstained ?? null,
         },
         vectorMemory: {
           outcome: vectorOutcome,
           inputTokens: row.vectorMemory.inputTokens,
           sessionIds: sessionIds ?? null,
-          selectedGoldEvidenceIds: selected
-            ? goldEvidenceIds.filter((id) => selected.has(id))
-            : null,
-          missingGoldEvidenceIds: selected
-            ? goldEvidenceIds.filter((id) => !selected.has(id))
-            : null,
+          ...goldCoverage(goldEvidenceIds, selected),
         },
       },
     ];
