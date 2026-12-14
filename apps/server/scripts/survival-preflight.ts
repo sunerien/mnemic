@@ -56,7 +56,10 @@ export function planSurvivalRun(input: unknown) {
     const embedding = BigInt(unitCostMicroUsd.embedding);
     const answer = BigInt(unitCostMicroUsd.answer);
     const questionCost = BigInt(questionCount) * (embedding + answer);
-    const mnemic = BigInt(messages) * extraction + questionCost;
+    const mnemicQueryCost =
+      options.mnemicFlagOverrides?.retrieval_vector === false ? 0n : embedding;
+    const mnemic =
+      BigInt(messages) * extraction + BigInt(questionCount) * (mnemicQueryCost + answer);
     const vectorMemory = BigInt(sessions) * embedding + questionCost;
     nominalEstimateUsd = {
       mnemic: formatUsd(mnemic),
