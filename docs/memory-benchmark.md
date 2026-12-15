@@ -300,6 +300,32 @@ from the comparison. A checkpoint without jointly graded questions has
 null percentages. Use the full checkpoint scorer for the Survival
 acceptance thresholds.
 
+## Run all five memory baselines
+
+Call `runMemoryBaselineSuite(options, model)` from
+`apps/server/scripts/context-baselines.ts` to execute no memory, sliding
+window, full context, ordinary vector memory, and Mem0-style memory on
+the same `mnemic-synthetic-v1` questions.
+
+Supply one model adapter with `countInputTokens`, `answer`, `embed`,
+`extract`, and `classify`. Pass a shared `inputTokenBudget`,
+`windowSessionCount`, `topK`, and `candidateLimit`. Use `questionIds`
+to select a smoke set or omit it to run all 100 questions. The suite
+records `generationModel`, `embeddingModel`, `mem0ExtractionModel`,
+`mem0ClassificationModel`, and `seed` from the options. Configure
+the adapter to match these recorded settings before starting the run.
+
+Save the returned JSON as the answer artifact. It contains five rows per
+selected question, with the original session or Mem0 memory references,
+the complete prompt's token count, and the answer or overflow status.
+Use `writeReplay` to inspect Mem0 decisions and their source sessions.
+An adapter error rejects the suite without returning a partial artifact.
+
+Grade the completed answers before running the six-method comparison
+with a Mnemic run on the same questions. Copy
+`fullContextOverflowQuestionIds` into the comparison input to retain
+the distinction between questions that fit full context and those that overflow.
+
 ## Context baselines
 
 `runContextBaselines` in `apps/server/scripts/context-baselines.ts` executes
