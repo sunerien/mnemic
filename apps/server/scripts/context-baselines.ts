@@ -182,3 +182,40 @@ export async function runMem0Baseline(input: unknown, model: ContextModel & Mem0
   }));
   return { ...report, candidateLimit: options.candidateLimit, topK: options.topK, writeReplay };
 }
+
+const modelLabel = z.string().trim().min(1);
+const suiteOptions = mem0Options.extend({
+  windowSessionCount: contextOptions.shape.windowSessionCount,
+  generationModel: modelLabel,
+  embeddingModel: modelLabel,
+  mem0ExtractionModel: modelLabel,
+  mem0ClassificationModel: modelLabel,
+  seed: z.number().int().safe(),
+});
+
+export async function runMemoryBaselineSuite(input: unknown, model: ContextModel & Mem0Model) {
+  const { inputTokenBudget, questionIds, windowSessionCount, topK, candidateLimit, ...metadata } =
+    suiteOptions.parse(input);
+  const shared = { inputTokenBudget, questionIds };
+  const context = await runContextBaselines({ ...shared, windowSessionCount }, model);
+  const vector = await runVectorMemoryBaseline({ ...shared, topK }, model);
+  const mem0 = await runMem0Baseline({ ...shared, topK, candidateLimit }, model);
+
+  return {
+    schemaVersion: context.schemaVersion,
+    datasetId: context.datasetId,
+    ...metadata,
+    inputTokenBudget,
+    windowSessionCount,
+    topK,
+    candidateLimit,
+    questionIds: vector.rows.map(({ questionId }) => questionId),
+    fullContextOverflowQuestionIds: context.rows
+      .filter(
+        ({ baseline, status }) => baseline === "full-context" && status === "context-overflow",
+      )
+      .map(({ questionId }) => questionId),
+    rows: [...context.rows, ...vector.rows, ...mem0.rows],
+    writeReplay: mem0.writeReplay,
+  };
+}
