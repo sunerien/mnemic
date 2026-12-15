@@ -275,6 +275,31 @@ points, outcome counts by probe kind, and question IDs for unscored outcomes.
 Use those breakdowns to investigate deviations. The scorer consumes supplied
 grades offline. Generating and grading live answers is a separate step.
 
+### Compare a Survival ablation
+
+Run a control and a variant on the same probe selection. Change one switch
+supported by `mnemicFlagOverrides` and grade the Mnemic answers in both drafts.
+Use the same model versions, seed, token budget, vector `topK`, and optional
+model call limit. Keep adapter settings and the evaluation environment fixed.
+
+Pass the two graded drafts in a JSON object with `control` and `variant` keys:
+
+```sh
+jq -n --slurpfile control control-review.json --slurpfile variant variant-review.json \
+  '{control: $control[0], variant: $variant[0]}' |
+  pnpm --filter @mnemic/server --silent run eval:survival-ablation > survival-ablation.json
+```
+
+The offline command checks the recorded settings, effective flags and probe
+IDs in both drafts. The output reports control and variant accuracy and
+their difference in percentage points (variant minus control) at each
+checkpoint. Both percentages use the questions graded in both runs. An
+abstention counts as a miss. The report lists questions that gained or lost
+a correct answer and identifies ungraded or overflow questions excluded
+from the comparison. A checkpoint without jointly graded questions has
+null percentages. Use the full checkpoint scorer for the Survival
+acceptance thresholds.
+
 ## Context baselines
 
 `runContextBaselines` in `apps/server/scripts/context-baselines.ts` executes
