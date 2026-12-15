@@ -10,9 +10,18 @@ it("creates a project, saves missing slots only and sends only on explicit submi
     createLocalProject: vi.fn().mockResolvedValue(project),
     getConfig: vi
       .fn()
-      .mockResolvedValueOnce({ slots: { chat: slot, extraction: slot, embedding: null } })
-      .mockResolvedValueOnce({ slots: { chat: slot, extraction: slot, embedding: null } })
-      .mockResolvedValue({ slots: { chat: slot, extraction: slot, embedding: slot } }),
+      .mockResolvedValueOnce({
+        providers: [],
+        slots: { chat: slot, extraction: slot, embedding: null },
+      })
+      .mockResolvedValueOnce({
+        providers: [],
+        slots: { chat: slot, extraction: slot, embedding: null },
+      })
+      .mockResolvedValue({
+        providers: [],
+        slots: { chat: slot, extraction: slot, embedding: slot },
+      }),
     createLocalProvider: vi.fn(),
     createConversation: vi.fn().mockResolvedValue({ id: project.id, project_id: project.id }),
     sendMessage: vi.fn().mockResolvedValue({ answer: "answer" }),
@@ -69,7 +78,7 @@ it("recovers from a partial save without sending a second copy of the text key",
     commitConversation: vi.fn(),
     localProjects: vi.fn().mockResolvedValue([project]),
     createLocalProject: vi.fn(),
-    getConfig: vi.fn().mockImplementation(async () => ({ slots: { ...slots } })),
+    getConfig: vi.fn().mockImplementation(async () => ({ providers: [], slots: { ...slots } })),
     createLocalProvider: vi
       .fn()
       .mockImplementationOnce(async () => {
@@ -101,4 +110,37 @@ it("recovers from a partial save without sending a second copy of the text key",
     "local-dashscope",
   ]);
   expect(w.find("textarea").exists()).toBe(true);
+});
+
+it.each([
+  ["local-deepseek", "extraction", { extraction: "deepseek-chat" }],
+  ["local-dashscope", "embedding", { embedding: "text-embedding-v4" }],
+] as const)("can fill the missing slot when %s is taken", async (baseName, missing, models) => {
+  const slot = { model: "ready" };
+  const slots = { chat: slot, extraction: slot, embedding: slot, [missing]: null };
+  const providers = [{ name: baseName }, { name: baseName + "-2" }];
+  const api = {
+    commitConversation: vi.fn(),
+    localProjects: vi.fn().mockResolvedValue([project]),
+    createLocalProject: vi.fn(),
+    getConfig: vi.fn().mockImplementation(async () => ({ providers, slots: { ...slots } })),
+    createLocalProvider: vi.fn(async ({ name }: { name: string }) => {
+      if (providers.some((provider) => provider.name === name)) throw Error("conflict");
+      slots[missing] = slot;
+    }),
+    createConversation: vi.fn(),
+    sendMessage: vi.fn(),
+  };
+  const w = mount(Setup, { props: { api } });
+  await flushPromises();
+  await w.get("[data-project]").trigger("click");
+  await flushPromises();
+  await w.get("input[type=password]").setValue("offline-secret");
+  await w.get("form").trigger("submit");
+  await flushPromises();
+  expect(w.find("textarea").exists()).toBe(true);
+  expect(api.createLocalProvider).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ name: baseName + "-3", models }),
+  );
+  expect(api.sendMessage).not.toHaveBeenCalled();
 });

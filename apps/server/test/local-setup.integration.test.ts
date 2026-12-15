@@ -54,6 +54,7 @@ it("exchanges a one-use ticket for an origin-bound session, not the server token
   const auth = (value: string) => ({ origin, authorization: "Bearer " + value });
   const ticket = auth(local.ticket);
   const url = "/local/projects";
+  const name = randomUUID();
   const exchange = { method: "POST" as const, url: "/local/session", headers: ticket };
   try {
     expect((await app.inject({ url, headers: ticket })).statusCode).toBe(401);
@@ -71,16 +72,9 @@ it("exchanges a one-use ticket for an origin-bound session, not the server token
     expect((await app.inject({ url, headers: { ...headers, origin: "null" } })).statusCode).toBe(
       401,
     );
-    expect((await app.inject({ url, method: "POST", payload: { name: "x" } })).statusCode).toBe(
-      401,
-    );
-    for (const payload of [
-      { name: "  " },
-      { name: "x", id: randomUUID() },
-      { name: "x".repeat(81) },
-    ])
+    expect((await app.inject({ url, method: "POST", payload: { name } })).statusCode).toBe(401);
+    for (const payload of [{ name: "  " }, { name, id: randomUUID() }, { name: "x".repeat(81) }])
       expect((await app.inject({ method: "POST", url, headers, payload })).statusCode).toBe(400);
-    const name = randomUUID();
     const create = () =>
       app.inject({ method: "POST", url, headers, payload: { name: " " + name + " " } });
     const [a, b] = await Promise.all([create(), create()]);
@@ -93,7 +87,12 @@ it("exchanges a one-use ticket for an origin-bound session, not the server token
     now = 12 * 3600000;
     expect((await app.inject({ url, headers })).statusCode).toBe(401);
   } finally {
-    await app.close();
+    try {
+      await app.close();
+    } finally {
+      // The unique fixture name also covers failures before a response ID is read.
+      await t.sql`delete from projects where name = ${name}`;
+    }
   }
 });
 it("rejects stale launch tickets", async () => {

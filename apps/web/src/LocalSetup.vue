@@ -69,6 +69,15 @@ async function refresh() {
     throw Error();
   slots.value = config.slots;
   step.value = 1;
+  return config;
+}
+function availableProviderName(baseName: string, providers: { name: string }[]) {
+  const taken = new Set(providers.map((provider) => provider.name));
+  let candidate = baseName;
+  for (let suffix = 2; taken.has(candidate); suffix++) {
+    candidate = baseName + "-" + suffix;
+  }
+  return candidate;
 }
 function select(project?: LocalProject) {
   return run(async () => {
@@ -85,23 +94,23 @@ function select(project?: LocalProject) {
 function configure() {
   return run(async () => {
     try {
-      await refresh();
+      let config = await refresh();
       if (needText.value) {
         const models: Record<string, string> = {};
         if (!slots.value?.chat) models.chat = chatModel.value.trim();
         if (!slots.value?.extraction) models.extraction = chatModel.value.trim();
         await props.api.createLocalProvider({
-          name: "local-deepseek",
+          name: availableProviderName("local-deepseek", config.providers),
           base_url: "https://api.deepseek.com/v1",
           models,
           api_key: textKey.value.trim(),
         });
         textKey.value = "";
-        await refresh();
+        config = await refresh();
       }
       if (needVector.value) {
         await props.api.createLocalProvider({
-          name: "local-dashscope",
+          name: availableProviderName("local-dashscope", config.providers),
           base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
           models: { embedding: embeddingModel.value.trim() },
           api_key: vectorKey.value.trim(),
