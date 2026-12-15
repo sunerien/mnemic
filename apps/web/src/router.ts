@@ -1,3 +1,4 @@
+import "./local-session.js";
 import { createRouter, createWebHistory } from "vue-router";
 import MemoriesView from "./views/MemoriesView.vue";
 import ConversationsView from "./views/ConversationsView.vue";

@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { localSession, localOrigin } from "./local-setup.js";
 import { resolveStartupRetrievalBindings } from "./retrieval/startup-binding.js";
 import { buildApp } from "./app.js";
 import { listenWithGracefulShutdown } from "./server.js";
@@ -36,6 +38,17 @@ const retrievalBindings = resolveStartupRetrievalBindings(
   },
 );
 
+const localMode = process.argv.includes("--local-setup");
+if (
+  localMode &&
+  (host !== "127.0.0.1" ||
+    process.env.DATABASE_URL !== "postgres://mnemic@127.0.0.1:5432/mnemic" ||
+    port !== 3000 ||
+    corsOrigin !== localOrigin ||
+    !masterKey)
+)
+  throw Error("Local setup requires loopback, local Web, database and master key");
+
 // embedding 维度守卫（#14）：配置了 DATABASE_URL 时启动即校验，
 // 部署维度与库中向量列不一致则拒绝启动（提示 REEMBED）
 let db: ReturnType<typeof createDb> | undefined;
@@ -44,7 +57,9 @@ if (process.env.DATABASE_URL) {
   await assertEmbeddingDimensions(db.$client);
 }
 
+const local = localMode ? localSession() : undefined;
 const app = buildApp({
+  ...(local ? { local } : {}),
   ...retrievalBindings,
   db,
   masterKey,
@@ -61,3 +76,11 @@ if (db) {
 }
 
 await listenWithGracefulShutdown(app, { host, port });
+
+if (local && process.platform === "darwin") {
+  // Keep the single-use ticket out of the shell, argv, HTTP paths and logs.
+  const launcher = spawn("/usr/bin/osascript", ["-"], { stdio: ["pipe", "ignore", "ignore"] });
+  launcher.on("error", () => app.log.warn("Open the local Web page manually"));
+  launcher.stdin.on("error", () => app.log.warn("Browser launch unavailable"));
+  launcher.stdin.end('open location "' + localOrigin + "/memories#setup=" + local.ticket + '"');
+}
