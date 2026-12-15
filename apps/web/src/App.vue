@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { localMode, takeTicket } from "./local-session.js";
+import LocalSetup from "./LocalSetup.vue";
 import { computed, ref, shallowRef } from "vue";
-import { RouterLink, RouterView } from "vue-router";
+import { RouterLink, RouterView, useRouter } from "vue-router";
 import { createWebApi } from "./api.js";
 import { isProjectId, PROJECT_STORAGE_KEY } from "./lib/project.js";
 
+const router = useRouter();
 const links = [
   { to: "/memories", label: "记忆" },
   { to: "/conversations", label: "对话" },
@@ -19,6 +22,34 @@ const projectInput = ref(projectId.value);
 const projectError = ref("");
 const tokenInput = ref("");
 const api = shallowRef<ReturnType<typeof createWebApi> | null>(null);
+const ticket = takeTicket();
+const wizard = ref(localMode);
+const pairing = ref(!!ticket);
+if (ticket) {
+  void createWebApi(ticket)
+    .exchangeTicket()
+    .then(({ session }) => {
+      api.value = createWebApi(session);
+    })
+    .catch(() => {
+      projectError.value = "一次性连接已失效，请使用服务端 Token。";
+    })
+    .finally(() => {
+      pairing.value = false;
+    });
+}
+function enterProject(id: string) {
+  projectId.value = id;
+  projectInput.value = id;
+  globalThis.localStorage?.setItem(PROJECT_STORAGE_KEY, id);
+  wizard.value = false;
+}
+function manualSetup() {
+  if (!tokenInput.value.trim()) return;
+  api.value = createWebApi(tokenInput.value.trim());
+  tokenInput.value = "";
+  projectError.value = "";
+}
 const connected = computed(() => isProjectId(projectId.value) && api.value !== null);
 
 function connectProject() {
@@ -39,6 +70,11 @@ function connectProject() {
 }
 
 function changeProject() {
+  if (localMode) {
+    wizard.value = true;
+    void router.replace("/memories");
+    return;
+  }
   api.value = null;
   tokenInput.value = "";
   globalThis.localStorage?.removeItem(PROJECT_STORAGE_KEY);
@@ -52,7 +88,7 @@ function changeProject() {
     <header class="border-b border-zinc-200 bg-white">
       <div class="mx-auto flex h-14 max-w-6xl flex-wrap items-center gap-6 px-6">
         <span class="font-mono text-sm font-semibold tracking-tight">mnemic</span>
-        <nav v-if="connected" class="flex gap-1 text-sm">
+        <nav v-if="connected && !wizard" class="flex gap-1 text-sm">
           <RouterLink
             v-for="link in links"
             :key="link.to"
@@ -63,7 +99,7 @@ function changeProject() {
             {{ link.label }}
           </RouterLink>
         </nav>
-        <div v-if="connected" class="ml-auto flex items-center gap-3">
+        <div v-if="connected && !wizard" class="ml-auto flex items-center gap-3">
           <span class="max-w-56 truncate font-mono text-[11px] text-zinc-500">{{ projectId }}</span>
           <button
             type="button"
@@ -78,8 +114,34 @@ function changeProject() {
     </header>
 
     <main class="mx-auto max-w-6xl px-6 py-8">
+      <LocalSetup v-if="wizard && api" :api="api" @enter="enterProject" @disconnect="api = null" />
       <section
-        v-if="!connected"
+        v-else-if="wizard"
+        class="mx-auto max-w-md rounded-2xl border border-zinc-200 bg-white p-8"
+      >
+        <h1 class="text-xl font-semibold">
+          {{ pairing ? "正在连接本地服务…" : "连接本地工作区" }}
+        </h1>
+        <form v-if="!pairing" class="mt-5 grid gap-4" @submit.prevent="manualSetup">
+          <p class="text-sm text-zinc-600">
+            刷新后需重新连接。填写根目录 .env 中的 MNEMIC_AUTH_TOKEN，或重新运行 ./start.sh
+            自动连接。
+          </p>
+          <input
+            v-model="tokenInput"
+            aria-label="服务端 Token"
+            type="password"
+            autocomplete="off"
+            required
+            placeholder="服务端 Token"
+            class="rounded-lg border border-zinc-300 px-3 py-2"
+          />
+          <button class="rounded-lg bg-zinc-950 p-3 text-sm text-white">连接</button>
+          <p role="alert">{{ projectError }}</p>
+        </form>
+      </section>
+      <section
+        v-else-if="!connected"
         class="mx-auto max-w-xl rounded-2xl border border-zinc-200 bg-white p-8"
       >
         <p class="font-mono text-[11px] uppercase tracking-[0.22em] text-record-600">

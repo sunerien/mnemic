@@ -20,14 +20,24 @@ export function isPublicTransportRequest(request: FastifyRequest, corsOrigin?: s
 }
 
 /** 全局 onRequest：先鉴权再解析请求体/访问数据库或调用模型。 */
-export function registerBearerAuth(app: FastifyInstance, token: string, corsOrigin?: string): void {
+export function registerBearerAuth(
+  app: FastifyInstance,
+  token: string,
+  corsOrigin?: string,
+  local?: (request: FastifyRequest, value: string) => boolean,
+): void {
   const expected = createHash("sha256").update(resolveAuthToken(token)).digest();
   app.addHook("onRequest", async (request, reply) => {
     if (isPublicTransportRequest(request, corsOrigin) || isPublicDocumentationRequest(request))
       return;
     const header = request.headers.authorization;
     const match = typeof header === "string" && /^Bearer ([A-Za-z0-9._~+/-]+=*)$/i.exec(header);
-    if (match && timingSafeEqual(expected, createHash("sha256").update(match[1]!).digest())) return;
+    if (
+      match &&
+      (local?.(request, match[1]!) ||
+        timingSafeEqual(expected, createHash("sha256").update(match[1]!).digest()))
+    )
+      return;
     // 提前拒绝不会进入 CORS 插件；可信 Web 源也必须能读取结构化 401，而非只见 Fetch 错误。
     if (corsOrigin && request.headers.origin === corsOrigin) {
       reply.header("access-control-allow-origin", corsOrigin).header("vary", "Origin");

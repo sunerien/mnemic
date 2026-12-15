@@ -1,3 +1,4 @@
+import { registerLocalSetup, type localSession } from "./local-setup.js";
 import { captureChatRetrievalBinding } from "./retrieval/chat-binding.js";
 import { registerMemoryExportRoutes } from "./data-export/routes.js";
 import { HealthResponseSchema } from "./contracts/health.js";
@@ -47,6 +48,7 @@ const ERROR_CODE_BY_STATUS: Record<number, ErrorCode> = {
 };
 
 export interface BuildAppOptions {
+  local?: ReturnType<typeof localSession>;
   /** Trusted library opt-in for recall only; no HTTP/env selection. Requires persistent quota. */
   recallBinding?: unknown;
   /** Trusted library opt-in shared by JSON/SSE chat retrieval; never HTTP input. */
@@ -190,7 +192,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     : options.taskWorker;
   app.addHook("onRequest", rateLimits.ip);
   if (authToken !== undefined) {
-    registerBearerAuth(app, authToken, options.corsOrigin);
+    registerBearerAuth(app, authToken, options.corsOrigin, options.local?.accept);
     app.addHook("onRequest", rateLimits.token);
   }
   if (options.corsOrigin) {
@@ -240,6 +242,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   });
 
   app.get("/health", async () => HealthResponseSchema.parse({ status: "ok" }));
+  if (options.local && options.db && authToken) registerLocalSetup(app, options.db, options.local);
   registerDocumentationRoutes(app);
   registerDoctorRoutes(app, {
     ...quotaOptions,

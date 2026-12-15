@@ -87,7 +87,7 @@ GET doctor 不调用模型，模型项为 SKIP 不能当成连通成功。只有
 
 ## 3. 准备项目，创建会话
 
-**当前没有项目创建 HTTP API。** 使用已有项目 UUID，或由数据库管理员在专用演示库准备新项目。生成一个 UUIDv7：
+**常规服务没有项目创建 HTTP API。** 本地运行 `./start.sh` 时也可在[向导](local-setup.md)中新建项目。 使用已有项目 UUID，或由数据库管理员在专用演示库准备新项目。生成一个 UUIDv7：
 
 ```sh
 pnpm --filter @mnemic/server exec node --input-type=module \

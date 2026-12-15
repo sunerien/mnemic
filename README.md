@@ -6,6 +6,20 @@
 
 前置：Node.js ≥ 22.9（dev 脚本依赖 --env-file-if-exists）、pnpm ≥ 10。
 
+### macOS 本地向导
+
+已用 Homebrew 安装并初始化 PostgreSQL 17 或 18 和匹配的 pgvector、沿用本机默认信任认证时，在仓库根目录运行：
+
+```bash
+./start.sh
+```
+
+浏览器打开后选择或创建项目。可直接进入记忆中心，也可补齐 DeepSeek 和阿里云百炼的 Key，确认模型名称后保存并开始对话。保存不会探测模型；发送消息可能计费。按 Ctrl+C 停止，已在运行的数据库会保留。
+
+仅用于个人本地开发。脚本固定使用本机 5432 的 `mnemic` 库并执行迁移，在根目录 `.env` 补齐缺失的认证 Token 和加密主密钥。请妥善保管该文件。首次使用、手动连接和清理见[本地向导说明](docs/local-setup.md)。
+
+### 手动启动
+
 ```bash
 # 1. 起依赖（PostgreSQL 17 + pgvector）
 #    本地开发（macOS，原生安装，推荐）：
