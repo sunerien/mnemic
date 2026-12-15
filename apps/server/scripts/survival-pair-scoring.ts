@@ -133,7 +133,7 @@ function validatePair(pair: z.infer<typeof pairSchema>) {
     rows.set(row.questionId, row);
   }
 
-  return Array.from(questions.values()).flatMap(({ question, sessions, evidenceIndex }) => {
+  const probes = Array.from(questions.values()).flatMap(({ question, sessions, evidenceIndex }) => {
     const row = rows.get(question.id);
     if (!row) return [];
     const cutoff = sessions.get(question.untilSessionId)!.index;
@@ -150,6 +150,7 @@ function validatePair(pair: z.infer<typeof pairSchema>) {
     const selected = sessionIds ? selectedEvidence(sessionIds, sessions, cutoff, pair.topK) : null;
     return [{ row, question, selected }];
   });
+  return { probes, checkpoints: dataset.checkpoints };
 }
 
 function goldCoverage(gold: string[], selected: ReadonlySet<string> | null) {
@@ -161,11 +162,11 @@ function goldCoverage(gold: string[], selected: ReadonlySet<string> | null) {
 
 export function prepareSurvivalReview(input: unknown) {
   const pair = pairSchema.parse(input);
-  const validated = validatePair(pair);
+  const { probes } = validatePair(pair);
   return {
     pair: {
       ...pair,
-      rows: validated.map(({ row, question }) => ({
+      rows: probes.map(({ row, question }) => ({
         ...row,
         review: {
           question: question.text,
@@ -174,7 +175,7 @@ export function prepareSurvivalReview(input: unknown) {
         },
       })),
     },
-    grades: validated.flatMap(({ row }) =>
+    grades: probes.flatMap(({ row }) =>
       methods
         .filter((method) => row[resultKey[method]].status === "answered")
         .map((method) => ({ questionId: row.questionId, method, outcome: null })),
@@ -182,10 +183,10 @@ export function prepareSurvivalReview(input: unknown) {
   };
 }
 
-export function scoreSurvivalPair(input: unknown) {
+export function validateGradedSurvivalPair(input: unknown) {
   const { pair, grades } = inputSchema.parse(input);
-  const validated = validatePair(pair);
-  const rows = new Map(validated.map(({ row }) => [row.questionId, row] as const));
+  const { probes, checkpoints } = validatePair(pair);
+  const rows = new Map(probes.map(({ row }) => [row.questionId, row] as const));
 
   function collectOutcomes(method: (typeof methods)[number]) {
     const outcomes = new Map<string, Outcome>();
@@ -204,18 +205,24 @@ export function scoreSurvivalPair(input: unknown) {
     }
     return outcomes;
   }
-  const mnemic = collectOutcomes("mnemic");
-  const vectorMemory = collectOutcomes("vector-memory");
-  const outcomes = { mnemic, "vector-memory": vectorMemory };
+  const outcomes = {
+    mnemic: collectOutcomes("mnemic"),
+    "vector-memory": collectOutcomes("vector-memory"),
+  };
+  return { pair, probes, checkpoints, outcomes };
+}
+
+export function scoreSurvivalPair(input: unknown) {
+  const { pair, probes, outcomes } = validateGradedSurvivalPair(input);
   const runs = methods.map((method) => ({
     method,
     outcomes: Array.from(outcomes[method], ([questionId, outcome]) => ({ questionId, outcome })),
   }));
 
-  const questionReviews = validated.flatMap(({ row, question, selected }) => {
+  const questionReviews = probes.flatMap(({ row, question, selected }) => {
     const sessionIds = row.vectorMemory.sessionIds;
-    const mnemicOutcome = mnemic.get(question.id) ?? "ungraded";
-    const vectorOutcome = vectorMemory.get(question.id) ?? "ungraded";
+    const mnemicOutcome = outcomes.mnemic.get(question.id) ?? "ungraded";
+    const vectorOutcome = outcomes["vector-memory"].get(question.id) ?? "ungraded";
     if (mnemicOutcome === "correct" && vectorOutcome === "correct") return [];
     const goldEvidenceIds = question.gold.evidenceIds;
     const { sourceEvidenceIds } = row.mnemic;

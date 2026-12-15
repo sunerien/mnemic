@@ -1,0 +1,111 @@
+import { FeatureFlagsSchema } from "@mnemic/shared/flags";
+import { z } from "zod";
+import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
+import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
+
+const inputSchema = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
+const matchedFields = [
+  "schemaVersion",
+  "datasetId",
+  "generationModel",
+  "embeddingModel",
+  "extractionModel",
+  "seed",
+  "inputTokenBudget",
+  "topK",
+] as const;
+
+export function compareSurvivalAblation(input: unknown) {
+  const parsed = inputSchema.parse(input);
+  const control = validateGradedSurvivalPair(parsed.control);
+  const variant = validateGradedSurvivalPair(parsed.variant);
+  const { pair, probes } = control;
+  const controlFlagsSnapshot = pair.mnemicFlagsSnapshot;
+  const variantFlagsSnapshot = variant.pair.mnemicFlagsSnapshot;
+  if (!controlFlagsSnapshot || !variantFlagsSnapshot) {
+    throw Error("MISSING_SURVIVAL_FLAGS_SNAPSHOT");
+  }
+
+  if (
+    matchedFields.some((field) => pair[field] !== variant.pair[field]) ||
+    pair.modelCallBudget?.limit !== variant.pair.modelCallBudget?.limit ||
+    probes.length === 0 ||
+    probes.length !== variant.probes.length ||
+    probes.some(({ question }, index) => question.id !== variant.probes[index]?.question.id)
+  ) {
+    throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
+  }
+
+  const changed = FeatureFlagsSchema.keyof().options.filter(
+    (key) => controlFlagsSnapshot.flags[key] !== variantFlagsSnapshot.flags[key],
+  );
+  const [flag] = changed;
+  if (
+    changed.length !== 1 ||
+    !flag ||
+    !survivalFlagOverridesSchema.keyof().safeParse(flag).success
+  ) {
+    throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
+  }
+
+  const checkpoints = control.checkpoints.map((checkpoint) => {
+    const questions = probes.filter(({ question }) => question.checkpoint === checkpoint);
+    const gains: string[] = [];
+    const losses: string[] = [];
+    const excluded = [];
+    let jointlyGradedQuestions = 0;
+    let controlCorrect = 0;
+    let variantCorrect = 0;
+    for (const {
+      question: { id },
+    } of questions) {
+      const before = control.outcomes.mnemic.get(id) ?? "ungraded";
+      const after = variant.outcomes.mnemic.get(id) ?? "ungraded";
+      if (
+        before === "ungraded" ||
+        after === "ungraded" ||
+        before === "context-overflow" ||
+        after === "context-overflow"
+      ) {
+        excluded.push({ questionId: id, control: before, variant: after });
+        continue;
+      }
+      jointlyGradedQuestions++;
+      if (before === "correct") controlCorrect++;
+      if (after === "correct") variantCorrect++;
+      if (before !== "correct" && after === "correct") gains.push(id);
+      if (before === "correct" && after !== "correct") losses.push(id);
+    }
+    const percentage = (count: number) =>
+      jointlyGradedQuestions === 0 ? null : (100 * count) / jointlyGradedQuestions;
+    return {
+      checkpoint,
+      selectedQuestions: questions.length,
+      jointlyGradedQuestions,
+      controlCorrect,
+      variantCorrect,
+      controlAccuracyPercent: percentage(controlCorrect),
+      variantAccuracyPercent: percentage(variantCorrect),
+      deltaPercentagePoints: percentage(variantCorrect - controlCorrect),
+      gains,
+      losses,
+      excluded,
+    };
+  });
+
+  return {
+    schemaVersion: 1,
+    datasetId: pair.datasetId,
+    generationModel: pair.generationModel,
+    embeddingModel: pair.embeddingModel,
+    extractionModel: pair.extractionModel,
+    seed: pair.seed,
+    inputTokenBudget: pair.inputTokenBudget,
+    topK: pair.topK,
+    modelCallLimit: pair.modelCallBudget?.limit ?? null,
+    flag,
+    controlFlagsSnapshot,
+    variantFlagsSnapshot,
+    checkpoints,
+  };
+}
