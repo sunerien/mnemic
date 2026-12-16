@@ -300,6 +300,64 @@ from the comparison. A checkpoint without jointly graded questions has
 null percentages. Use the full checkpoint scorer for the Survival
 acceptance thresholds.
 
+## Run Mnemic on the synthetic questions
+
+Use `runBenchmarkMnemic` in `apps/server/scripts/benchmark-mnemic.ts`
+with a dedicated migrated evaluation database and no background workers.
+For example, pass the same stateless answer and token-counting adapter
+used for the five baselines:
+
+```ts
+const report = await runBenchmarkMnemic(
+  {
+    inputTokenBudget: 4096,
+    questionIds: ["database-before-correction", "database-after-correction"],
+    generationModel,
+    embeddingModel,
+    extractionModel,
+    seed: 12,
+    maxModelCalls: 30,
+    mnemicFlagOverrides: { retrieval_time: true },
+  },
+  { db, masterKey, providerName, factory, answerModel },
+);
+```
+
+Omit `questionIds` for all 100 questions. Adjust the example's call
+limit before scaling up. Configure the extraction and embedding slots,
+answer adapter and seed to match the declared versions and settings.
+The runner records these labels without configuring a provider. Live
+adapters can incur charges.
+
+Each selected project gets fresh database state. The runner writes each
+original message once through the latest required session, waiting for
+extraction before retrieval. It runs questions in order of their visible
+history and returns rows in dataset order. In particular, the unrecorded
+detail probe runs before deletion even though the export lists it last.
+Questions and answers never enter the replayed history.
+
+The session cutoff controls what the system has learned. The runner uses
+normal database admission times. With `retrieval_time` enabled, dated
+questions pass `queryValidAt` to retrieval. Undated questions use the
+server clock. The time filter checks the current version only, so a
+historical probe can receive no memory after a correction. Keep that
+outcome when grading. The runner never substitutes a gold fact.
+
+The run inherits stored flags and accepts the [Survival overrides](#run-both-methods-together)
+plus `retrieval_time`. It pins one effective snapshot and disables
+read-time reinforcement. The optional `maxModelCalls` covers extraction,
+indexing, query embeddings and answer calls. It excludes work inside
+the answer adapter and tokenizer. Exhaustion stops the run with
+`BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED`. Earlier writes can remain.
+
+Save the answer artifact with its project IDs, retrieval trace IDs,
+selected version IDs and aligned dataset evidence IDs. A context overflow
+retains the planned selection and skips generation. Grade actual answers
+and inspect the writes in the evaluation database using the
+[metric rubric](metrics.md#annotation-protocol). Prepare the separately
+graded Mnemic input for [bundling](#bundle-the-reviewed-runs). Retrieval
+abstention alone does not determine an answer grade.
+
 ## Run all five memory baselines
 
 Call `runMemoryBaselineSuite(options, model)` from
