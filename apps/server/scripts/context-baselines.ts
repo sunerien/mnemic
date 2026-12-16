@@ -184,7 +184,7 @@ export async function runMem0Baseline(input: unknown, model: ContextModel & Mem0
 }
 
 const modelLabel = z.string().trim().min(1);
-const suiteOptions = mem0Options.extend({
+export const memoryBaselineSuiteOptions = mem0Options.extend({
   windowSessionCount: contextOptions.shape.windowSessionCount,
   generationModel: modelLabel,
   embeddingModel: modelLabel,
@@ -195,7 +195,7 @@ const suiteOptions = mem0Options.extend({
 
 export async function runMemoryBaselineSuite(input: unknown, model: ContextModel & Mem0Model) {
   const { inputTokenBudget, questionIds, windowSessionCount, topK, candidateLimit, ...metadata } =
-    suiteOptions.parse(input);
+    memoryBaselineSuiteOptions.parse(input);
   const shared = { inputTokenBudget, questionIds };
   const context = await runContextBaselines({ ...shared, windowSessionCount }, model);
   const vector = await runVectorMemoryBaseline({ ...shared, topK }, model);
