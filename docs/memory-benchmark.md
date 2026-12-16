@@ -321,10 +321,34 @@ the complete prompt's token count, and the answer or overflow status.
 Use `writeReplay` to inspect Mem0 decisions and their source sessions.
 An adapter error rejects the suite without returning a partial artifact.
 
-Grade the completed answers before running the six-method comparison
-with a Mnemic run on the same questions. Copy
-`fullContextOverflowQuestionIds` into the comparison input to retain
-the distinction between questions that fit full context and those that overflow.
+Generate an offline annotation draft from that artifact:
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:baseline-review \
+  < baseline-suite.json > baseline-review.json
+```
+
+Each row includes the recorded answer or overflow status and the frozen
+question and reference answer. `sourceSessions` contains the selected
+original messages for the context and vector baselines. For Mem0 it
+identifies the original sessions behind the retrieved memory texts in
+`memories`, resolved at the question's cutoff. On overflow these fields
+describe the planned context. The `annotation` is null because the model
+did not receive that context or return an answer.
+
+Fill `observed` and `recalledFactIds` in each answered row's annotation
+using the [metric rubric](metrics.md). Review the recorded Mem0 ADD,
+UPDATE and DELETE operations in `mem0Writes` and fill each write label.
+NOOP contributes no write. Copy the completed question annotations and
+the write IDs and labels into their respective runs for `eval:compare`.
+That input also needs the graded Mnemic run, any measured usage and
+`fullContextOverflowQuestionIds`. If a different method also overflowed,
+record that result separately. The comparison requires annotations on
+its shared question set, so it cannot consume such an incomplete set
+directly.
+
+The command validates the suite's question coverage, budget and source
+references before writing the draft. It requires no model or database.
 
 ## Context baselines
 

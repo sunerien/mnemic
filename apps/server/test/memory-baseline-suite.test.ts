@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
 import { runMemoryBaselineSuite } from "../scripts/context-baselines.js";
+import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
 
 const benchmark = buildMemoryBenchmark();
@@ -109,6 +110,11 @@ it("executes all 500 baseline requests on the full dataset", async () => {
     new Set(report.rows.map(({ questionId, baseline }) => questionId + ":" + baseline)).size,
   ).toBe(500);
   expect(model.answer).toHaveBeenCalledTimes(500);
+  const review = prepareMemoryBaselineReview(report);
+  expect(review.rows.filter(({ annotation }) => annotation !== null)).toHaveLength(500);
+  const abstentions = review.rows.filter(({ question }) => question.gold.expected === "abstain");
+  expect(abstentions).toHaveLength(200);
+  expect(abstentions.every(({ referenceAnswer }) => referenceAnswer === null)).toBe(true);
 });
 
 it.each([

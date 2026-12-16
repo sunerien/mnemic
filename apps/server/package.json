@@ -12,6 +12,7 @@
     "verify:providers": "tsx --env-file-if-exists=../../.env scripts/verify-providers.ts",
     "eval:retrieval": "node --import tsx scripts/evaluate-retrieval.ts",
     "eval:memory": "node --import tsx scripts/evaluate-memory.ts",
+    "eval:baseline-review": "node --import tsx scripts/prepare-memory-baseline-review.ts",
     "eval:compare": "node --import tsx scripts/compare-memory-runs.ts",
     "eval:scale": "node --import tsx scripts/assess-memory-scale.ts",
     "eval:dataset": "node --import tsx scripts/export-memory-benchmark.ts",
