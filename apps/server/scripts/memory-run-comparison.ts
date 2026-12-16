@@ -6,7 +6,7 @@ import {
   scoreMemoryQuestionMetrics,
 } from "./memory-metrics.js";
 
-const methods = [
+export const comparisonMethods = [
   "mnemic",
   "no-memory",
   "sliding-window",
@@ -14,6 +14,19 @@ const methods = [
   "full-context",
   "mem0-style",
 ] as const;
+export const runUsageSchema = z
+  .object({
+    totalTokens: z.string().regex(/^\d+$/).nullable(),
+    estimatedCost: z
+      .object({
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        amount: z.string().regex(/^\d+\.\d{12}$/),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+
 const comparisonSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -27,30 +40,23 @@ const comparisonSchema = z
       .default([]),
     runs: z
       .array(
-        z
-          .object({
-            method: z.enum(methods),
-            annotations: memoryMetricAnnotationSchema,
-            totalTokens: z.string().regex(/^\d+$/).nullable(),
-            estimatedCost: z
-              .object({
-                currency: z.string().regex(/^[A-Z]{3}$/),
-                amount: z.string().regex(/^\d+\.\d{12}$/),
-              })
-              .strict()
-              .nullable(),
-          })
-          .strict(),
+        runUsageSchema.extend({
+          method: z.enum(comparisonMethods),
+          annotations: memoryMetricAnnotationSchema,
+        }),
       )
-      .length(methods.length)
-      .refine((runs) => new Set(runs.map(({ method }) => method)).size === methods.length),
+      .length(comparisonMethods.length)
+      .refine(
+        (runs) => new Set(runs.map(({ method }) => method)).size === comparisonMethods.length,
+      ),
   })
   .strict();
 
-export function compareMemoryRuns(input: unknown) {
-  const { runs, fullContextOverflowQuestionIds, ...metadata } = comparisonSchema.parse(input);
+export function validateMemoryComparison(input: unknown) {
+  const bundle = comparisonSchema.parse(input);
+  const { runs, fullContextOverflowQuestionIds, datasetId } = bundle;
   const benchmark = buildMemoryBenchmark();
-  if (metadata.datasetId !== benchmark.datasetId) throw Error("UNKNOWN_MEMORY_BENCHMARK");
+  if (datasetId !== benchmark.datasetId) throw Error("UNKNOWN_MEMORY_BENCHMARK");
 
   const byMethod = new Map(runs.map((run) => [run.method, run]));
   const reference = new Set(byMethod.get("mnemic")!.annotations.questions.map(({ id }) => id));
@@ -89,7 +95,13 @@ export function compareMemoryRuns(input: unknown) {
     }
   }
 
-  const rows = methods.map((method) => {
+  return { bundle, byMethod, overflowIds, questions };
+}
+
+export function compareMemoryRuns(input: unknown) {
+  const { bundle, byMethod, overflowIds, questions } = validateMemoryComparison(input);
+  const { runs: _runs, fullContextOverflowQuestionIds: _overflow, ...metadata } = bundle;
+  const rows = comparisonMethods.map((method) => {
     const { annotations, totalTokens, estimatedCost } = byMethod.get(method)!;
     const { schemaVersion: _schemaVersion, ...metrics } = scoreMemoryMetricRun({
       ...annotations,
@@ -109,7 +121,7 @@ export function compareMemoryRuns(input: unknown) {
       ? {
           fullContextOverflow: {
             questionIds: questions.filter(({ id }) => overflowIds.has(id)).map(({ id }) => id),
-            rows: methods
+            rows: comparisonMethods
               .filter((method) => method !== "full-context")
               .map((method) => ({
                 method,

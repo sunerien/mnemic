@@ -339,16 +339,48 @@ did not receive that context or return an answer.
 Fill `observed` and `recalledFactIds` in each answered row's annotation
 using the [metric rubric](metrics.md). Review the recorded Mem0 ADD,
 UPDATE and DELETE operations in `mem0Writes` and fill each write label.
-NOOP contributes no write. Copy the completed question annotations and
-the write IDs and labels into their respective runs for `eval:compare`.
-That input also needs the graded Mnemic run, any measured usage and
-`fullContextOverflowQuestionIds`. If a different method also overflowed,
-record that result separately. The comparison requires annotations on
-its shared question set, so it cannot consume such an incomplete set
-directly.
+NOOP contributes no write. Use an empty fact list when no memory was
+delivered. Leave overflow annotations null and keep the original row
+order, write order and all other fields unchanged.
 
-The command validates the suite's question coverage, budget and source
-references before writing the draft. It requires no model or database.
+### Bundle the reviewed runs
+
+Save the completed draft as `baseline-review.json`. Keep the original
+`baseline-suite.json` for verification. Prepare `mnemic-run.json` with
+the Mnemic run's own `datasetId`, `generationModel`, `seed` and
+`annotations` (the [eval:memory input](metrics.md#input-example)).
+The three settings and the graded question set must match the suite.
+
+Use `jq` to assemble the inputs for the offline command:
+
+```sh
+jq -s '{suite: .[0], review: .[1], mnemic: .[2]}' \
+  baseline-suite.json baseline-review.json mnemic-run.json |
+  pnpm --filter @mnemic/server --silent run eval:baseline-bundle > comparison-input.json
+
+pnpm --filter @mnemic/server --silent run eval:compare < comparison-input.json
+pnpm --filter @mnemic/server --silent run eval:scale < comparison-input.json
+```
+
+To include measured usage, add `, usage: .[3]` inside the `jq` object
+and pass `usage.json` as the fourth file. Key that file by method ID.
+Each entry supplies the [comparison usage fields](metrics.md#compare-baseline-runs)
+`totalTokens` and `estimatedCost`. Omitted methods receive nulls. The
+prompt token counts alone cannot establish whole-run usage.
+
+The command regenerates the draft from the suite and checks every field
+apart from the three editable grades and mappings. It validates these
+against the scoring contract. It cannot verify human judgments or the
+origin of the supplied files. The bundle contains annotations and usage
+without answer or evidence text. Only Mem0 and Mnemic supply semantic
+write labels. The other methods have empty write lists.
+
+Full-context overflow IDs carry through to both reports. If any other
+method overflowed, keep that result separately and rerun on a common
+question set. The command rejects incomplete comparisons, changed
+evidence and invalid grades with `INVALID_MEMORY_BASELINE_BUNDLE`.
+The combined input limit is 8 MiB of UTF-8 JSON. No model or database
+connection is required.
 
 ## Context baselines
 
