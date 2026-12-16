@@ -1,5 +1,5 @@
 import { runSurvivalVectorBaseline } from "./context-baselines.js";
-import { createSurvivalCallBudget } from "./survival-call-budget.js";
+import { createModelCallBudget, guardBenchmarkAnswers } from "./benchmark-call-budget.js";
 import { runSurvivalMnemic } from "./survival-mnemic.js";
 import { survivalPairOptions } from "./survival-pair-options.js";
 
@@ -20,14 +20,10 @@ export async function runSurvivalPair(input: unknown, dependencies: Dependencies
   } = survivalPairOptions.parse(input);
   const { model, ...mnemicDependencies } = dependencies;
   const callBudget =
-    maxModelCalls === undefined ? undefined : createSurvivalCallBudget(maxModelCalls);
+    maxModelCalls === undefined ? undefined : createModelCallBudget(maxModelCalls, "SURVIVAL");
   const guardedModel: typeof model = callBudget
     ? {
-        countInputTokens: (messages) => model.countInputTokens(messages),
-        answer: async (messages) => {
-          await callBudget.admit();
-          return model.answer(messages);
-        },
+        ...guardBenchmarkAnswers(model, callBudget),
         embed: async (text) => {
           await callBudget.admit();
           return model.embed(text);
