@@ -169,6 +169,10 @@ const edits = z.object({
 });
 
 export function buildMemoryBenchmarkBundle(input: unknown) {
+  return validateMemoryBenchmarkSubmission(input).bundle;
+}
+
+export function validateMemoryBenchmarkSubmission(input: unknown) {
   const { run, review, usage } = bundleInput.parse(input);
   const draft = reviewRun(run);
   const { suite, mnemic } = edits.parse(review);
@@ -185,10 +189,11 @@ export function buildMemoryBenchmarkBundle(input: unknown) {
     throw Error("BENCHMARK_REVIEW_MISMATCH");
   }
   const { datasetId, generationModel, seed, schemaVersion } = draft.mnemic;
-  return buildMemoryBaselineBundle({
+  const bundle = buildMemoryBaselineBundle({
     suite: run.suite,
     review: suite,
     mnemic: { datasetId, generationModel, seed, annotations: { schemaVersion, writes, questions } },
     usage,
   });
+  return { bundle, draft };
 }
