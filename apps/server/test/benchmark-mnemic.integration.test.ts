@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
-import { runBenchmarkMnemic } from "../scripts/benchmark-mnemic.js";
+import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
+import { runBenchmarkMnemic, runMemoryBenchmarkSuite } from "../scripts/benchmark-mnemic.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
 import { readFeatureFlags } from "../src/flags/repository.js";
 import { createProvider } from "../src/providers/repository.js";
@@ -238,3 +239,158 @@ it.each([
   expect(models.generate).not.toHaveBeenCalled();
   expect(answerModel.answer).not.toHaveBeenCalled();
 });
+
+const suiteOptions = {
+  ...options,
+  windowSessionCount: 1,
+  topK: 1,
+  candidateLimit: 1,
+  mem0ExtractionModel: "offline-mem0-extraction",
+  mem0ClassificationModel: "offline-mem0-classification",
+};
+
+function suiteFixture(fixture = setup()) {
+  const { answerModel, ...replay } = fixture.deps;
+  answerModel.answer.mockImplementation((messages) => messages.at(-1)!.content);
+  const model = {
+    ...answerModel,
+    embed: vi.fn(() => [1, 0]),
+    extract: vi.fn(() => ["a fact"]),
+    classify: vi.fn(() => ({ operation: "ADD" })),
+  };
+  return { deps: { ...replay, model }, models: fixture.models, model };
+}
+
+it("pairs real replay sources with five reviewable baselines under one frozen selection", async () => {
+  const { deps, model } = suiteFixture(decisions());
+  const request = {
+    ...suiteOptions,
+    questionIds: [ids[1], ids[0]],
+    mnemicFlagOverrides: { retrieval_time: true },
+  };
+  const running = runMemoryBenchmarkSuite(request, deps);
+  request.questionIds.length = 0;
+  request.seed++;
+  request.topK++;
+  request.mnemicFlagOverrides.retrieval_time = false;
+  const result = await running;
+  const { mnemic, suite } = result;
+  expect(result).not.toHaveProperty("modelCallBudget");
+  expect(mnemic).toMatchObject({
+    ...options,
+    mnemicFlagsSnapshot: { flags: { retrieval_time: true } },
+    rows: [
+      { questionId: ids[0], sourceEvidenceIds: ["database-decision-message"] },
+      { questionId: ids[1], sourceEvidenceIds: ["database-correction-message"] },
+    ],
+  });
+  const { extractionModel, ...baseline } = suiteOptions;
+  expect(mnemic.extractionModel).toBe(extractionModel);
+  expect(suite).toMatchObject({
+    ...baseline,
+    datasetId: mnemic.datasetId,
+    questionIds: ids.slice(0, 2),
+  });
+  expect(prepareMemoryBaselineReview(suite).rows).toHaveLength(10);
+  for (const question of database.questions.slice(0, 2)) {
+    const rows = [...mnemic.rows, ...suite.rows].filter((row) => row.questionId === question.id);
+    expect(rows).toHaveLength(6);
+    for (const row of rows)
+      expect(row).toMatchObject({ status: "answered", answer: question.text });
+  }
+  expect(model.answer).toHaveBeenCalledTimes(12);
+});
+
+it("skips only the overflowing prompt and counts actual invocations across all methods", async () => {
+  const { deps, model } = suiteFixture();
+  model.countInputTokens.mockImplementation((messages) => (messages.length > 3 ? 26 : 25));
+  const result = await runMemoryBenchmarkSuite(
+    { ...suiteOptions, questionIds: [ids[0]], maxModelCalls: 18 },
+    deps,
+  );
+  expect(result.mnemic.rows[0]?.status).toBe("answered");
+  expect(result.suite.fullContextOverflowQuestionIds).toEqual([ids[0]]);
+  expect(model.countInputTokens).toHaveBeenCalledTimes(6);
+  expect(model.answer).toHaveBeenCalledTimes(5);
+  expect(result.modelCallBudget).toEqual({ limit: 18, used: 18 });
+});
+
+// After Mnemic's two extracts, query embedding and answer, every adapter shares the remainder.
+it.each([
+  // limit, answers, baseline embeddings, Mem0 extracts, classifications
+  [4, 1, 0, 0, 0],
+  [7, 4, 0, 0, 0],
+  [11, 5, 3, 0, 0],
+  [12, 5, 3, 1, 0],
+  [13, 5, 4, 1, 0],
+  [17, 5, 5, 2, 2],
+  [18, 5, 6, 2, 2],
+] as const)(
+  "denies the next invocation at a shared limit of %i",
+  async (limit, answers, embeddings, extracts, classifications) => {
+    const { deps, models, model } = suiteFixture();
+    await expect(
+      runMemoryBenchmarkSuite(
+        { ...suiteOptions, questionIds: [ids[0]], maxModelCalls: limit },
+        deps,
+      ),
+    ).rejects.toThrow("BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED");
+    expect(models.generate).toHaveBeenCalledTimes(2);
+    expect(models.embedding).toHaveBeenCalledTimes(1);
+    expect(model.answer).toHaveBeenCalledTimes(answers);
+    expect(model.embed).toHaveBeenCalledTimes(embeddings);
+    expect(model.extract).toHaveBeenCalledTimes(extracts);
+    expect(model.classify).toHaveBeenCalledTimes(classifications);
+  },
+);
+
+it.each([
+  { candidateLimit: 0 },
+  { mem0ClassificationModel: " " },
+  { maxModelCalls: 1.5 },
+  { questionIds: ["unknown"] },
+  { questionIds: [ids[0], ids[0]] },
+  { mnemicFlagOverrides: { read_time_reinforcement: true } },
+  { unknownOption: true },
+])("validates all suite settings before writes or model calls (%j)", async (invalid) => {
+  const { deps, model, models } = suiteFixture();
+  const before = await t.sql`select id from projects order by id`;
+  await expect(
+    runMemoryBenchmarkSuite({ ...suiteOptions, questionIds: [ids[0]], ...invalid }, deps),
+  ).rejects.toThrow();
+  expect(await t.sql`select id from projects order by id`).toEqual(before);
+  expect(models.generate).not.toHaveBeenCalled();
+  expect(model.answer).not.toHaveBeenCalled();
+  expect(model.embed).not.toHaveBeenCalled();
+});
+
+it("rejects a late adapter failure without returning a partial suite or retrying", async () => {
+  const { deps, model } = suiteFixture();
+  model.classify.mockImplementation(() => {
+    throw Error("CLASSIFIER_UNAVAILABLE");
+  });
+  await expect(
+    runMemoryBenchmarkSuite({ ...suiteOptions, questionIds: [ids[0]], maxModelCalls: 19 }, deps),
+  ).rejects.toThrow("CLASSIFIER_UNAVAILABLE");
+  expect(model.classify).toHaveBeenCalledTimes(1);
+  expect(model.answer).toHaveBeenCalledTimes(5);
+});
+
+it("runs all 100 probes through all six methods with no extra calls for token counting", async () => {
+  const { deps, model, models } = suiteFixture();
+  model.extract.mockReturnValue([]);
+  const result = await runMemoryBenchmarkSuite({ ...suiteOptions, maxModelCalls: 1040 }, deps);
+  const questions = buildMemoryBenchmark().projects.flatMap((project) =>
+    project.questions.map((q) => q.id),
+  );
+  expect(result.mnemic.rows.map((row) => row.questionId)).toEqual(questions);
+  expect(result.suite.questionIds).toEqual(questions);
+  expect(prepareMemoryBaselineReview(result.suite).rows).toHaveLength(500);
+  expect(model.answer).toHaveBeenCalledTimes(600);
+  expect(models.generate).toHaveBeenCalledTimes(80);
+  expect(models.embedding).toHaveBeenCalledTimes(100);
+  expect(model.embed).toHaveBeenCalledTimes(180);
+  expect(model.extract).toHaveBeenCalledTimes(80);
+  expect(model.classify).not.toHaveBeenCalled();
+  expect(result.modelCallBudget).toEqual({ limit: 1040, used: 1040 });
+}, 60_000);

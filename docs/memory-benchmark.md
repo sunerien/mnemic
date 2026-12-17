@@ -300,6 +300,55 @@ from the comparison. A checkpoint without jointly graded questions has
 null percentages. Use the full checkpoint scorer for the Survival
 acceptance thresholds.
 
+## Run Mnemic and all five baselines together
+
+Use `runMemoryBenchmarkSuite` from `apps/server/scripts/benchmark-mnemic.ts`
+with a dedicated migrated evaluation database and no background workers.
+Pass the [five-method adapter](#run-all-five-memory-baselines) as `model`.
+All six methods use its stateless answer generator and tokenizer. Configure
+the adapter and Mnemic provider slots to match the model labels and seed
+before running. The runner records these settings and does not configure
+the models.
+
+```ts
+const { mnemic, suite, modelCallBudget } = await runMemoryBenchmarkSuite(
+  {
+    questionIds: ["database-before-correction", "database-after-correction"],
+    inputTokenBudget: 4096,
+    windowSessionCount: 1,
+    topK: 3,
+    candidateLimit: 5,
+    generationModel,
+    embeddingModel,
+    extractionModel,
+    mem0ExtractionModel,
+    mem0ClassificationModel,
+    seed: 12,
+    maxModelCalls: 60,
+  },
+  { db, masterKey, providerName, factory, model },
+);
+```
+
+Omit `questionIds` for all 100 probes. Revisit the example limit first.
+Mnemic runs first, followed by the five baselines in the same dataset
+order for reporting. Each prompt gets the same input token budget. Keep
+each method's overflow status even when other methods answered that question.
+
+The optional `maxModelCalls` applies once across the entire run. It covers
+Mnemic extraction and embedding attempts plus calls to the adapter's
+`answer`, `embed`, `extract` and `classify`. Token counting and retries
+inside the injected adapter fall outside the counter. With a limit set,
+`modelCallBudget` reports the limit and calls used. Live adapters may
+incur charges. Exhaustion raises `BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED`
+before the next call. A failed run returns no partial report. Earlier
+database writes and charges can remain.
+
+Save `suite` alone for `eval:baseline-review` and keep `mnemic` for
+[separate grading](#run-mnemic-on-the-synthetic-questions). Match results
+by question ID. The two artifacts contain raw outcomes. Grading and
+measured costs still require separate inputs.
+
 ## Run Mnemic on the synthetic questions
 
 Use `runBenchmarkMnemic` in `apps/server/scripts/benchmark-mnemic.ts`
