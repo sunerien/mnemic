@@ -9,6 +9,7 @@ import {
   runMeasuredMemoryBenchmarkSuite,
 } from "../scripts/benchmark-mnemic.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
+import { compareMemoryBenchmarkAblation } from "../scripts/memory-benchmark-ablation.js";
 import {
   prepareMemoryBenchmarkReview,
   buildMemoryBenchmarkBundle,
@@ -548,6 +549,46 @@ it("accounts for indexing, retrieval, writes and answers in the six-method revie
   for (const [method, total] of Object.entries(totals)) {
     expect(bundle.runs.find((row) => row.method === method)).toMatchObject(total);
   }
+});
+
+it("compares measured reinforcement runs across a correction with no extra model calls", async () => {
+  async function arm(enabled: boolean) {
+    const { deps, model } = measuredFixture(decisions());
+    model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
+    const { run, usage: totals } = await runMeasuredMemoryBenchmarkSuite(
+      {
+        ...measuredOptions,
+        questionIds: ids.slice(0, 3),
+        maxModelCalls: 100,
+        mnemicFlagOverrides: { retrieval_time: false, read_time_reinforcement: enabled },
+      },
+      deps,
+    );
+    const review = prepareMemoryBenchmarkReview(run);
+    Object.assign(review.mnemic, {
+      writes: [
+        { id: "1", label: "relevant" },
+        { id: "2", label: "relevant" },
+      ],
+    });
+    for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+      Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+    }
+    for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
+    return { run, review, usage: totals };
+  }
+  const control = await arm(false);
+  const variant = await arm(true);
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  const exposure = { questionsWithSelections: 3, versionSelections: 3, repeatVersionSelections: 1 };
+  expect(report).toMatchObject({
+    flag: "read_time_reinforcement",
+    selectionExposure: { control: exposure, variant: exposure },
+  });
+  expect(report.control.callsUsed).toBeGreaterThan(0);
+  expect(report.variant.callsUsed).toBe(report.control.callsUsed);
+  expect(report.control.usage.totalTokens).not.toBeNull();
+  expect(report.variant.usage).toEqual(report.control.usage);
 });
 
 it("counts fresh projects once each, even with repeated probes and an extraction retry", async () => {

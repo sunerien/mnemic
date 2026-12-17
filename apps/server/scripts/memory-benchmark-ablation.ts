@@ -43,6 +43,16 @@ function readArm(input: unknown) {
 
 type Metric = Exclude<keyof ReturnType<typeof scoreMemoryMetricRun>, "schemaVersion">;
 
+// A correction can replace the version of the same belief. Count repeats by version.
+function selectionExposure(rows: ReturnType<typeof readArm>["rows"]) {
+  const versions = rows.flatMap((row) => row.beliefVersionIds.map((id) => id.toLowerCase()));
+  return {
+    questionsWithSelections: rows.filter((row) => row.beliefVersionIds.length > 0).length,
+    versionSelections: versions.length,
+    repeatVersionSelections: versions.length - new Set(versions).size,
+  };
+}
+
 export function compareMemoryBenchmarkAblation(input: unknown) {
   const parsed = pair.parse(input);
   const control = readArm(parsed.control);
@@ -96,6 +106,14 @@ export function compareMemoryBenchmarkAblation(input: unknown) {
     flag,
     control: control.summary,
     variant: variant.summary,
+    ...(flag === "read_time_reinforcement"
+      ? {
+          selectionExposure: {
+            control: selectionExposure(control.rows),
+            variant: selectionExposure(variant.rows),
+          },
+        }
+      : {}),
     metrics: {
       writePrecision: effect("writePrecision"),
       noiseRate: effect("noiseRate"),
