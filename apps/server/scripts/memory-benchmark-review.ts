@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { z } from "zod";
+import { buildMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { survivalCallBudgetSchema } from "./survival-pair-options.js";
@@ -55,7 +57,10 @@ const runSchema = z
   .strict();
 
 export function prepareMemoryBenchmarkReview(input: unknown) {
-  const run = runSchema.parse(input);
+  return reviewRun(runSchema.parse(input));
+}
+
+function reviewRun(run: z.infer<typeof runSchema>) {
   const { mnemic } = run;
   const suite = prepareMemoryBaselineReview(run.suite);
   const selected = new Set(suite.questionIds);
@@ -134,4 +139,56 @@ export function prepareMemoryBenchmarkReview(input: unknown) {
   });
   if (new Set(projects.values()).size !== projects.size) throw Error("REUSED_BENCHMARK_PROJECT");
   return { ...run, suite, mnemic: { ...mnemic, rows, writes: null } };
+}
+
+const bundleInput = z
+  .object({
+    run: runSchema,
+    review: z.unknown(),
+    usage: z.unknown().optional(),
+  })
+  .strict();
+
+// Read only edits here. The existing bundle validator checks the baseline
+// draft, all metric labels, write IDs and measured usage.
+const edits = z.object({
+  suite: z.unknown(),
+  mnemic: z.object({
+    writes: z.array(z.unknown()).max(10_000),
+    rows: z
+      .array(
+        z.object({
+          annotation: z.object({
+            observed: z.string(),
+            recalledFactIds: z.array(z.string()).max(200),
+          }),
+        }),
+      )
+      .max(100),
+  }),
+});
+
+export function buildMemoryBenchmarkBundle(input: unknown) {
+  const { run, review, usage } = bundleInput.parse(input);
+  const draft = reviewRun(run);
+  const { suite, mnemic } = edits.parse(review);
+  const questions = draft.mnemic.rows.map((row, index) => {
+    const grade = mnemic.rows[index]?.annotation;
+    if (!row.annotation || !grade || (row.retrievalAbstained && grade.recalledFactIds.length)) {
+      throw Error("INVALID_MNEMIC_GRADE");
+    }
+    return { ...row.annotation, ...grade };
+  });
+  const rows = draft.mnemic.rows.map((row, index) => ({ ...row, annotation: questions[index] }));
+  const { writes } = mnemic;
+  if (!isDeepStrictEqual(review, { ...draft, suite, mnemic: { ...draft.mnemic, rows, writes } })) {
+    throw Error("BENCHMARK_REVIEW_MISMATCH");
+  }
+  const { datasetId, generationModel, seed, schemaVersion } = draft.mnemic;
+  return buildMemoryBaselineBundle({
+    suite: run.suite,
+    review: suite,
+    mnemic: { datasetId, generationModel, seed, annotations: { schemaVersion, writes, questions } },
+    usage,
+  });
 }

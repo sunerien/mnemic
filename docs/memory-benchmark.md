@@ -344,10 +344,56 @@ incur charges. Exhaustion raises `BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED`
 before the next call. A failed run returns no partial report. Earlier
 database writes and charges can remain.
 
-Save `suite` alone for `eval:baseline-review` and keep `mnemic` for
-[separate grading](#run-mnemic-on-the-synthetic-questions). Match results
-by question ID. The two artifacts contain raw outcomes. Grading and
-measured costs still require separate inputs.
+### Review and compare all six methods
+
+Save the complete return value of `runMemoryBenchmarkSuite` as
+`run.json`. Keep the original file unchanged. The following offline
+commands need no database connection or model credentials.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:benchmark-review < run.json > review.json
+```
+
+Use the [annotation protocol](metrics.md#annotation-protocol) to edit
+`review.json`. It contains answers and source text, so keep it private.
+
+1. In `suite`, grade the [five baseline answers and Mem0 writes](#run-all-five-memory-baselines).
+2. In each answered `mnemic.rows` entry, fill `annotation.observed`
+   with `correct`, `incorrect` or `abstain` and `annotation.recalledFactIds`
+   with the distinct fact states delivered to the model. Use `[]` if
+   retrieval abstained. Grade the answer independently of retrieval.
+   Leave overflow annotations null.
+3. Replace `mnemic.writes` with an array of `{id, label}` records after
+   inspecting committed semantic writes in the evaluation database.
+   Use unique IDs and label each write `relevant`, `neutral` or `noise`.
+   Use `[]` only after confirming zero writes. A null list means unreviewed.
+
+Each Mnemic row carries the project and trace IDs for inspection.
+`sourceMessages` follows the ranked version IDs and can repeat when
+several versions share a source. These are original messages. Check
+the selected versions to identify the actual facts delivered.
+Keep all other fields and ordering intact.
+
+```sh
+jq -cs '{run: .[0], review: .[1]}' run.json review.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-bundle > comparison-input.json
+
+pnpm --filter @mnemic/server --silent run eval:compare < comparison-input.json
+pnpm --filter @mnemic/server --silent run eval:scale < comparison-input.json
+```
+
+For [measured usage](metrics.md#compare-baseline-runs), add `usage: .[2]`
+to the jq object and pass `usage.json` as the third file. Missing usage
+stays null. Only full-context overflow supports a separate comparison.
+For overflow elsewhere, rerun all methods on a common fitting set.
+
+The commands validate the recorded settings, question cutoffs and source
+references. Bundling checks the completed review against the original run
+and emits the existing comparison format without answer or evidence text.
+The offline checks cannot authenticate the original run, verify database
+contents or establish that all writes were graded. Each command accepts
+up to 8 MiB of UTF-8 JSON on stdin. Invalid input produces only
+`INVALID_MEMORY_BENCHMARK_REVIEW` or `INVALID_MEMORY_BENCHMARK_BUNDLE`.
 
 ## Run Mnemic on the synthetic questions
 
