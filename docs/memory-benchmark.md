@@ -344,6 +344,59 @@ incur charges. Exhaustion raises `BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED`
 before the next call. A failed run returns no partial report. Earlier
 database writes and charges can remain.
 
+### Measure usage during the run
+
+Use `runMeasuredMemoryBenchmarkSuite` from the same module to generate the
+optional `usage.json` for the comparison below. Pass the same options with
+a positive `maxModelCalls` and use a dedicated evaluation database.
+
+```ts
+const { run, usage, pricingRevision, sdkCoverage } = await runMeasuredMemoryBenchmarkSuite(
+  options,
+  { db, masterKey, providerName, factory, model: measuredModel, pricingJson },
+);
+```
+
+Save `run` as `run.json` and `usage` as `usage.json`. Keep `pricingRevision`
+and `sdkCoverage` with the experiment notes. The review and bundle formats
+are unchanged.
+
+- Implement `MeasuredModel` from `apps/server/scripts/benchmark-usage.ts`.
+  Keep token counting local. Each `answer`, `embed`, `extract` and `classify`
+  returns its usual result as `value` alongside `usage`. For example, an
+  answer can return the following object.
+
+  ```json
+  {
+    "value": "PostgreSQL",
+    "usage": {
+      "totalTokens": "120",
+      "estimatedCost": { "currency": "USD", "amount": "0.000120000000" }
+    }
+  }
+  ```
+
+  Include any internal retries in the adapter totals. Use null for each
+  unknown field or for the entire usage object. Record the adapter models
+  and pricing basis separately. The runner cannot verify these reports.
+
+- For Mnemic, the runner adds the external answer usage to the
+  [server usage reports](usage-reports.md) for the fresh replay projects.
+  These include extraction attempts, index embeddings and query embeddings.
+  Supply the optional server price table as a JSON string in `pricingJson`.
+  Its fingerprint is `pricingRevision`. Omitting it leaves SDK costs unknown.
+- `sdkCoverage` checks the provider and model labels and reconciles the
+  total SDK row count plus adapter calls against the shared call counter.
+  A missing report, mismatched label or count makes coverage `incomplete`
+  and clears both Mnemic totals. The completed answers and baseline totals
+  remain available. Keep other writers out of these projects because
+  aggregate counts cannot detect a missing row offset by an extra one.
+
+Totals use exact decimal strings per method. A missing token count or price
+clears that field for the method. Mixed currencies clear the cost. A method
+with no calls has two nulls, while reported zeroes survive. Complete SDK
+coverage can still have missing tokens or prices. Treat costs as estimates.
+
 ### Review and compare all six methods
 
 Save the complete return value of `runMemoryBenchmarkSuite` as

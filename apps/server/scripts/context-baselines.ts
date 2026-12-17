@@ -18,6 +18,8 @@ const contextOptions = baselineOptions.extend({
 const vectorOptions = baselineOptions.extend({ topK: z.number().int().positive().safe() });
 
 type Baseline = "no-memory" | "sliding-window" | "full-context" | "vector-memory";
+export type BaselineMethod = Baseline | "mem0-style";
+export type BaselineModel = ContextModel & Mem0Model;
 type Session = {
   id: string;
   messages: readonly { speaker: "user"; text: string }[];
@@ -55,7 +57,7 @@ function sessionContext(baseline: Baseline, sessions: readonly Session[]): Conte
 async function runBaselines<SourceSession extends Session>(
   benchmark: Benchmark<SourceSession>,
   options: z.infer<typeof baselineOptions>,
-  model: ContextModel,
+  modelFor: (method: BaselineMethod) => ContextModel,
   contextsFor: (
     visible: readonly SourceSession[],
     question: string,
@@ -86,7 +88,11 @@ async function runBaselines<SourceSession extends Session>(
       rows.push({
         questionId: question.id,
         ...refs,
-        ...(await answerWithBudget(model, inputMessages, options.inputTokenBudget)),
+        ...(await answerWithBudget(
+          modelFor(refs.baseline),
+          inputMessages,
+          options.inputTokenBudget,
+        )),
       });
     }
   }
@@ -100,8 +106,14 @@ async function runBaselines<SourceSession extends Session>(
 }
 
 export async function runContextBaselines(input: unknown, model: ContextModel) {
-  const options = contextOptions.parse(input);
-  const report = await runBaselines(buildMemoryBenchmark(), options, model, (visible) => [
+  return contextRun(contextOptions.parse(input), () => model);
+}
+
+async function contextRun(
+  options: z.infer<typeof contextOptions>,
+  modelFor: (method: BaselineMethod) => ContextModel,
+) {
+  const report = await runBaselines(buildMemoryBenchmark(), options, modelFor, (visible) => [
     sessionContext("no-memory", []),
     sessionContext("sliding-window", visible.slice(-options.windowSessionCount)),
     sessionContext("full-context", visible),
@@ -114,24 +126,29 @@ async function runVectorBaseline(benchmark: Benchmark, input: unknown, model: Ve
   const embeddings = new Map<string, number[]>();
   const embed = createBaselineEmbedder((text) => model.embed(text));
 
-  const report = await runBaselines(benchmark, options, model, async (visible, question) => {
-    const query = await embed(question);
-    const candidates: { index: number; vector: number[] }[] = [];
-    for (const [index, session] of visible.entries()) {
-      let vector = embeddings.get(session.id);
-      if (!vector) {
-        vector = await embed(session.messages.map(({ text }) => text).join("\n"));
-        embeddings.set(session.id, vector);
+  const report = await runBaselines(
+    benchmark,
+    options,
+    () => model,
+    async (visible, question) => {
+      const query = await embed(question);
+      const candidates: { index: number; vector: number[] }[] = [];
+      for (const [index, session] of visible.entries()) {
+        let vector = embeddings.get(session.id);
+        if (!vector) {
+          vector = await embed(session.messages.map(({ text }) => text).join("\n"));
+          embeddings.set(session.id, vector);
+        }
+        candidates.push({ index, vector });
       }
-      candidates.push({ index, vector });
-    }
 
-    const selected = rankByCosine(query, candidates)
-      .slice(0, options.topK)
-      .sort((a, b) => a.index - b.index)
-      .map(({ index }) => visible[index]!);
-    return [sessionContext("vector-memory", selected)];
-  });
+      const selected = rankByCosine(query, candidates)
+        .slice(0, options.topK)
+        .sort((a, b) => a.index - b.index)
+        .map(({ index }) => visible[index]!);
+      return [sessionContext("vector-memory", selected)];
+    },
+  );
   return { ...report, topK: options.topK };
 }
 
@@ -152,7 +169,7 @@ export async function runMem0Baseline(input: unknown, model: ContextModel & Mem0
   const report = await runBaselines(
     buildMemoryBenchmark(),
     options,
-    model,
+    () => model,
     async (visible, question, projectId) => {
       let writer = projects.get(projectId);
       if (!writer) {
@@ -193,13 +210,20 @@ export const memoryBaselineSuiteOptions = mem0Options.extend({
   seed: z.number().int().safe(),
 });
 
-export async function runMemoryBaselineSuite(input: unknown, model: ContextModel & Mem0Model) {
+export async function runMemoryBaselineSuite(input: unknown, model: BaselineModel) {
+  return runMemoryBaselineSuiteByMethod(input, () => model);
+}
+
+export async function runMemoryBaselineSuiteByMethod(
+  input: unknown,
+  modelFor: (method: BaselineMethod) => BaselineModel,
+) {
   const { inputTokenBudget, questionIds, windowSessionCount, topK, candidateLimit, ...metadata } =
     memoryBaselineSuiteOptions.parse(input);
   const shared = { inputTokenBudget, questionIds };
-  const context = await runContextBaselines({ ...shared, windowSessionCount }, model);
-  const vector = await runVectorMemoryBaseline({ ...shared, topK }, model);
-  const mem0 = await runMem0Baseline({ ...shared, topK, candidateLimit }, model);
+  const context = await contextRun({ ...shared, windowSessionCount }, modelFor);
+  const vector = await runVectorMemoryBaseline({ ...shared, topK }, modelFor("vector-memory"));
+  const mem0 = await runMem0Baseline({ ...shared, topK, candidateLimit }, modelFor("mem0-style"));
 
   return {
     schemaVersion: context.schemaVersion,

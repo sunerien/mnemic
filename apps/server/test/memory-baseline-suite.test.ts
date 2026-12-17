@@ -1,6 +1,9 @@
 import { expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
-import { runMemoryBaselineSuite } from "../scripts/context-baselines.js";
+import {
+  runMemoryBaselineSuite,
+  runMemoryBaselineSuiteByMethod,
+} from "../scripts/context-baselines.js";
 import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
 
@@ -127,4 +130,35 @@ it.each([
   const model = offlineModel();
   await expect(runMemoryBaselineSuite({ ...options, ...bad }, model)).rejects.toThrow();
   for (const call of Object.values(model)) expect(call).not.toHaveBeenCalled();
+});
+
+it("attributes identical prompts and cached embeddings to the method that requested them", async () => {
+  const adapters = new Map(methods.map((method) => [method, offlineModel()]));
+  const mem0 = adapters.get("mem0-style")!;
+  mem0.extract.mockReturnValue(["fact"]);
+  const result = await runMemoryBaselineSuiteByMethod(
+    {
+      ...options,
+      questionIds: [earlier!.id, later!.id],
+      windowSessionCount: 3,
+      inputTokenBudget: 4,
+    },
+    (method) => adapters.get(method)!,
+  );
+  const sliding = adapters.get("sliding-window")!;
+  const full = adapters.get("full-context")!;
+  expect(sliding.answer.mock.calls).toEqual(full.answer.mock.calls);
+  expect(full.answer).toHaveBeenCalledTimes(1);
+  expect(sliding.countInputTokens).toHaveBeenCalledTimes(2);
+  expect(full.countInputTokens).toHaveBeenCalledTimes(2);
+  expect(adapters.get("no-memory")!.answer).toHaveBeenCalledTimes(2);
+  const vector = adapters.get("vector-memory")!;
+  expect(vector.embed).toHaveBeenCalledTimes(5);
+  expect(vector.answer).toHaveBeenCalledTimes(2);
+  expect(vector.extract).not.toHaveBeenCalled();
+  expect(mem0.extract).toHaveBeenCalledTimes(3);
+  expect(mem0.classify).toHaveBeenCalledTimes(3);
+  expect(mem0.embed).toHaveBeenCalledTimes(5);
+  expect(mem0.answer).toHaveBeenCalledTimes(2);
+  expect(result.fullContextOverflowQuestionIds).toEqual([later!.id]);
 });
