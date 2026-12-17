@@ -129,7 +129,10 @@ it.each<[string, (r: Run) => void]>([
   ["embedding", (r) => (r.mnemic.embeddingModel = "other")],
   ["token budget", (r) => r.mnemic.inputTokenBudget++],
   ["call limit", (r) => (r.modelCallBudget.used = 61)],
-  ["reinforcement", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.read_time_reinforcement = true)],
+  [
+    "non-boolean reinforcement",
+    (r) => Object.assign(r.mnemic.mnemicFlagsSnapshot.flags, { read_time_reinforcement: "true" }),
+  ],
   ["unavailable replay", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.read_time_resolution = true)],
   ["unavailable decay", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.decay = true)],
   ["unavailable reranker", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.reranker = true)],
@@ -311,6 +314,10 @@ it.each<[string, (data: Graded) => void]>([
   ["a changed budget report", (d) => d.review.modelCallBudget!.used++],
   ["a different flag revision", (d) => d.review.mnemic.mnemicFlagsSnapshot.revision++],
   [
+    "edited reinforcement",
+    (d) => (d.review.mnemic.mnemicFlagsSnapshot.flags.read_time_reinforcement = true),
+  ],
+  [
     "a changed stale label",
     (d) => Object.assign(d.review.mnemic.rows[1]!.annotation, { staleFactIds: [] }),
   ],
@@ -372,6 +379,7 @@ it("scores all Mnemic questions even when full context overflows and orients eff
   revised.recalledFactIds = ["database-replacement"];
   variant.usage.mnemic.totalTokens = "7";
   const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report).not.toHaveProperty("selectionExposure");
   expect(report).toMatchObject({
     flag: "memory_gate",
     settings: { seed: 12, questionIds: [before, after], inputTokenBudget: 4, modelCallLimit: 60 },
@@ -450,11 +458,49 @@ it.each([
   "retrieval_entity",
   "retrieval_keyword",
   "retrieval_time",
+  "read_time_reinforcement",
 ] as const)("accepts a single effective %s change", async (flag) => {
   const control = await graded();
   const variant = await graded();
   toggle(variant, flag);
   expect(compareMemoryBenchmarkAblation({ control, variant }).flag).toBe(flag);
+});
+
+it("counts repeated version selections within each arm without exposing the selected IDs", async () => {
+  const control = await graded();
+  const variant = await graded();
+  toggle(control, "read_time_reinforcement");
+  const first = control.run.mnemic.rows[0]!;
+  const version = "abcdef01-2345-4789-abcd-ef0123456789";
+  for (const side of [control.run, control.review]) {
+    side.mnemic.rows[0]!.beliefVersionIds[0] = version;
+    const next = side.mnemic.rows[1]!;
+    next.beliefVersionIds.push("ABCDEF01-2345-4789-ABCD-EF0123456789");
+    next.sourceEvidenceIds.push(first.sourceEvidenceIds[0]!);
+  }
+  control.review.mnemic.rows[1]!.sourceMessages.push(
+    control.review.mnemic.rows[0]!.sourceMessages[0]!,
+  );
+  for (const row of variant.run.mnemic.rows) {
+    Object.assign(row, { retrievalAbstained: true, beliefVersionIds: [], sourceEvidenceIds: [] });
+  }
+  for (const row of variant.review.mnemic.rows) {
+    Object.assign(row, {
+      retrievalAbstained: true,
+      beliefVersionIds: [],
+      sourceEvidenceIds: [],
+      sourceMessages: [],
+    });
+    row.annotation.recalledFactIds = [];
+    row.annotation.observed = "abstain";
+  }
+  const result = command("compare-memory-benchmark-ablation", { control, variant });
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout).selectionExposure).toEqual({
+    control: { questionsWithSelections: 2, versionSelections: 3, repeatVersionSelections: 1 },
+    variant: { questionsWithSelections: 0, versionSelections: 0, repeatVersionSelections: 0 },
+  });
+  expect(result.stdout.toLowerCase()).not.toContain(version);
 });
 
 type Arm = Graded["run"] | Graded["review"];

@@ -37,11 +37,7 @@ const runSchema = z
         inputTokenBudget: positive,
         // The synthetic runner installs no managed retrieval bindings.
         mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.refine(
-          ({ flags }) =>
-            !flags.read_time_reinforcement &&
-            !flags.read_time_resolution &&
-            !flags.reranker &&
-            !flags.decay,
+          ({ flags }) => !flags.read_time_resolution && !flags.reranker && !flags.decay,
         ),
         rows: z
           .array(

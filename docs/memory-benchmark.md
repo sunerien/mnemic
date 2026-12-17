@@ -455,7 +455,7 @@ Keep the question selection, model versions, seed, input budget, baseline
 settings and optional call limit fixed. Change one effective switch in
 `mnemicFlagOverrides` for the second run. The supported switches are
 `memory_gate`, `authority_resolution`, `retrieval_vector`, `retrieval_keyword`,
-`retrieval_entity` and `retrieval_time`. For example, compare vector retrieval
+`retrieval_entity`, `retrieval_time` and `read_time_reinforcement`. For example, compare vector retrieval
 enabled in the control with `retrieval_vector: false` in the variant.
 
 Grade each run separately. Put the original run and completed review in
@@ -493,6 +493,29 @@ Each side includes its effective flags, the whole suite's `callsUsed` when
 a limit was set, and Mnemic's own `usage`. Keep provider, pricing and runtime
 settings fixed separately. This offline comparison cannot verify those
 settings or establish causality from a single pair.
+
+#### Read-time reinforcement
+
+Run the control with `mnemicFlagOverrides: { read_time_reinforcement: false }`
+and the variant with `mnemicFlagOverrides: { read_time_reinforcement: true }`.
+Keep any other overrides identical. Use fresh evaluation projects for both runs.
+The synthetic runner defaults to off even if the stored flag or
+`MNEMIC_READ_REINFORCE` enables reinforcement. Survival always keeps it off.
+
+With the switch on, each selected belief gains 0.05 salience up to 1.
+This happens before the answer budget check, so a context overflow can
+still change salience. Retrieval abstention leaves it unchanged. Reads
+leave confidence, importance and evidence counts unchanged.
+
+Only this comparison adds `selectionExposure.control` and
+`selectionExposure.variant`. Each reports the number of questions with
+at least one selection (`questionsWithSelections`), total selected versions
+across questions (`versionSelections`) and selections beyond the first
+for each version (`repeatVersionSelections`). For example, selecting the
+original version once and its replacement twice gives three selections
+and one repeat. These counts describe retrieval. Salience can already be
+at the cap, and the current synthetic ranking does not use it. The counts
+alone cannot establish a feedback effect or a gain in answer quality.
 
 ## Run Mnemic on the synthetic questions
 
@@ -538,8 +561,8 @@ historical probe can receive no memory after a correction. Keep that
 outcome when grading. The runner never substitutes a gold fact.
 
 The run inherits stored flags and accepts the [Survival overrides](#run-both-methods-together)
-plus `retrieval_time`. It pins one effective snapshot and disables
-read-time reinforcement. The optional `maxModelCalls` covers extraction,
+plus `retrieval_time` and the explicit [reinforcement experiment](#read-time-reinforcement).
+It pins one effective snapshot. The optional `maxModelCalls` covers extraction,
 indexing, query embeddings and answer calls. It excludes work inside
 the answer adapter and tokenizer. Exhaustion stops the run with
 `BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED`. Earlier writes can remain.

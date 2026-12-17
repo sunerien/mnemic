@@ -9,6 +9,7 @@ import {
   runMeasuredMemoryBenchmarkSuite,
 } from "../scripts/benchmark-mnemic.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
+import { compareMemoryBenchmarkAblation } from "../scripts/memory-benchmark-ablation.js";
 import {
   prepareMemoryBenchmarkReview,
   buildMemoryBenchmarkBundle,
@@ -174,6 +175,81 @@ it("honors time ablation without fetching future sessions or writing flags", asy
   expect(trace?.query_valid_at).toBeNull();
 });
 
+it("only reinforces the selected belief in the opted-in replay, even before answer overflow", async () => {
+  const stored = await readFeatureFlags(t.db);
+  for (const enabled of [false, true]) {
+    const { deps, answerModel } = decisions();
+    const overrides = { read_time_reinforcement: enabled };
+    const pending = runBenchmarkMnemic(
+      { ...options, inputTokenBudget: 24, questionIds: [ids[0]], mnemicFlagOverrides: overrides },
+      deps,
+    );
+    overrides.read_time_reinforcement = !enabled;
+    const { mnemicFlagsSnapshot, rows } = await pending;
+    const row = rows[0]!;
+    expect(row.status).toBe("context-overflow");
+    expect(row.beliefVersionIds).toHaveLength(1);
+    expect(answerModel.answer).not.toHaveBeenCalled();
+    expect(mnemicFlagsSnapshot.flags.read_time_reinforcement).toBe(enabled);
+    expect(
+      await t.sql`select reinforce_enabled, flags_snapshot from retrieval_traces
+      where id=${row.traceId} and project_id=${row.projectId}`,
+    ).toEqual([{ reinforce_enabled: enabled, flags_snapshot: mnemicFlagsSnapshot }]);
+    expect(
+      await t.sql`select salience::float8, confidence::float8, importance::float8, evidence_count
+      from beliefs where project_id=${row.projectId} and current_version_id=${row.beliefVersionIds[0]!}`,
+    ).toEqual([
+      { salience: enabled ? 0.95 : 0.9, confidence: 0.9, importance: 0.9, evidence_count: 1 },
+    ]);
+  }
+  expect(await readFeatureFlags(t.db)).toEqual(stored);
+});
+
+it.each([
+  { questionIds: ids.slice(0, 3), temporal: false, selected: 3, salience: 1 },
+  { questionIds: [ids[2]], temporal: true, selected: 0, salience: 0.9 },
+])(
+  "caps repeated reinforcement and leaves abstentions untouched ($selected selections)",
+  async ({ questionIds, temporal, selected, salience }) => {
+    const { rows } = await runBenchmarkMnemic(
+      {
+        ...options,
+        questionIds,
+        mnemicFlagOverrides: { read_time_reinforcement: true, retrieval_time: temporal },
+      },
+      decisions().deps,
+    );
+    expect(rows.flatMap((row) => row.beliefVersionIds)).toHaveLength(selected);
+    expect(
+      await t.sql`select salience::float8 from beliefs where project_id=${rows[0]!.projectId}`,
+    ).toEqual([{ salience }]);
+  },
+);
+
+it("does not inherit reinforcement from the database or the environment", async () => {
+  const before = await readFeatureFlags(t.db);
+  vi.stubEnv("MNEMIC_READ_REINFORCE", "1");
+  try {
+    await t.sql`update feature_flags set flags=jsonb_set(flags,'{read_time_reinforcement}','true')`;
+    const stored = await readFeatureFlags(t.db);
+    expect(stored.flags.read_time_reinforcement).toBe(true);
+    for (const extra of [{}, { mnemicFlagOverrides: { read_time_reinforcement: false } }]) {
+      const run = await runMemoryBenchmarkSuite(
+        { ...suiteOptions, questionIds: [ids[0]], ...extra },
+        suiteFixture(decisions()).deps,
+      );
+      expect(run.mnemic.mnemicFlagsSnapshot.flags.read_time_reinforcement).toBe(false);
+      expect(
+        await t.sql`select salience::float8 from beliefs where project_id=${run.mnemic.rows[0]!.projectId}`,
+      ).toEqual([{ salience: 0.9 }]);
+    }
+    expect(await readFeatureFlags(t.db)).toEqual(stored);
+  } finally {
+    vi.unstubAllEnvs();
+    await t.sql`update feature_flags set flags=${JSON.stringify(before.flags)}::jsonb`;
+  }
+});
+
 it("isolates projects and records overflow without consuming an answer call", async () => {
   const { models, answerModel, deps } = setup();
   const report = await runBenchmarkMnemic(
@@ -237,7 +313,7 @@ it.each([
   { generationModel: " " },
   { seed: 1.5 },
   { maxModelCalls: 0 },
-  { mnemicFlagOverrides: { read_time_reinforcement: true } },
+  { mnemicFlagOverrides: { read_time_reinforcement: "true" } },
   { mnemicFlagOverrides: { read_time_resolution: true } },
   { validAt: "2026-02-02T00:00:00.000Z" },
 ])("rejects invalid options before replay (%j)", async (invalid) => {
@@ -361,7 +437,8 @@ it.each([
   { maxModelCalls: 1.5 },
   { questionIds: ["unknown"] },
   { questionIds: [ids[0], ids[0]] },
-  { mnemicFlagOverrides: { read_time_reinforcement: true } },
+  { mnemicFlagOverrides: { read_time_reinforcement: 1 } },
+  { mnemicFlagOverrides: { read_time_resolution: true } },
   { unknownOption: true },
 ])("validates all suite settings before writes or model calls (%j)", async (invalid) => {
   const { deps, model, models } = suiteFixture();
@@ -472,6 +549,46 @@ it("accounts for indexing, retrieval, writes and answers in the six-method revie
   for (const [method, total] of Object.entries(totals)) {
     expect(bundle.runs.find((row) => row.method === method)).toMatchObject(total);
   }
+});
+
+it("compares measured reinforcement runs across a correction with no extra model calls", async () => {
+  async function arm(enabled: boolean) {
+    const { deps, model } = measuredFixture(decisions());
+    model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
+    const { run, usage: totals } = await runMeasuredMemoryBenchmarkSuite(
+      {
+        ...measuredOptions,
+        questionIds: ids.slice(0, 3),
+        maxModelCalls: 100,
+        mnemicFlagOverrides: { retrieval_time: false, read_time_reinforcement: enabled },
+      },
+      deps,
+    );
+    const review = prepareMemoryBenchmarkReview(run);
+    Object.assign(review.mnemic, {
+      writes: [
+        { id: "1", label: "relevant" },
+        { id: "2", label: "relevant" },
+      ],
+    });
+    for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+      Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+    }
+    for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
+    return { run, review, usage: totals };
+  }
+  const control = await arm(false);
+  const variant = await arm(true);
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  const exposure = { questionsWithSelections: 3, versionSelections: 3, repeatVersionSelections: 1 };
+  expect(report).toMatchObject({
+    flag: "read_time_reinforcement",
+    selectionExposure: { control: exposure, variant: exposure },
+  });
+  expect(report.control.callsUsed).toBeGreaterThan(0);
+  expect(report.variant.callsUsed).toBe(report.control.callsUsed);
+  expect(report.control.usage.totalTokens).not.toBeNull();
+  expect(report.variant.usage).toEqual(report.control.usage);
 });
 
 it("counts fresh projects once each, even with repeated probes and an extraction retry", async () => {
