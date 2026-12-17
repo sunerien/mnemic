@@ -99,14 +99,16 @@ export async function runMnemicReplay(
     throw Error("UNKNOWN_BENCHMARK_QUESTION");
   }
 
-  const stored = await readFeatureFlags(db);
   const overrides = Object.fromEntries(
     Object.entries(mnemicFlagOverrides ?? {}).filter(([, enabled]) => enabled !== undefined),
   );
+  // Only an explicit synthetic experiment may mutate salience during retrieval.
+  const reinforce = scope === "BENCHMARK" && overrides.read_time_reinforcement === true;
+  const stored = await readFeatureFlags(db);
   const mnemicFlagsSnapshot = await captureFeatureFlags(db, {
     flagsSnapshot: {
       ...stored,
-      flags: { ...stored.flags, ...overrides, read_time_reinforcement: false },
+      flags: { ...stored.flags, ...overrides, read_time_reinforcement: reinforce },
     },
   });
   const models = {

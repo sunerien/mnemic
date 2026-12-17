@@ -13,6 +13,7 @@ export const survivalFlagOverridesSchema = FeatureFlagsSchema.pick({
 }).partial();
 export const benchmarkFlagOverridesSchema = survivalFlagOverridesSchema.extend({
   retrieval_time: FeatureFlagsSchema.shape.retrieval_time.optional(),
+  read_time_reinforcement: FeatureFlagsSchema.shape.read_time_reinforcement.optional(),
 });
 export const survivalMnemicOptions = baselineOptions.extend({
   mnemicFlagOverrides: survivalFlagOverridesSchema.optional(),
