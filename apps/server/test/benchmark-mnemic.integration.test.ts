@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
 import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
@@ -588,4 +590,49 @@ it("counts calls across all 100 probes, including cached vector writes only once
   expect(totals["vector-memory"]).toEqual(usage("460", "200.000000000080"));
   expect(totals["mem0-style"]).toEqual(usage("660", "199.999999999980"));
   expect(totals["full-context"]).toEqual(usage("100", "199.999999999900"));
+}, 60_000);
+
+it("compares two measured 100-question replays without including the baseline costs", async () => {
+  async function submission(vector: boolean) {
+    const { deps, model } = measuredFixture();
+    model.extract.mockReturnValue({ value: [], usage: usage("7") });
+    model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
+    const { run, usage: totals } = await runMeasuredMemoryBenchmarkSuite(
+      { ...suiteOptions, mnemicFlagOverrides: { retrieval_vector: vector }, maxModelCalls: 1040 },
+      deps,
+    );
+    const review = prepareMemoryBenchmarkReview(run);
+    Object.assign(review.mnemic, { writes: [] });
+    for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+      Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+    }
+    return { run, review, usage: totals };
+  }
+  const control = await submission(true);
+  const variant = await submission(false);
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/compare-memory-benchmark-ablation.ts"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      input: JSON.stringify({ control, variant }),
+      encoding: "utf8",
+    },
+  );
+  expect(result.status).toBe(0);
+  const report = JSON.parse(result.stdout);
+  expect(report.settings.questionIds).toHaveLength(100);
+  expect(report).toMatchObject({
+    flag: "retrieval_vector",
+    control: { callsUsed: 1040, usage: usage("1600", "0.001900000100") },
+    variant: { callsUsed: 940, usage: usage("1300", "0.001600000100") },
+    metrics: {
+      temporalAccuracy: { control: { numerator: 0, denominator: 20 }, deltaPercentagePoints: 0 },
+      abstentionAccuracy: {
+        variant: { numerator: 40, denominator: 100 },
+        deltaPercentagePoints: 0,
+      },
+      noiseRate: { contributionPercentagePoints: null },
+    },
+  });
 }, 60_000);

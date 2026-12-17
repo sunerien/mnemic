@@ -532,3 +532,15 @@ it.each<[string, (data: Graded) => void]>([
   edit(pair.variant);
   expect(() => compareMemoryBenchmarkAblation(pair)).toThrow();
 });
+
+it("emits the ablation report from stdin and suppresses invalid payloads", async () => {
+  const inputs = await ablation();
+  const ok = command("compare-memory-benchmark-ablation", inputs);
+  expect(ok.status).toBe(0);
+  expect(ok.stderr).toBe("");
+  expect(JSON.parse(ok.stdout)).toEqual(compareMemoryBenchmarkAblation(inputs));
+  const bad = command("compare-memory-benchmark-ablation", { ...inputs, extra: "PRIVATE" });
+  expect(bad.status).toBe(1);
+  expect(bad.stdout).toBe("");
+  expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_ABLATION\n");
+});

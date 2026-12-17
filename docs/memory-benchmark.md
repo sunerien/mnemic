@@ -448,6 +448,52 @@ contents or establish that all writes were graded. Each command accepts
 up to 8 MiB of UTF-8 JSON on stdin. Invalid input produces only
 `INVALID_MEMORY_BENCHMARK_REVIEW` or `INVALID_MEMORY_BENCHMARK_BUNDLE`.
 
+### Compare a single benchmark switch
+
+Use two independent [six-method runs](#run-mnemic-and-all-five-baselines-together).
+Keep the question selection, model versions, seed, input budget, baseline
+settings and optional call limit fixed. Change one effective switch in
+`mnemicFlagOverrides` for the second run. The supported switches are
+`memory_gate`, `authority_resolution`, `retrieval_vector`, `retrieval_keyword`,
+`retrieval_entity` and `retrieval_time`. For example, compare vector retrieval
+enabled in the control with `retrieval_vector: false` in the variant.
+
+Grade each run separately. Put the original run and completed review in
+each directory. The command below uses the optional usage files from
+[measured runs](#measure-usage-during-the-run). Omit the third file and
+the `usage` field for any run without measurements.
+
+```sh
+jq -cs '{run: .[0], review: .[1], usage: .[2]}' \
+  control/run.json control/review.json control/usage.json > control.json
+jq -cs '{run: .[0], review: .[1], usage: .[2]}' \
+  variant/run.json variant/review.json variant/usage.json > variant.json
+jq -cs '{control: .[0], variant: .[1]}' control.json variant.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-ablation > ablation.json
+```
+
+Keep both input files private. Each side uses the same input and grade
+checks as `eval:benchmark-bundle`. The command rejects shared project or
+trace IDs, different settings and zero or multiple switch changes. The
+combined input limit is 8 MiB of UTF-8 JSON. Invalid input exits 1 with
+`INVALID_MEMORY_BENCHMARK_ABLATION`.
+
+The report scores Mnemic over all selected questions, including those
+that overflowed only in the full-context baseline. Each of the
+[six metrics](metrics.md#definitions) retains both numerators, denominators
+and ratios. The two differences are in percentage points.
+
+- `deltaPercentagePoints` is variant minus control.
+- `contributionPercentagePoints` is enabled minus disabled for higher-is-better
+  metrics. For Noise Rate and Stale Recall Rate it is disabled minus enabled.
+  A positive value always favors enabling the switch. If either denominator
+  is zero, both differences are null.
+
+Each side includes its effective flags, the whole suite's `callsUsed` when
+a limit was set, and Mnemic's own `usage`. Keep provider, pricing and runtime
+settings fixed separately. This offline comparison cannot verify those
+settings or establish causality from a single pair.
+
 ## Run Mnemic on the synthetic questions
 
 Use `runBenchmarkMnemic` in `apps/server/scripts/benchmark-mnemic.ts`
