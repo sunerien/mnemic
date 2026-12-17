@@ -1,0 +1,137 @@
+import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
+import { z } from "zod";
+import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
+import { buildMemoryBenchmark } from "./memory-benchmark.js";
+import { survivalCallBudgetSchema } from "./survival-pair-options.js";
+
+const uuid = z.string().uuid();
+const positive = z.number().int().positive().safe();
+const result = z
+  .object({
+    questionId: z.string(),
+    untilSessionId: z.string(),
+    projectId: uuid,
+    traceId: uuid,
+    beliefVersionIds: z.array(uuid),
+    sourceEvidenceIds: z.array(z.string()),
+    retrievalAbstained: z.boolean(),
+    inputTokens: positive,
+  })
+  .strict();
+
+const runSchema = z
+  .object({
+    suite: z.unknown(),
+    modelCallBudget: survivalCallBudgetSchema.optional(),
+    mnemic: z
+      .object({
+        schemaVersion: z.literal(1),
+        datasetId: z.string(),
+        method: z.literal("mnemic"),
+        generationModel: z.string(),
+        embeddingModel: z.string(),
+        extractionModel: z.string().trim().min(1),
+        seed: z.number().int().safe(),
+        inputTokenBudget: positive,
+        // The synthetic runner installs no managed retrieval bindings.
+        mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.refine(
+          ({ flags }) =>
+            !flags.read_time_reinforcement &&
+            !flags.read_time_resolution &&
+            !flags.reranker &&
+            !flags.decay,
+        ),
+        rows: z
+          .array(
+            z.discriminatedUnion("status", [
+              result.extend({ status: z.literal("answered"), answer: z.string() }),
+              result.extend({ status: z.literal("context-overflow") }),
+            ]),
+          )
+          .max(100),
+      })
+      .strict(),
+  })
+  .strict();
+
+export function prepareMemoryBenchmarkReview(input: unknown) {
+  const run = runSchema.parse(input);
+  const { mnemic } = run;
+  const suite = prepareMemoryBaselineReview(run.suite);
+  const selected = new Set(suite.questionIds);
+  const cases = buildMemoryBenchmark().projects.flatMap((project) =>
+    project.questions
+      .filter((question) => selected.has(question.id))
+      .map((question) => ({ project, question })),
+  );
+  if (
+    mnemic.datasetId !== suite.datasetId ||
+    mnemic.generationModel !== suite.generationModel ||
+    mnemic.embeddingModel !== suite.embeddingModel ||
+    mnemic.seed !== suite.seed ||
+    mnemic.inputTokenBudget !== suite.inputTokenBudget ||
+    mnemic.rows.length !== cases.length
+  )
+    throw Error("INCOMPATIBLE_BENCHMARK_RUN");
+
+  const projects = new Map<string, string>();
+  const traces = new Set<string>();
+  const sources = new Map<string, string>();
+  const rows = mnemic.rows.map((row, index) => {
+    const { project, question } = cases[index]!;
+    const projectId = row.projectId.toLowerCase();
+    const traceId = row.traceId.toLowerCase();
+    const versions = row.beliefVersionIds.map((id) => id.toLowerCase());
+    const answered = row.status === "answered";
+    const fits = row.inputTokens <= mnemic.inputTokenBudget;
+    if (
+      row.questionId !== question.id ||
+      suite.questionIds[index] !== question.id ||
+      row.untilSessionId !== question.untilSessionId ||
+      answered !== fits ||
+      traces.has(traceId) ||
+      (projects.has(project.id) && projects.get(project.id) !== projectId) ||
+      new Set(versions).size !== versions.length ||
+      versions.length !== row.sourceEvidenceIds.length ||
+      row.retrievalAbstained !== (versions.length === 0)
+    )
+      throw Error("INVALID_BENCHMARK_ROW");
+    projects.set(project.id, projectId);
+    traces.add(traceId);
+
+    // The same message can support multiple versions. Each version has one source.
+    const cutoff = project.sessions.findIndex((session) => session.id === question.untilSessionId);
+    const visible = project.sessions.slice(0, cutoff + 1).flatMap((session) => session.messages);
+    const sourceMessages = row.sourceEvidenceIds.map((id, rank) => {
+      const message = visible.find((entry) => entry.id === id);
+      const version = versions[rank]!;
+      if (!message || (sources.has(version) && sources.get(version) !== id)) {
+        throw Error("INVALID_BENCHMARK_SOURCE");
+      }
+      sources.set(version, id);
+      return message;
+    });
+    const { gold } = question;
+    return {
+      ...row,
+      question,
+      sourceMessages,
+      referenceAnswer:
+        gold.expected === "answer"
+          ? project.facts.find((fact) => fact.id === gold.factId)!.value
+          : null,
+      annotation: answered
+        ? {
+            id: question.id,
+            kind: question.kind,
+            expected: gold.expected,
+            staleFactIds: gold.staleFactIds,
+            observed: null,
+            recalledFactIds: null,
+          }
+        : null,
+    };
+  });
+  if (new Set(projects.values()).size !== projects.size) throw Error("REUSED_BENCHMARK_PROJECT");
+  return { ...run, suite, mnemic: { ...mnemic, rows, writes: null } };
+}

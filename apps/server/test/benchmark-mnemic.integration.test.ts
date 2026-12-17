@@ -3,6 +3,7 @@ import type { Message } from "../scripts/benchmark-answer.js";
 import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
 import { runBenchmarkMnemic, runMemoryBenchmarkSuite } from "../scripts/benchmark-mnemic.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
+import { prepareMemoryBenchmarkReview } from "../scripts/memory-benchmark-review.js";
 import { readFeatureFlags } from "../src/flags/repository.js";
 import { createProvider } from "../src/providers/repository.js";
 import { setupTestDb, type TestDb } from "./db-helper.js";
@@ -386,6 +387,13 @@ it("runs all 100 probes through all six methods with no extra calls for token co
   expect(result.mnemic.rows.map((row) => row.questionId)).toEqual(questions);
   expect(result.suite.questionIds).toEqual(questions);
   expect(prepareMemoryBaselineReview(result.suite).rows).toHaveLength(500);
+  const draft = prepareMemoryBenchmarkReview(JSON.parse(JSON.stringify(result)));
+  expect(draft.mnemic.rows).toHaveLength(100);
+  expect(draft.mnemic.rows[3]).toMatchObject({
+    referenceAnswer: null,
+    retrievalAbstained: true,
+    annotation: { expected: "abstain", observed: null },
+  });
   expect(model.answer).toHaveBeenCalledTimes(600);
   expect(models.generate).toHaveBeenCalledTimes(80);
   expect(models.embedding).toHaveBeenCalledTimes(100);
