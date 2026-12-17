@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { expect, it } from "vitest";
 import { runMemoryBaselineSuite } from "../scripts/context-baselines.js";
+import { compareMemoryBenchmarkAblation } from "../scripts/memory-benchmark-ablation.js";
 import { compareMemoryRuns } from "../scripts/memory-run-comparison.js";
 import { assessMemoryScale } from "../scripts/memory-scale-acceptance.js";
 import {
@@ -193,8 +194,8 @@ it("reads the combined run from stdin and reports invalid sources without echoin
   expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_REVIEW\n");
 });
 
-async function graded(budget = 5) {
-  const run = await fixture(budget);
+async function graded(budget = 5, ids = [before, after]) {
+  const run = await fixture(budget, ids);
   const draft = prepareMemoryBenchmarkReview(run);
   const review = {
     ...draft,
@@ -343,4 +344,203 @@ it("bundles a completed draft from stdin and suppresses raw failures", async () 
   expect(bad.status).toBe(1);
   expect(bad.stdout).toBe("");
   expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_BUNDLE\n");
+});
+
+function toggle(data: Graded, key: keyof typeof DEFAULT_FEATURE_FLAGS) {
+  for (const side of [data.run, data.review]) {
+    const flags = side.mnemic.mnemicFlagsSnapshot.flags;
+    flags[key] = !flags[key];
+  }
+}
+
+async function ablation(budget = 5) {
+  const control = await graded(budget);
+  const variant = await graded(budget);
+  toggle(variant, "memory_gate");
+  return { control, variant };
+}
+
+it("scores all Mnemic questions even when full context overflows and orients effect by enabled state", async () => {
+  const { control, variant } = await ablation(4);
+  for (const side of [variant.run, variant.review]) {
+    side.mnemic.mnemicFlagsSnapshot.revision++;
+    side.modelCallBudget!.used--;
+  }
+  variant.review.mnemic.writes.pop();
+  const revised = variant.review.mnemic.rows[1]!.annotation;
+  revised.observed = "correct";
+  revised.recalledFactIds = ["database-replacement"];
+  variant.usage.mnemic.totalTokens = "7";
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report).toMatchObject({
+    flag: "memory_gate",
+    settings: { seed: 12, questionIds: [before, after], inputTokenBudget: 4, modelCallLimit: 60 },
+    control: {
+      flagsSnapshot: control.run.mnemic.mnemicFlagsSnapshot,
+      usage: control.usage.mnemic,
+      callsUsed: 33,
+    },
+    variant: {
+      flagsSnapshot: variant.run.mnemic.mnemicFlagsSnapshot,
+      usage: variant.usage.mnemic,
+      callsUsed: 32,
+    },
+    metrics: {
+      writePrecision: {
+        control: { numerator: 1, denominator: 2, value: 0.5 },
+        variant: { numerator: 1, denominator: 1, value: 1 },
+        deltaPercentagePoints: 50,
+        contributionPercentagePoints: -50,
+      },
+      noiseRate: { deltaPercentagePoints: -50, contributionPercentagePoints: -50 },
+      conflictResolutionAccuracy: {
+        variant: { numerator: 2, denominator: 2 },
+        deltaPercentagePoints: 50,
+        contributionPercentagePoints: -50,
+      },
+      temporalAccuracy: {
+        control: { denominator: 0, value: null },
+        deltaPercentagePoints: null,
+        contributionPercentagePoints: null,
+      },
+      staleRecallRate: { deltaPercentagePoints: -50, contributionPercentagePoints: -50 },
+      abstentionAccuracy: { deltaPercentagePoints: 0, contributionPercentagePoints: 0 },
+    },
+  });
+  const reverse = compareMemoryBenchmarkAblation({ control: variant, variant: control });
+  expect(reverse.metrics.writePrecision).toMatchObject({
+    deltaPercentagePoints: -50,
+    contributionPercentagePoints: -50,
+  });
+  expect(reverse.metrics.noiseRate).toMatchObject({
+    deltaPercentagePoints: 50,
+    contributionPercentagePoints: -50,
+  });
+  expect(JSON.stringify(report)).not.toMatch(
+    /PRIVATE|PostgreSQL|SQLite|write-1|traceId|projectId|sourceEvidenceIds/,
+  );
+});
+
+it("leaves one-sided missing metrics and usage unknown while scoring other fields", async () => {
+  const { control, variant } = await ablation();
+  variant.review.mnemic.writes = [];
+  for (const row of variant.review.mnemic.rows) {
+    row.annotation.recalledFactIds = [];
+    row.annotation.observed = "abstain";
+  }
+  const report = compareMemoryBenchmarkAblation({
+    control,
+    variant: { run: variant.run, review: variant.review },
+  });
+  expect(report.variant.usage).toEqual({ totalTokens: null, estimatedCost: null });
+  for (const key of ["writePrecision", "noiseRate", "staleRecallRate"] as const) {
+    expect(report.metrics[key]).toMatchObject({
+      variant: { denominator: 0, value: null },
+      deltaPercentagePoints: null,
+      contributionPercentagePoints: null,
+    });
+  }
+  expect(report.metrics.abstentionAccuracy.contributionPercentagePoints).toBe(100);
+});
+
+it.each([
+  "memory_gate",
+  "authority_resolution",
+  "retrieval_vector",
+  "retrieval_entity",
+  "retrieval_keyword",
+  "retrieval_time",
+] as const)("accepts a single effective %s change", async (flag) => {
+  const control = await graded();
+  const variant = await graded();
+  toggle(variant, flag);
+  expect(compareMemoryBenchmarkAblation({ control, variant }).flag).toBe(flag);
+});
+
+type Arm = Graded["run"] | Graded["review"];
+it.each<[string, (side: Arm, control: Graded) => void, string]>([
+  [
+    "unchanged flags",
+    (side) => {
+      side.mnemic.mnemicFlagsSnapshot.flags.memory_gate = true;
+    },
+    "INVALID_BENCHMARK_ABLATION_FLAG",
+  ],
+  [
+    "two flags",
+    (side) => {
+      side.mnemic.mnemicFlagsSnapshot.flags.retrieval_time = true;
+    },
+    "INVALID_BENCHMARK_ABLATION_FLAG",
+  ],
+  [
+    "extraction model",
+    (side) => (side.mnemic.extractionModel = "other"),
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  ],
+  ["limit", (side) => side.modelCallBudget!.limit++, "MISMATCHED_BENCHMARK_SETTINGS"],
+  ["seed", (side) => (side.mnemic.seed = side.suite.seed = 13), "MISMATCHED_BENCHMARK_SETTINGS"],
+  [
+    "model",
+    (side) => (side.mnemic.generationModel = side.suite.generationModel = "other"),
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  ],
+  [
+    "mem0",
+    (side) => (side.suite.mem0ClassificationModel = "other"),
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  ],
+  [
+    "project",
+    (side, control) => {
+      for (const row of side.mnemic.rows)
+        row.projectId = control.run.mnemic.rows[0]!.projectId.toUpperCase();
+    },
+    "REUSED_BENCHMARK_REPLAY",
+  ],
+  [
+    "trace",
+    (side, control) =>
+      (side.mnemic.rows[0]!.traceId = control.run.mnemic.rows[1]!.traceId.toUpperCase()),
+    "REUSED_BENCHMARK_REPLAY",
+  ],
+])("rejects incompatible ablation input: %s", async (_, edit, reason) => {
+  const { control, variant } = await ablation();
+  for (const side of [variant.run, variant.review]) edit(side, control);
+  expect(() => buildMemoryBenchmarkBundle(variant)).not.toThrow();
+  expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(reason);
+});
+
+it.each([
+  ["question set", 5, [before]],
+  ["token budget", 4, [before, after]],
+] as const)("requires a matching %s", async (_, budget, ids) => {
+  const control = await graded();
+  const variant = await graded(budget, [...ids]);
+  toggle(variant, "memory_gate");
+  expect(() => buildMemoryBenchmarkBundle(variant)).not.toThrow();
+  expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  );
+});
+
+it.each<[string, (data: Graded) => void]>([
+  ["review", (data) => (data.review.mnemic.rows[0]!.question.text = "altered")],
+  ["usage", (data) => (data.usage.mnemic.totalTokens = "-5")],
+])("revalidates the complete %s before comparing", async (_, edit) => {
+  const pair = await ablation();
+  edit(pair.variant);
+  expect(() => compareMemoryBenchmarkAblation(pair)).toThrow();
+});
+
+it("emits the ablation report from stdin and suppresses invalid payloads", async () => {
+  const inputs = await ablation();
+  const ok = command("compare-memory-benchmark-ablation", inputs);
+  expect(ok.status).toBe(0);
+  expect(ok.stderr).toBe("");
+  expect(JSON.parse(ok.stdout)).toEqual(compareMemoryBenchmarkAblation(inputs));
+  const bad = command("compare-memory-benchmark-ablation", { ...inputs, extra: "PRIVATE" });
+  expect(bad.status).toBe(1);
+  expect(bad.stdout).toBe("");
+  expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_ABLATION\n");
 });

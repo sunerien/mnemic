@@ -1,4 +1,3 @@
-import { FeatureFlagsSchema } from "@mnemic/shared/flags";
 import type { z } from "zod";
 import { parseUsagePricing } from "../src/usage/pricing.js";
 import {
@@ -14,14 +13,10 @@ import {
   type BaselineModel,
 } from "./context-baselines.js";
 import { runMnemicReplay, type ReplayDependencies } from "./mnemic-replay.js";
-import { survivalFlagOverridesSchema, survivalPairOptions } from "./survival-pair-options.js";
+import { benchmarkFlagOverridesSchema, survivalPairOptions } from "./survival-pair-options.js";
 
 const benchmarkOptions = survivalPairOptions.omit({ topK: true }).extend({
-  mnemicFlagOverrides: survivalFlagOverridesSchema
-    .extend({
-      retrieval_time: FeatureFlagsSchema.shape.retrieval_time.optional(),
-    })
-    .optional(),
+  mnemicFlagOverrides: benchmarkFlagOverridesSchema.optional(),
 });
 
 const suiteOptions = memoryBaselineSuiteOptions.merge(benchmarkOptions);

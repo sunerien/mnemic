@@ -11,6 +11,9 @@ export const survivalFlagOverridesSchema = FeatureFlagsSchema.pick({
   memory_gate: true,
   authority_resolution: true,
 }).partial();
+export const benchmarkFlagOverridesSchema = survivalFlagOverridesSchema.extend({
+  retrieval_time: FeatureFlagsSchema.shape.retrieval_time.optional(),
+});
 export const survivalMnemicOptions = baselineOptions.extend({
   mnemicFlagOverrides: survivalFlagOverridesSchema.optional(),
 });
