@@ -1,10 +1,18 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
 import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
-import { runBenchmarkMnemic, runMemoryBenchmarkSuite } from "../scripts/benchmark-mnemic.js";
+import {
+  runBenchmarkMnemic,
+  runMemoryBenchmarkSuite,
+  runMeasuredMemoryBenchmarkSuite,
+} from "../scripts/benchmark-mnemic.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
-import { prepareMemoryBenchmarkReview } from "../scripts/memory-benchmark-review.js";
+import {
+  prepareMemoryBenchmarkReview,
+  buildMemoryBenchmarkBundle,
+} from "../scripts/memory-benchmark-review.js";
 import { readFeatureFlags } from "../src/flags/repository.js";
+import * as reports from "../src/usage/read.js";
 import { createProvider } from "../src/providers/repository.js";
 import { setupTestDb, type TestDb } from "./db-helper.js";
 import { candidate, durableModels } from "./fixtures/durable-models.js";
@@ -401,4 +409,183 @@ it("runs all 100 probes through all six methods with no extra calls for token co
   expect(model.extract).toHaveBeenCalledTimes(80);
   expect(model.classify).not.toHaveBeenCalled();
   expect(result.modelCallBudget).toEqual({ limit: 1040, used: 1040 });
+}, 60_000);
+
+const measuredOptions = { ...suiteOptions, questionIds: [ids[0]], maxModelCalls: 20 };
+const pricingJson = JSON.stringify({
+  currency: "USD",
+  rates: ["extraction", "embedding"].map((slot) => ({
+    slot,
+    provider_name: providerName,
+    model_id: slot === "extraction" ? options.extractionModel : options.embeddingModel,
+    effective_from: "2020-01-01T00:00:00Z",
+    input_per_million: "1",
+    output_per_million: "2",
+  })),
+});
+const unknownUsage = { totalTokens: null, estimatedCost: null };
+function usage(totalTokens: string | null, amount = "0.000000000001", currency = "USD") {
+  return { totalTokens, estimatedCost: { currency, amount } };
+}
+
+function measuredFixture(fixture = setup()) {
+  const { answerModel, ...replay } = fixture.deps;
+  const model = {
+    countInputTokens: answerModel.countInputTokens,
+    answer: vi.fn(async () => ({ value: "answer", usage: usage("9007199254740993") })),
+    embed: vi.fn(() => ({ value: [1, 0], usage: usage("2") })),
+    extract: vi.fn(() => ({ value: ["a fact"], usage: usage("7") })),
+    classify: vi.fn(() => ({ value: { operation: "ADD" }, usage: usage("11") })),
+  };
+  return { deps: { ...replay, model, pricingJson }, model, models: fixture.models };
+}
+
+it("accounts for indexing, retrieval, writes and answers in the six-method review bundle", async () => {
+  const { deps } = measuredFixture(decisions());
+  const {
+    run,
+    usage: totals,
+    pricingRevision,
+    sdkCoverage,
+  } = await runMeasuredMemoryBenchmarkSuite(measuredOptions, deps);
+  expect(run.modelCallBudget).toEqual({ used: 20, limit: 20 });
+  expect(sdkCoverage).toBe("complete");
+  expect(pricingRevision).toMatch(/^[0-9a-f]{64}$/);
+  expect(totals).toEqual({
+    // Two extractions + index and query embeddings + external answer.
+    mnemic: usage("9007199254741029", "0.000046000001"),
+    "no-memory": usage("9007199254740993"),
+    "sliding-window": usage("9007199254740993"),
+    "full-context": usage("9007199254740993"),
+    "vector-memory": usage("9007199254740999", "0.000000000004"),
+    "mem0-style": usage("9007199254741035", "0.000000000008"),
+  });
+  const review = prepareMemoryBenchmarkReview(run);
+  Object.assign(review.mnemic, { writes: [{ id: "1", label: "relevant" }] });
+  for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+    Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+  }
+  for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
+  const bundle = buildMemoryBenchmarkBundle({ run, review, usage: totals });
+  for (const [method, total] of Object.entries(totals)) {
+    expect(bundle.runs.find((row) => row.method === method)).toMatchObject(total);
+  }
+});
+
+it("counts fresh projects once each, even with repeated probes and an extraction retry", async () => {
+  const { deps, models, model } = measuredFixture();
+  const generate = models.generate.getMockImplementation()!;
+  models.generate.mockImplementationOnce(async () => ({
+    ...(await generate()),
+    content: [{ type: "text", text: "broken json" }],
+  }));
+  model.answer.mockResolvedValue({ value: "answer", usage: usage("0", "0.000000000000") });
+  const {
+    run,
+    usage: totals,
+    sdkCoverage,
+  } = await runMeasuredMemoryBenchmarkSuite(
+    {
+      ...measuredOptions,
+      maxModelCalls: 100,
+      questionIds: [ids[0], ids[1], "package-manager-before-correction"],
+    },
+    deps,
+  );
+  expect(new Set(run.mnemic.rows.map((row) => row.projectId)).size).toBe(2);
+  expect(models.generate).toHaveBeenCalledTimes(6);
+  expect(models.embedding).toHaveBeenCalledTimes(3);
+  expect(sdkCoverage).toBe("complete");
+  expect(totals.mnemic).toEqual(usage("99", "0.000129000000"));
+  expect(totals["no-memory"]).toEqual(usage("0", "0.000000000000"));
+});
+
+it("preserves independent unknowns, mixed currencies and zero-call overflow", async () => {
+  const { deps, model } = measuredFixture();
+  const { pricingJson: _prices, ...unpriced } = deps;
+  model.countInputTokens.mockImplementation((messages) => (messages.length > 3 ? 26 : 25));
+  model.extract.mockReturnValueOnce({ value: ["a fact"], usage: usage(null) });
+  model.embed.mockReturnValueOnce({ value: [1, 0], usage: usage("2", "0.000000000002", "EUR") });
+  const { usage: totals, pricingRevision } = await runMeasuredMemoryBenchmarkSuite(
+    measuredOptions,
+    unpriced,
+  );
+  expect(pricingRevision).toBeNull();
+  expect(totals.mnemic).toEqual({ totalTokens: "9007199254741026", estimatedCost: null });
+  expect(totals["vector-memory"]).toEqual({ totalTokens: "9007199254740999", estimatedCost: null });
+  expect(totals["mem0-style"]).toEqual(usage(null, "0.000000000008"));
+  expect(totals["full-context"]).toEqual(unknownUsage);
+  expect(totals["no-memory"]).toEqual(usage("9007199254740993"));
+});
+
+it("never substitutes partial telemetry or the wrong SDK model for the measured run", async () => {
+  for (const failure of ["missing", "wrong-model"]) {
+    const { deps, model } = measuredFixture();
+    model.answer.mockImplementationOnce(async () => {
+      // Isolated fixture, after native calls and before aggregation.
+      const [row] = await t.sql`select id from model_usage order by id desc limit 1`;
+      if (failure === "missing") await t.sql`delete from model_usage where id=${row!.id}`;
+      else await t.sql`update model_usage set model_id='different' where id=${row!.id}`;
+      return { value: "answer", usage: usage("1") };
+    });
+    const result = await runMeasuredMemoryBenchmarkSuite(measuredOptions, deps);
+    expect(result.sdkCoverage).toBe("incomplete");
+    expect(result.usage.mnemic).toEqual(unknownUsage);
+    expect(result.usage["no-memory"]).toEqual(usage("9007199254740993"));
+    expect(model.answer).toHaveBeenCalledTimes(6);
+  }
+});
+
+it("requires a limit and validates prices before creating a project or admitting calls", async () => {
+  const { deps, models } = measuredFixture();
+  const before = await t.sql`select id from projects order by id`;
+  await expect(runMeasuredMemoryBenchmarkSuite(suiteOptions, deps)).rejects.toThrow();
+  await expect(
+    runMeasuredMemoryBenchmarkSuite(measuredOptions, { ...deps, pricingJson: "bad" }),
+  ).rejects.toThrow("MNEMIC_USAGE_PRICES_JSON invalid");
+  expect(await t.sql`select id from projects order by id`).toEqual(before);
+  expect(models.generate).not.toHaveBeenCalled();
+});
+
+it("enforces the existing ceiling before the last measured answer", async () => {
+  const { deps, model } = measuredFixture();
+  await expect(
+    runMeasuredMemoryBenchmarkSuite({ ...measuredOptions, maxModelCalls: 18 }, deps),
+  ).rejects.toThrow("BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED");
+  expect(model.answer).toHaveBeenCalledTimes(5);
+});
+
+it("keeps all answers when the report is unavailable and never repeats a call", async () => {
+  const { deps, model, models } = measuredFixture();
+  const report = vi.spyOn(reports, "readUsageReport").mockRejectedValueOnce(Error("PRIVATE"));
+  try {
+    const result = await runMeasuredMemoryBenchmarkSuite(measuredOptions, deps);
+    expect(result.sdkCoverage).toBe("incomplete");
+    expect(result.usage.mnemic).toEqual(unknownUsage);
+    expect(result.run.suite.rows).toHaveLength(5);
+    expect(result.run.mnemic.rows[0]?.answer).toBe("answer");
+    expect(JSON.stringify(result)).not.toContain("PRIVATE");
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(model.answer).toHaveBeenCalledTimes(6);
+    expect(models.generate).toHaveBeenCalledTimes(2);
+  } finally {
+    report.mockRestore();
+  }
+});
+
+it("counts calls across all 100 probes, including cached vector writes only once", async () => {
+  const { deps, model } = measuredFixture();
+  model.extract.mockReturnValue({ value: [], usage: usage("7") });
+  model.answer.mockResolvedValue({ value: "answer", usage: usage("1", "1.999999999999") });
+  const {
+    run,
+    usage: totals,
+    sdkCoverage,
+  } = await runMeasuredMemoryBenchmarkSuite({ ...suiteOptions, maxModelCalls: 1040 }, deps);
+  expect(run.modelCallBudget).toEqual({ used: 1040, limit: 1040 });
+  expect(sdkCoverage).toBe("complete");
+  expect(totals.mnemic).toEqual(usage("1600", "200.001899999900"));
+  expect(totals["vector-memory"]).toEqual(usage("460", "200.000000000080"));
+  expect(totals["mem0-style"]).toEqual(usage("660", "199.999999999980"));
+  expect(totals["full-context"]).toEqual(usage("100", "199.999999999900"));
 }, 60_000);

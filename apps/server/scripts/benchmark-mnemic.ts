@@ -1,11 +1,18 @@
 import { FeatureFlagsSchema } from "@mnemic/shared/flags";
 import type { z } from "zod";
+import { parseUsagePricing } from "../src/usage/pricing.js";
 import {
   createModelCallBudget,
   guardBenchmarkAnswers,
   type ModelCallBudget,
 } from "./benchmark-call-budget.js";
-import { memoryBaselineSuiteOptions, runMemoryBaselineSuite } from "./context-baselines.js";
+import { createBenchmarkMeter, type MeasuredModel } from "./benchmark-usage.js";
+import {
+  memoryBaselineSuiteOptions,
+  runMemoryBaselineSuiteByMethod,
+  type BaselineMethod,
+  type BaselineModel,
+} from "./context-baselines.js";
 import { runMnemicReplay, type ReplayDependencies } from "./mnemic-replay.js";
 import { survivalFlagOverridesSchema, survivalPairOptions } from "./survival-pair-options.js";
 
@@ -18,7 +25,7 @@ const benchmarkOptions = survivalPairOptions.omit({ topK: true }).extend({
 });
 
 const suiteOptions = memoryBaselineSuiteOptions.merge(benchmarkOptions);
-type SuiteModel = Parameters<typeof runMemoryBaselineSuite>[1];
+type SuiteDependencies = Omit<ReplayDependencies, "answerModel" | "callBudget">;
 
 async function replayBenchmark(
   options: z.infer<typeof benchmarkOptions>,
@@ -52,7 +59,7 @@ export async function runBenchmarkMnemic(
   return { ...report, ...(budget ? { modelCallBudget: budget.summary() } : {}) };
 }
 
-function guardBaselines(model: SuiteModel, budget: ModelCallBudget): SuiteModel {
+function guardBaselines(model: BaselineModel, budget: ModelCallBudget): BaselineModel {
   return {
     ...guardBenchmarkAnswers(model, budget),
     async embed(text) {
@@ -72,21 +79,42 @@ function guardBaselines(model: SuiteModel, budget: ModelCallBudget): SuiteModel 
 
 export async function runMemoryBenchmarkSuite(
   input: unknown,
-  dependencies: Omit<ReplayDependencies, "answerModel" | "callBudget"> & { model: SuiteModel },
+  dependencies: SuiteDependencies & { model: BaselineModel },
 ) {
-  const { extractionModel, mnemicFlagOverrides, maxModelCalls, ...baseline } =
-    suiteOptions.parse(input);
+  const options = suiteOptions.parse(input);
   const { model, ...replay } = dependencies;
-  const budget = benchmarkBudget(maxModelCalls);
+  return executeSuite(options, replay, () => model, benchmarkBudget(options.maxModelCalls));
+}
+
+export async function runMeasuredMemoryBenchmarkSuite(
+  input: unknown,
+  dependencies: SuiteDependencies & { model: MeasuredModel; pricingJson?: string },
+) {
+  const options = suiteOptions.required({ maxModelCalls: true }).parse(input);
+  const { model, pricingJson, ...replay } = dependencies;
+  const prices = parseUsagePricing(pricingJson);
+  const budget = createModelCallBudget(options.maxModelCalls, "BENCHMARK");
+  const meter = createBenchmarkMeter(model);
+  const run = await executeSuite(options, replay, meter.modelFor, budget);
+  return { run, ...(await meter.finish(replay, run.mnemic, budget.summary().used, prices)) };
+}
+
+async function executeSuite(
+  options: z.infer<typeof suiteOptions>,
+  replay: SuiteDependencies,
+  modelFor: (method: "mnemic" | BaselineMethod) => BaselineModel,
+  budget?: ModelCallBudget,
+) {
+  const { extractionModel, mnemicFlagOverrides, maxModelCalls: _limit, ...baseline } = options;
   const mnemic = await replayBenchmark(
     { ...baseline, extractionModel, mnemicFlagOverrides },
-    { ...replay, answerModel: model },
+    { ...replay, answerModel: modelFor("mnemic") },
     budget,
   );
-  const suite = await runMemoryBaselineSuite(
-    baseline,
-    budget ? guardBaselines(model, budget) : model,
-  );
+  const suite = await runMemoryBaselineSuiteByMethod(baseline, (method) => {
+    const model = modelFor(method);
+    return budget ? guardBaselines(model, budget) : model;
+  });
   if (
     mnemic.datasetId !== suite.datasetId ||
     mnemic.schemaVersion !== suite.schemaVersion ||
