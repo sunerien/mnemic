@@ -237,6 +237,33 @@ coverage can vary. Older unmeasured artifacts omit these fields. The
 offline commands check structure and consistency but cannot verify receipts
 or prices. Metering does not change grading or the accuracy thresholds.
 
+#### Read totals across projects
+
+When at least one batch has metering, `eval:survival-batch` adds
+`usageTotals` alongside `totalModelCalls`. Batched ablations and the
+[Survival matrix](#compare-survival-module-contributions) report totals
+separately for the control and each variant. To inspect a matrix, run
+
+```sh
+jq '[.control, .variants[]] | map({run: (.flag // "control"),
+  batches: (.batches | length), totalModelCalls, usageTotals})' matrix.json
+```
+
+Each batch counts once, including work on ungraded or excluded questions.
+Compare `measuredBatches` and `sdkCompleteBatches` with the batch count.
+If any batch lacks metering, both methods have null totals. A run with
+no metering omits `usageTotals` altogether.
+
+- `mnemic` and `vector-memory` each report `totalTokens` and `estimatedCost`
+  as in the original receipts. A missing value invalidates only that sum.
+  An incomplete SDK report leaves both Mnemic totals unknown.
+- Each cost requires one currency across all batches for that method.
+  Mnemic also requires a single known SDK pricing revision. The vector
+  baseline uses independent adapter prices.
+- Sums preserve integer tokens and twelve decimal places for amounts.
+  The offline sum treats inputs with more than 128 integer digits as
+  unknown for that field. The original receipts stay in `batches`.
+
 ### Prepare a manual grading draft
 
 Save the paired output to `survival-pair.json` and generate a draft:

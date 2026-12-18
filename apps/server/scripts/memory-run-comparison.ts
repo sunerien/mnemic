@@ -27,6 +27,40 @@ export const runUsageSchema = z
   })
   .strict();
 
+type Usage = z.infer<typeof runUsageSchema>;
+
+export function createUsageAccumulator() {
+  let observed = false;
+  let tokens: bigint | null = 0n;
+  let cost: bigint | null = 0n;
+  let currency: string | undefined;
+
+  function add(row: Usage | null) {
+    observed = true;
+    const price = row?.estimatedCost;
+    if (tokens === null || row?.totalTokens == null) tokens = null;
+    else tokens += BigInt(row.totalTokens);
+    if (cost === null || !price || (currency && currency !== price.currency)) cost = null;
+    else {
+      currency = price.currency;
+      // All receipts use exactly twelve fractional places.
+      cost += BigInt(price.amount.replace(".", ""));
+    }
+  }
+  function summary(): Usage {
+    if (!observed) return { totalTokens: null, estimatedCost: null };
+    const digits = cost?.toString().padStart(13, "0");
+    return {
+      totalTokens: tokens?.toString() ?? null,
+      estimatedCost:
+        digits && currency
+          ? { currency, amount: digits.slice(0, -12) + "." + digits.slice(-12) }
+          : null,
+    };
+  }
+  return { add, summary };
+}
+
 const comparisonSchema = z
   .object({
     schemaVersion: z.literal(1),

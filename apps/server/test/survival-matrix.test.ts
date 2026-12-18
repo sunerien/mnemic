@@ -154,6 +154,40 @@ it("rejects a repeated comparison even with fresh projects and traces", async ()
   ).rejects.toThrow("DUPLICATE_SURVIVAL_FLAG");
 });
 
+it("attaches costs once per matrix arm even when all its questions are excluded", async () => {
+  const control = arm(0);
+  const variant = arm(1, "retrieval_keyword");
+  for (const batch of [...control, ...variant]) {
+    batch.grades = [];
+    const count = batch.pair.mnemicFlagsSnapshot.flags.retrieval_keyword ? "10" : "25";
+    Object.assign(batch.pair, {
+      metering: {
+        pricingRevision: "b".repeat(64),
+        sdkCoverage: "complete",
+        usage: {
+          mnemic: {
+            totalTokens: count,
+            estimatedCost: { currency: "USD", amount: count + ".000000000000" },
+          },
+          "vector-memory": { totalTokens: "2", estimatedCost: null },
+        },
+      },
+    });
+  }
+  const result = await compareSurvivalMatrix([control, variant, arm(2, "memory_gate")]);
+  expect(result.control).toMatchObject({ usageTotals: { mnemic: { totalTokens: "20" } } });
+  expect(result.variants[0]).toMatchObject({
+    flag: "retrieval_keyword",
+    usageTotals: {
+      mnemic: { totalTokens: "50", estimatedCost: { currency: "USD", amount: "50.000000000000" } },
+      "vector-memory": { totalTokens: "4" },
+    },
+  });
+  expect(result.variants[1]).not.toHaveProperty("usageTotals");
+  expect(result.checkpoints.every((c) => c.jointlyGradedQuestions === 0)).toBe(true);
+  expect(JSON.stringify(result).match(/"usageTotals"/g)).toHaveLength(2);
+});
+
 it("requires a control and at least one variant", async () => {
   for (const records of [[], [arm(0)]])
     await expect(compareSurvivalMatrix(records)).rejects.toThrow("INCOMPLETE_SURVIVAL_MATRIX");
