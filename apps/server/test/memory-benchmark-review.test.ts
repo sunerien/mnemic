@@ -12,6 +12,7 @@ import { compareMemoryRuns } from "../scripts/memory-run-comparison.js";
 import { assessMemoryScale } from "../scripts/memory-scale-acceptance.js";
 import {
   buildMemoryBenchmarkBundle,
+  buildMemoryBenchmarkReport,
   prepareMemoryBenchmarkReview,
 } from "../scripts/memory-benchmark-review.js";
 
@@ -406,6 +407,112 @@ it("scores only reviewed fields with exact measured usage and no answer or evide
   });
   expect(JSON.stringify(bundle)).not.toMatch(/PRIVATE|PostgreSQL|SQLite|traceId/);
   expect(() => assessMemoryScale(bundle)).not.toThrow();
+});
+
+it("reports all six methods and the scale decision from the same reviewed submission", async () => {
+  const data = await graded();
+  toggle(data, "retrieval_entity");
+  const report = buildMemoryBenchmarkReport(data);
+  const bundle = buildMemoryBenchmarkBundle(data);
+  expect(report).toEqual({
+    schemaVersion: 1,
+    settings: {
+      schemaVersion: 1,
+      datasetId: data.run.mnemic.datasetId,
+      questionIds: [before, after],
+      generationModel: "answer",
+      embeddingModel: "embed",
+      extractionModel: "extract",
+      mem0ExtractionModel: "mem0-extract",
+      mem0ClassificationModel: "classify",
+      inputTokenBudget: 5,
+      windowSessionCount: 1,
+      candidateLimit: 2,
+      topK: 1,
+      seed: 12,
+      modelCallLimit: 60,
+    },
+    flagsSnapshot: data.run.mnemic.mnemicFlagsSnapshot,
+    callsUsed: 33,
+    metering: null,
+    comparison: compareMemoryRuns(bundle),
+    scale: assessMemoryScale(bundle),
+  });
+  expect(report.comparison.rows.map((row) => row.method)).toEqual([
+    "mnemic",
+    "no-memory",
+    "sliding-window",
+    "vector-memory",
+    "full-context",
+    "mem0-style",
+  ]);
+  expect(report.comparison.rows[0]).toMatchObject({
+    totalTokens: "9007199254740993",
+    estimatedCost: { currency: "USD", amount: "0.000000000123" },
+    metrics: { writePrecision: { numerator: 1, denominator: 2 }, staleRecallRate: { value: 0.5 } },
+  });
+  expect(report.scale.quality?.methodDiagnostics[0]?.missedConflictIds).toEqual([after]);
+  expect(report.scale.status).toBe("insufficient-data");
+  expect(JSON.stringify(report)).not.toMatch(
+    /PRIVATE|PostgreSQL|SQLite|traceId|projectId|sourceMessages|write-1|beliefVersionIds|recalledFactIds/,
+  );
+});
+
+it("preserves the whole selection and the distinct comparison cohorts for mixed overflow", async () => {
+  const data = await graded(4);
+  const report = buildMemoryBenchmarkReport(data);
+  expect(report.settings.questionIds).toEqual([before, after]);
+  expect(report.comparison.questionIds).toEqual([before]);
+  expect(report.comparison.fullContextOverflow?.questionIds).toEqual([after]);
+  expect(report.comparison.fullContextOverflow?.rows).toHaveLength(5);
+  expect(report.scale).toMatchObject({
+    regime: "mixed",
+    status: "insufficient-data",
+    quality: null,
+    tokens: null,
+  });
+});
+
+it("distinguishes uncapped calls and missing usage from measured zeros", async () => {
+  const { run, review } = await graded();
+  for (const side of [run, review]) Reflect.deleteProperty(side, "modelCallBudget");
+  const report = buildMemoryBenchmarkReport({ run, review });
+  expect(report.settings.modelCallLimit).toBeNull();
+  expect(report.callsUsed).toBeNull();
+  expect(
+    report.comparison.rows.every((row) => row.totalTokens === null && row.estimatedCost === null),
+  ).toBe(true);
+  const zero = { totalTokens: "0", estimatedCost: { currency: "USD", amount: "0.000000000000" } };
+  expect(
+    buildMemoryBenchmarkReport({ run, review, usage: { mnemic: zero } }).comparison.rows[0],
+  ).toMatchObject(zero);
+});
+
+it("records the resolution profile without emitting the replay sources", async () => {
+  const { variant } = await resolutionPair();
+  const report = buildMemoryBenchmarkReport(variant);
+  expect(report.settings.resolutionProfile).toBe("rrf-v1");
+  expect(report.flagsSnapshot.flags.read_time_resolution).toBe(true);
+  expect(JSON.stringify(report)).not.toMatch(
+    /observationId|anchorVersionId|sourceEvidenceId|PRIVATE/,
+  );
+});
+
+it("checks the original run, reviewed answers and usage before reporting", async () => {
+  const data = await graded();
+  expect(buildMemoryBenchmarkReport(data).scale.regime).toBe("fits");
+  expect(() => buildMemoryBenchmarkReport({ ...data, scale: { status: "pass" } })).toThrow();
+  expect(() =>
+    buildMemoryBenchmarkReport({
+      ...data,
+      usage: { mnemic: { ...data.usage.mnemic, totalTokens: "-1" } },
+    }),
+  ).toThrow();
+  expect(() =>
+    buildMemoryBenchmarkReport({ ...data, review: prepareMemoryBenchmarkReview(data.run) }),
+  ).toThrow();
+  data.review.mnemic.rows[0]!.sourceMessages = [];
+  expect(() => buildMemoryBenchmarkReport(data)).toThrow("BENCHMARK_REVIEW_MISMATCH");
 });
 
 it("reports reviewed misses even when the full-context method has no write population", async () => {

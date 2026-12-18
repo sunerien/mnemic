@@ -4,6 +4,8 @@ import { z } from "zod";
 import { buildMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
+import { prepareMemoryComparison } from "./memory-run-comparison.js";
+import { assessPreparedScale } from "./memory-scale-acceptance.js";
 import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
 
 const uuid = z.string().uuid();
@@ -209,6 +211,44 @@ const edits = z.object({
 
 export function buildMemoryBenchmarkBundle(input: unknown) {
   return validateMemoryBenchmarkSubmission(input).bundle;
+}
+
+export function benchmarkSettings({
+  suite,
+  mnemic,
+  modelCallBudget,
+}: ReturnType<typeof prepareMemoryBenchmarkReview>) {
+  return {
+    schemaVersion: suite.schemaVersion,
+    ...(mnemic.resolutionProfile ? { resolutionProfile: mnemic.resolutionProfile } : {}),
+    datasetId: suite.datasetId,
+    questionIds: suite.questionIds,
+    generationModel: suite.generationModel,
+    embeddingModel: suite.embeddingModel,
+    extractionModel: mnemic.extractionModel,
+    mem0ExtractionModel: suite.mem0ExtractionModel,
+    mem0ClassificationModel: suite.mem0ClassificationModel,
+    inputTokenBudget: suite.inputTokenBudget,
+    windowSessionCount: suite.windowSessionCount,
+    candidateLimit: suite.candidateLimit,
+    topK: suite.topK,
+    seed: suite.seed,
+    modelCallLimit: modelCallBudget?.limit ?? null,
+  };
+}
+
+export function buildMemoryBenchmarkReport(input: unknown) {
+  const { draft, bundle } = validateMemoryBenchmarkSubmission(input);
+  const prepared = prepareMemoryComparison(bundle);
+  return {
+    schemaVersion: 1,
+    settings: benchmarkSettings(draft),
+    flagsSnapshot: draft.mnemic.mnemicFlagsSnapshot,
+    callsUsed: draft.modelCallBudget?.used ?? null,
+    metering: null,
+    comparison: prepared.comparison,
+    scale: assessPreparedScale(prepared),
+  };
 }
 
 export function validateMemoryBenchmarkSubmission(input: unknown) {

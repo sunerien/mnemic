@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
-import { validateMemoryBenchmarkSubmission } from "./memory-benchmark-review.js";
+import { benchmarkSettings, validateMemoryBenchmarkSubmission } from "./memory-benchmark-review.js";
 import { scoreMemoryMetricRun } from "./memory-metrics.js";
 import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
 
@@ -18,7 +18,7 @@ function replayRegistry() {
 
 function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
   const { draft, bundle } = validateMemoryBenchmarkSubmission(input);
-  const { suite, mnemic, modelCallBudget } = draft;
+  const { mnemic, modelCallBudget } = draft;
   // Repeated questions within an arm can share a project. Different arms cannot.
   for (const row of mnemic.rows) {
     if (
@@ -35,23 +35,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
     (row) => row.method === "mnemic",
   )!;
   return {
-    settings: {
-      schemaVersion: suite.schemaVersion,
-      ...(mnemic.resolutionProfile ? { resolutionProfile: mnemic.resolutionProfile } : {}),
-      datasetId: suite.datasetId,
-      questionIds: suite.questionIds,
-      generationModel: suite.generationModel,
-      embeddingModel: suite.embeddingModel,
-      extractionModel: mnemic.extractionModel,
-      mem0ExtractionModel: suite.mem0ExtractionModel,
-      mem0ClassificationModel: suite.mem0ClassificationModel,
-      inputTokenBudget: suite.inputTokenBudget,
-      windowSessionCount: suite.windowSessionCount,
-      candidateLimit: suite.candidateLimit,
-      topK: suite.topK,
-      seed: suite.seed,
-      modelCallLimit: modelCallBudget?.limit ?? null,
-    },
+    settings: benchmarkSettings(draft),
     summary: {
       flagsSnapshot: mnemic.mnemicFlagsSnapshot,
       callsUsed: modelCallBudget?.used ?? null,
