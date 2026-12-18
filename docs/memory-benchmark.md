@@ -422,9 +422,10 @@ Use the [annotation protocol](metrics.md#annotation-protocol) to edit
    Use `[]` only after confirming zero writes. A null list means unreviewed.
 
 Each Mnemic row carries the project and trace IDs for inspection.
-`sourceMessages` follows the ranked version IDs and can repeat when
-several versions share a source. These are original messages. Check
-the selected versions to identify the actual facts delivered.
+`sourceMessages` follows the ranked version IDs by default. During
+[read-time resolution](#compare-write-time-and-read-time-resolution)
+it follows the replayed observations. Sources can repeat. Inspect the
+corresponding version or observation to identify the delivered fact.
 Keep all other fields and ordering intact.
 
 ```sh
@@ -493,6 +494,44 @@ Each side includes its effective flags, the whole suite's `callsUsed` when
 a limit was set, and Mnemic's own `usage`. Keep provider, pricing and runtime
 settings fixed separately. This offline comparison cannot verify those
 settings or establish causality from a single pair.
+
+#### Compare write-time and read-time resolution
+
+Pass a top-level `resolutionExperiment` option to the synthetic runner.
+For a paired report, run the six methods twice with the same settings:
+
+```ts
+const control = await runMemoryBenchmarkSuite({ ...options, resolutionExperiment: "write" }, deps);
+const variant = await runMemoryBenchmarkSuite({ ...options, resolutionExperiment: "read" }, deps);
+```
+
+Grade each run and use the `eval:benchmark-ablation` command above.
+The measured runner accepts the same option. Both runs pin `rrf-v1`
+(k = 60, threshold 0.001, 200 candidates per route and overall, top 5
+anchors). Both reject read-time reinforcement. The option sets the
+effective `read_time_resolution` flag in memory. Omitting the option
+keeps the original retrieval path. The comparison rejects pairing that
+path with an experimental run because the scoring rules differ.
+
+- **Write** resolves conflicts as evidence arrives and indexes replacement
+  versions. This is the control for the resolution comparison.
+- **Read** runs extraction, Gate and deduplication, keeps every admitted
+  Observation and indexes only the first version per normalized subject
+  and attribute. At each question the existing replay policies resolve
+  the selected groups using the history available at the session cutoff.
+  The result is used only for this answer. The first version remains
+  active in the evaluation database even after a retraction. Use a dedicated
+  database with no background workers. Do not serve these projects to clients.
+
+`beliefVersionIds`, `sourceEvidenceIds` and `retrievalAbstained` describe
+the retrieved anchors in both runs. In the read arm, `replay` lists each
+delivered observation ID, its anchor version ID and its dataset evidence
+ID in prompt order. An empty list means no memory survived, even when
+retrieval found an anchor. Grade such rows with `recalledFactIds: []`.
+For overflow rows the selection is only planned and the grade stays null.
+The time filter applies to anchor eligibility. Replay processes the visible
+history and does not search for a historical version at `queryValidAt`.
+Compare usage separately since the read arm can save indexing calls.
 
 #### Read-time reinforcement
 

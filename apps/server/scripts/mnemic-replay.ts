@@ -21,6 +21,7 @@ import { answerWithBudget, type ContextModel } from "./benchmark-answer.js";
 import type { ModelCallBudget } from "./benchmark-call-budget.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
+import { benchmarkResolutionProfile } from "./survival-pair-options.js";
 
 type Dataset = {
   schemaVersion: 1;
@@ -226,8 +227,8 @@ export async function runMnemicReplay(
         ...models,
         ...(experiment
           ? {
-              fusion: { mode: "rrf", k: 60, threshold: 0.001 },
-              topK: 5,
+              fusion: benchmarkResolutionProfile.fusion,
+              topK: benchmarkResolutionProfile.topK,
               readTimeResolution: readTime,
             }
           : {}),
@@ -267,7 +268,7 @@ export async function runMnemicReplay(
     schemaVersion: dataset.schemaVersion,
     datasetId: dataset.datasetId,
     method: "mnemic" as const,
-    ...(experiment ? { resolutionProfile: "rrf-v1" as const } : {}),
+    ...(experiment ? { resolutionProfile: benchmarkResolutionProfile.id } : {}),
     inputTokenBudget,
     mnemicFlagsSnapshot,
     rows,

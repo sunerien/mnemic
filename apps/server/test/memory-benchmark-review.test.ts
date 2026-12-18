@@ -121,6 +121,140 @@ it("retains planned sources on overflow and keeps retrieval abstention separate 
   expect(mnemic.rows[1]).toMatchObject({ annotation: { observed: null }, sourceMessages: [] });
 });
 
+async function replayFixture() {
+  const run = await fixture();
+  const anchorVersionId = run.mnemic.rows[0]!.beliefVersionIds[0]!;
+  const rows = run.mnemic.rows.map((row) => ({
+    ...row,
+    beliefVersionIds: [anchorVersionId],
+    sourceEvidenceIds: ["database-decision-message"],
+    replay: [
+      { anchorVersionId, observationId: randomUUID(), sourceEvidenceId: row.sourceEvidenceIds[0]! },
+    ],
+  }));
+  run.mnemic.mnemicFlagsSnapshot.flags.read_time_resolution = true;
+  return { ...run, mnemic: { ...run.mnemic, resolutionProfile: "rrf-v1", rows } };
+}
+
+type ReplayRun = Awaited<ReturnType<typeof replayFixture>>;
+it.each<[string, (run: ReplayRun) => void]>([
+  ["missing profile", (r) => Reflect.deleteProperty(r.mnemic, "resolutionProfile")],
+  ["unknown profile", (r) => (r.mnemic.resolutionProfile = "other")],
+  ["missing replay", (r) => Reflect.deleteProperty(r.mnemic.rows[1]!, "replay")],
+  ["disabled replay", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.read_time_resolution = false)],
+  [
+    "active reinforcement",
+    (r) => (r.mnemic.mnemicFlagsSnapshot.flags.read_time_reinforcement = true),
+  ],
+  ["unknown anchor", (r) => (r.mnemic.rows[1]!.replay[0]!.anchorVersionId = randomUUID())],
+  ["duplicate projection", (r) => r.mnemic.rows[1]!.replay.push(r.mnemic.rows[1]!.replay[0]!)],
+  [
+    "future source",
+    (r) => (r.mnemic.rows[0]!.replay[0]!.sourceEvidenceId = "database-correction-message"),
+  ],
+  [
+    "source preceding first anchor",
+    (r) => {
+      const row = r.mnemic.rows[1]!;
+      const anchorVersionId = randomUUID();
+      row.beliefVersionIds = [anchorVersionId];
+      row.sourceEvidenceIds = ["database-correction-message"];
+      row.replay = [
+        {
+          anchorVersionId,
+          observationId: randomUUID(),
+          sourceEvidenceId: "database-decision-message",
+        },
+      ];
+    },
+  ],
+  [
+    "two observations for the same evidence and anchor",
+    (r) => {
+      r.mnemic.rows[1]!.replay[0]!.sourceEvidenceId = "database-decision-message";
+    },
+  ],
+  [
+    "observation assigned two messages",
+    (r) =>
+      (r.mnemic.rows[1]!.replay[0]!.observationId = r.mnemic.rows[0]!.replay[0]!.observationId),
+  ],
+  ["extra value", (r) => Object.assign(r.mnemic.rows[0]!.replay[0]!, { value: "fake" })],
+  [
+    "one observation mapped to different anchors",
+    (r) => {
+      const row = r.mnemic.rows[1]!;
+      const anchorVersionId = randomUUID();
+      row.beliefVersionIds = [anchorVersionId];
+      row.replay = [{ ...r.mnemic.rows[0]!.replay[0]!, anchorVersionId }];
+    },
+  ],
+  [
+    "reversed ranks",
+    (r) => {
+      const row = r.mnemic.rows[1]!;
+      const anchorVersionId = randomUUID();
+      row.beliefVersionIds.push(anchorVersionId);
+      row.sourceEvidenceIds.push("database-correction-message");
+      row.replay.unshift({
+        anchorVersionId,
+        observationId: randomUUID(),
+        sourceEvidenceId: "database-correction-message",
+      });
+    },
+  ],
+  [
+    "too many anchors for the profile",
+    (r) => {
+      const row = r.mnemic.rows[1]!;
+      for (let i = 0; i < 5; i++) {
+        row.beliefVersionIds.push(randomUUID());
+        row.sourceEvidenceIds.push("database-correction-message");
+      }
+    },
+  ],
+])("rejects inconsistent replay provenance: %s", async (_, mutate) => {
+  const run = await replayFixture();
+  expect(prepareMemoryBenchmarkReview(run).mnemic.rows[1]!.sourceMessages[0]!.id).toBe(
+    "database-correction-message",
+  );
+  mutate(run);
+  expect(() => prepareMemoryBenchmarkReview(run)).toThrow();
+});
+
+it("pairs only matching resolution retrieval profiles and checks replay grades against original sources", async () => {
+  const control = await graded();
+  const run = await replayFixture();
+  const draft = prepareMemoryBenchmarkReview(run);
+  const variant = {
+    run,
+    review: {
+      ...draft,
+      suite: control.review.suite,
+      mnemic: {
+        ...draft.mnemic,
+        writes: control.review.mnemic.writes,
+        rows: draft.mnemic.rows.map((row, i) => ({
+          ...row,
+          annotation: control.review.mnemic.rows[i]!.annotation,
+        })),
+      },
+    },
+  };
+  expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  );
+  for (const side of [control.run, control.review])
+    Object.assign(side.mnemic, { resolutionProfile: "rrf-v1" });
+  const result = command("compare-memory-benchmark-ablation", { control, variant });
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout).flag).toBe("read_time_resolution");
+  variant.review.mnemic.rows[1]!.sourceMessages = [];
+  expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(
+    "BENCHMARK_REVIEW_MISMATCH",
+  );
+});
+
 type Run = Awaited<ReturnType<typeof fixture>>;
 it.each<[string, (r: Run) => void]>([
   ["dataset", (r) => (r.mnemic.datasetId = "other")],

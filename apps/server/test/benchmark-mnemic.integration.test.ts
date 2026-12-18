@@ -766,6 +766,63 @@ it("compares measured reinforcement runs across a correction with no extra model
   expect(report.variant.usage).toEqual(report.control.usage);
 });
 
+it("compares metered write and read resolution on identical probes and grades delivered evidence", async () => {
+  async function arm(resolutionExperiment: "read" | "write") {
+    const { deps, model } = measuredFixture(decisions());
+    model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
+    const {
+      run,
+      usage: totals,
+      sdkCoverage,
+    } = await runMeasuredMemoryBenchmarkSuite(
+      {
+        ...measuredOptions,
+        questionIds: [ids[0], ids[1], ids[3]],
+        maxModelCalls: 100,
+        resolutionExperiment,
+      },
+      deps,
+    );
+    expect(sdkCoverage).toBe("complete");
+    const review = prepareMemoryBenchmarkReview(run);
+    expect(review.mnemic.rows.map((row) => row.sourceMessages.map((m) => m.id))).toEqual([
+      ["database-decision-message"],
+      ["database-correction-message"],
+      [],
+    ]);
+    const writes =
+      await t.sql`select id from observations where project_id=${run.mnemic.rows[0]!.projectId}`;
+    expect(writes).toHaveLength(3);
+    Object.assign(review.mnemic, { writes: writes.map(({ id }) => ({ id, label: "relevant" })) });
+    for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+      Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+    }
+    for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
+    return { run, review, usage: totals };
+  }
+  const control = await arm("write");
+  const variant = await arm("read");
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report).toMatchObject({
+    flag: "read_time_resolution",
+    settings: { resolutionProfile: "rrf-v1" },
+    control: { flagsSnapshot: { flags: { read_time_resolution: false } } },
+    variant: { flagsSnapshot: { flags: { read_time_resolution: true } } },
+    metrics: { conflictResolutionAccuracy: { deltaPercentagePoints: 0 } },
+  });
+  expect(report.variant.callsUsed).toBe(report.control.callsUsed! - 1);
+  expect(
+    BigInt(report.control.usage.totalTokens!) - BigInt(report.variant.usage.totalTokens!),
+  ).toBe(3n);
+  expect(JSON.stringify(report)).not.toMatch(/PostgreSQL|SQLite|observationId|anchorVersionId/);
+  Object.assign(variant.review.mnemic.rows[2]!.annotation!, {
+    recalledFactIds: ["database-initial"],
+  });
+  expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(
+    "INVALID_MNEMIC_GRADE",
+  );
+});
+
 it("counts fresh projects once each, even with repeated probes and an extraction retry", async () => {
   const { deps, models, model } = measuredFixture();
   const generate = models.generate.getMockImplementation()!;
