@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { planMemoryBenchmark } from "../scripts/benchmark-preflight.js";
 
@@ -125,4 +127,45 @@ it.each([
   { unknown: 1 },
 ])("rejects unsupported suite settings (%j)", (invalid) => {
   expect(() => planMemoryBenchmark({ options: { ...options, ...invalid } })).toThrow();
+});
+
+function planFromStdin(input: string | Buffer) {
+  return spawnSync(process.execPath, ["--import", "tsx", "scripts/plan-memory-benchmark.ts"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    env: { DATABASE_URL: "unusable", MNEMIC_MASTER_KEY: "unusable" },
+    encoding: "utf8",
+    input,
+    timeout: 10_000,
+  });
+}
+
+it("returns an offline JSON plan even when the limit cannot cover the minimum", () => {
+  const result = planFromStdin(
+    JSON.stringify({
+      options: { ...options, questionIds: ["database-before-correction"], maxModelCalls: 6 },
+    }),
+  );
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    questionCount: 1,
+    budget: {
+      minimum: { calls: 7, shortfall: 1 },
+      allFitNoFacts: { calls: 14, shortfall: 8 },
+      allFitOneAddPerSession: { calls: 19, shortfall: 13 },
+    },
+  });
+  expect(result.stdout).not.toMatch(/PostgreSQL|unusable|What choice/);
+});
+
+it.each([
+  JSON.stringify({ options, private: "do-not-print" }),
+  JSON.stringify({ options: { ...options, questionIds: ["private-question"] } }),
+  '{"options":"do-not-print"',
+  Buffer.from([0xff]),
+])("rejects invalid input with a fixed diagnostic and no partial output (%#)", (input) => {
+  const result = planFromStdin(input);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe("INVALID_MEMORY_BENCHMARK_PLAN\n");
 });

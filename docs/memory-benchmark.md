@@ -344,6 +344,51 @@ incur charges. Exhaustion raises `BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED`
 before the next call. A failed run returns no partial report. Earlier
 database writes and charges can remain.
 
+### Plan the six-method call budget offline
+
+Before replay, pass the same suite options to `eval:benchmark-plan`. It
+reads JSON from stdin and uses the frozen synthetic dataset. It needs
+no database, model keys or adapters.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:benchmark-plan <<'JSON'
+{
+  "options": {
+    "questionIds": ["database-before-correction", "database-after-correction"],
+    "inputTokenBudget": 4096, "windowSessionCount": 1, "topK": 3, "candidateLimit": 5,
+    "generationModel": "offline-chat", "embeddingModel": "offline-vector",
+    "extractionModel": "offline-extraction", "mem0ExtractionModel": "offline-facts",
+    "mem0ClassificationModel": "offline-classifier", "seed": 12, "maxModelCalls": 20
+  }
+}
+JSON
+```
+
+These two questions share three sessions. Each project contributes its
+history once through the latest selected cutoff, regardless of input or
+question order. The `projects` array shows those prefixes. The `calls`
+object separates work by method. Use `budget` to compare the limit with
+three scenarios.
+
+| Scenario                 | Calls in this example | Assumptions                                                                                                                                                                                  |
+| ------------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `minimum`                | 11                    | One Mnemic extraction per message, one Mem0 extraction and one vector embedding per session, and one vector baseline query per question. All other calls are excluded from this lower bound. |
+| `allFitNoFacts`          | 25                    | All six methods answer every question. Both extractors return no facts. Mnemic embeds each query unless explicitly disabled.                                                                 |
+| `allFitOneAddPerSession` | 33                    | Same as above, except Mem0 extracts and adds one fact per session. Each fact costs one embedding and one classification. Every probe now has active memory and embeds its query.             |
+
+Each `shortfall` is the number of calls above the limit, or null when
+uncapped. A positive minimum shortfall rules out completing the suite.
+Zero shortfall cannot guarantee completion. The examples exclude retries
+and Mnemic index embeddings. More extracted facts can increase usage,
+while overflowing prompts skip generation. The planner cannot read stored
+flags, so set `mnemicFlagOverrides.retrieval_vector` explicitly to match
+the run. Disabling it leaves baseline embeddings unchanged.
+
+The plan counts invocations only. Use the measured runner below for
+tokens and cost. Planning never starts or changes a run. A valid plan
+exits 0 even with a shortfall. Invalid input exits 1 with
+`INVALID_MEMORY_BENCHMARK_PLAN` and no partial plan.
+
 ### Measure usage during the run
 
 Use `runMeasuredMemoryBenchmarkSuite` from the same module to generate the
