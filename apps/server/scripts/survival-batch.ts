@@ -83,6 +83,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
     ? batches.reduce((sum, batch) => sum + BigInt(batch.modelCallBudget!.used), 0n).toString()
     : null;
   return {
+    settings,
     submission: {
       pair: { ...settings, rows: parts.flatMap(({ rows }) => rows) },
       grades: parts.flatMap(({ grades }) => grades),
@@ -96,19 +97,20 @@ export function scoreSurvivalBatch(input: unknown) {
   return { ...scoreSurvivalPair(submission), ...metadata };
 }
 
-// The same synthetic projects must be replayed independently on both sides.
-// Share the physical ID checks, but keep synthetic project membership per arm.
-export function prepareSurvivalAblationBatches(control: unknown, variant: unknown) {
+// Each arm sees the same synthetic projects but must have independent DB IDs.
+export function createMatchedBatchReader() {
   const checkProject = replayScope();
-  const before = prepareSurvivalBatch(control, checkProject);
-  const after = prepareSurvivalBatch(variant, checkProject);
-  const layout = ({ metadata }: typeof before) =>
+  const layout = ({ metadata }: ReturnType<typeof prepareSurvivalBatch>) =>
     metadata.batches.map(({ questionIds, modelCallBudget }) => ({
       questionIds,
       limit: modelCallBudget?.limit,
     }));
-  if (!isDeepStrictEqual(layout(before), layout(after))) {
-    throw Error("MISMATCHED_SURVIVAL_ABLATION_BATCHES");
-  }
-  return { control: before, variant: after };
+  let expected: ReturnType<typeof layout> | undefined;
+  return (input: unknown) => {
+    const batch = prepareSurvivalBatch(input, checkProject);
+    const current = layout(batch);
+    expected ??= current;
+    if (!isDeepStrictEqual(expected, current)) throw Error("MISMATCHED_SURVIVAL_ABLATION_BATCHES");
+    return batch;
+  };
 }
