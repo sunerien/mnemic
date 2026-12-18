@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { expect, it } from "vitest";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
+import { compareSurvivalAblation } from "../scripts/survival-ablation.js";
 import { scoreSurvivalBatch } from "../scripts/survival-batch.js";
 import { scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 
@@ -237,3 +238,187 @@ it("fails the entire CLI submission without disclosing invalid input or earlier 
     expect(result.stderr).toBe("INVALID_MEMORY_SURVIVAL_BATCH\n");
   }
 }, 30_000);
+
+function ablationParts(count: number) {
+  const control = projects.slice(0, count).map((_, i) => submission(i));
+  const variant = structuredClone(control);
+  for (const { pair } of variant) {
+    pair.mnemicFlagsSnapshot.flags.memory_gate = false;
+    pair.mnemicFlagsSnapshot.revision += 10;
+    pair.modelCallBudget.used -= 10;
+    for (const { mnemic } of pair.rows) {
+      mnemic.projectId = mnemic.projectId.replace(/^0/, "1");
+      mnemic.traceId = mnemic.traceId.replace(/^0/, "1");
+    }
+  }
+  return { control, variant };
+}
+
+function runAblation(input: unknown) {
+  return spawnSync(process.execPath, ["--import", "tsx", "scripts/compare-survival-ablation.ts"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+    input: JSON.stringify(input),
+    timeout: 10_000,
+  });
+}
+
+it("pairs questions across unequal grading coverage without averaging batch percentages", () => {
+  const { control, variant } = ablationParts(2);
+  const [first, second, third] = projects[0]!.questions.map((q) => q.id);
+  const [gain, missing, overflow] = projects[1]!.questions.map((q) => q.id);
+  for (const grade of variant[0]!.grades) {
+    if (grade.method === "mnemic") grade.outcome = "abstain";
+  }
+  control[1]!.grades[0]!.outcome = "incorrect";
+  Object.assign(control[1]!.grades[2]!, { outcome: null });
+  const skipped = variant[1]!.pair.rows[2]!.mnemic;
+  Object.assign(skipped, { status: "context-overflow", inputTokens: 51 });
+  Reflect.deleteProperty(skipped, "answer");
+  variant[1]!.grades.splice(4, 1);
+  variant[0]!.pair.rows.reverse();
+  const result = runAblation({ control, variant: variant.reverse() });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).not.toMatch(/private-answer|01956fd4/);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    datasetId,
+    flag: "memory_gate",
+    seed: 12,
+    inputTokenBudget: 50,
+    topK: 3,
+    control: { mnemicFlags: DEFAULT_FEATURE_FLAGS, totalModelCalls: "2201" },
+    variant: { mnemicFlags: { memory_gate: false }, totalModelCalls: "2181" },
+  });
+  expect(report).not.toHaveProperty("modelCallLimit");
+  expect(report).not.toHaveProperty("controlFlagsSnapshot");
+  expect(report).not.toHaveProperty("variantFlagsSnapshot");
+  expect(report.variant.batches).toEqual(scoreSurvivalBatch(variant).batches);
+  expect(report.control.batches).toEqual(scoreSurvivalBatch(control).batches);
+  expect(report.checkpoints[0]).toEqual({
+    checkpoint: 50,
+    selectedQuestions: 6,
+    jointlyGradedQuestions: 4,
+    controlCorrect: 3,
+    variantCorrect: 1,
+    controlAccuracyPercent: 75,
+    variantAccuracyPercent: 25,
+    deltaPercentagePoints: -50,
+    gains: [gain],
+    losses: [first, second, third],
+    excluded: [
+      { questionId: missing, control: "ungraded", variant: "correct" },
+      { questionId: overflow, control: "correct", variant: "context-overflow" },
+    ],
+  });
+});
+
+it("matches single-run checkpoint deltas for all 180 probes without inventing call counts", () => {
+  const { control, variant } = ablationParts(20);
+  variant[19]!.grades[16]!.outcome = "correct";
+  for (const arm of [control, variant]) Reflect.deleteProperty(arm[0]!.pair, "modelCallBudget");
+  function combined(arm: typeof control) {
+    return {
+      pair: { ...arm[0]!.pair, rows: arm.flatMap(({ pair }) => pair.rows) },
+      grades: arm.flatMap(({ grades }) => grades),
+    };
+  }
+  const single = compareSurvivalAblation({
+    control: combined(control),
+    variant: combined(variant),
+  });
+  const batch = compareSurvivalAblation({ control: control.reverse(), variant });
+  expect(batch.checkpoints).toEqual(single.checkpoints);
+  expect(batch.checkpoints[2]!.gains).toEqual([projects[19]!.questions[8]!.id]);
+  expect(batch).toMatchObject({
+    control: { totalModelCalls: null },
+    variant: { totalModelCalls: null },
+  });
+});
+
+type Arms = ReturnType<typeof ablationParts>;
+it.each<[string, (arms: Arms) => void]>([
+  [
+    "regrouped projects",
+    ({ variant }) => {
+      const other = variant.pop()!;
+      variant[0]!.pair.rows.push(...other.pair.rows);
+      variant[0]!.grades.push(...other.grades);
+    },
+  ],
+  ["a changed cap in the second batch", ({ variant }) => variant[1]!.pair.modelCallBudget.limit++],
+  ["a missing cap", ({ variant }) => Reflect.deleteProperty(variant[0]!.pair, "modelCallBudget")],
+  [
+    "a shared replay project",
+    ({ variant }) => {
+      for (const { mnemic } of variant[1]!.pair.rows) mnemic.projectId = uuid(0).toUpperCase();
+    },
+  ],
+  [
+    "a shared trace",
+    ({ variant }) => (variant[0]!.pair.rows[0]!.mnemic.traceId = uuid(118).toUpperCase()),
+  ],
+  [
+    "a shared version",
+    ({ control, variant }) => {
+      for (const [i, arm] of [control, variant].entries()) {
+        const row = arm[i]!.pair.rows[0]!.mnemic;
+        row.beliefVersionIds = [i === 0 ? uuid(600) : uuid(600).toUpperCase()];
+        Reflect.deleteProperty(row, "sourceEvidenceIds");
+      }
+    },
+  ],
+  [
+    "a different extraction model",
+    ({ variant }) => {
+      for (const { pair } of variant) pair.extractionModel = "other";
+    },
+  ],
+  [
+    "the same effective flags",
+    ({ variant }) => {
+      for (const { pair } of variant) pair.mnemicFlagsSnapshot.flags.memory_gate = true;
+    },
+  ],
+  [
+    "multiple toggles",
+    ({ variant }) => {
+      for (const { pair } of variant) pair.mnemicFlagsSnapshot.flags.retrieval_keyword = false;
+    },
+  ],
+  [
+    "grades assigned to the wrong project",
+    ({ control }) => control[0]!.grades.push(control[1]!.grades.pop()!),
+  ],
+  [
+    "a different probe set",
+    ({ variant }) => {
+      variant[1]!.pair.rows.pop();
+      variant[1]!.grades.splice(-2);
+    },
+  ],
+])("rejects %s across ablation batches", (_label, mutate) => {
+  const arms = ablationParts(2);
+  mutate(arms);
+  expect(() => compareSurvivalAblation(arms)).toThrow();
+});
+
+it("never mixes batched and single reviews, even for one project", () => {
+  const { control, variant } = ablationParts(1);
+  for (const invalid of [
+    { control: control[0], variant },
+    { control, variant: variant[0] },
+  ]) {
+    expect(() => compareSurvivalAblation(invalid)).toThrow();
+  }
+});
+
+it("reports late batch mismatches through the CLI without leaking partial scores or answers", () => {
+  const arms = ablationParts(2);
+  arms.variant[1]!.pair.modelCallBudget.limit++;
+  const result = runAblation(arms);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe("INVALID_MEMORY_SURVIVAL_ABLATION\n");
+});
