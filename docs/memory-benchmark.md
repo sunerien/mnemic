@@ -322,6 +322,57 @@ points, outcome counts by probe kind, and question IDs for unscored outcomes.
 Use those breakdowns to investigate deviations. The scorer consumes supplied
 grades offline. Generating and grading live answers is a separate step.
 
+### Score Survival runs in project batches
+
+To avoid replaying all 10,000 sessions after an interruption, run one
+project or a group of projects at a time. Use the same model versions,
+seed, `inputTokenBudget`, vector `topK` and effective flags throughout.
+Keep the adapter configuration fixed as well. The offline scorer can
+compare recorded settings but cannot verify which models ran.
+
+For example, export the question IDs for two separate runs.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival-dataset > survival.json
+for project in database package-manager; do
+  jq --arg id "$project" '[.projects[] | select(.id == $id) | .questions[].id]' \
+    survival.json > "$project-questions.json"
+done
+```
+
+Use each array as `questionIds` in a separate `runSurvivalPair` call.
+Save and [grade each completed run](#prepare-a-manual-grading-draft)
+separately. If one run fails, rerun that batch from the beginning with
+fresh replay projects. A failed attempt can still incur charges. The
+runner does not automatically save progress or resume a partial project.
+
+```sh
+jq -sc '.' database-review.json package-manager-review.json |
+  pnpm --filter @mnemic/server --silent run eval:survival-batch > combined.json
+```
+
+The command accepts an array of 1–20 nonempty review submissions, up to
+8 MiB in total. Each grade must belong to its own submission. Keep all
+selected probes for a project in one batch, even at different checkpoints.
+Each synthetic project must correspond to one distinct replay project.
+The scorer requires recorded project IDs, unique trace IDs and flag
+snapshots, and rejects version IDs shared across projects. Use
+`eval:survival-pair` for older artifacts missing the required metadata.
+
+The report recomputes scores from individual outcomes in dataset order.
+Missing probes and null grades remain missing. The two-project example
+therefore cannot establish a pass for all 60 probes at any checkpoint.
+The report retains the common `mnemicFlags` and lists the project IDs,
+question IDs, flag revision and call budget for each run in `batches`.
+`totalModelCalls` is the exact decimal sum of the submitted runs' used
+calls, or null if any run lacks a counter. Each cap applies separately.
+The sum excludes failed attempts outside the submitted runs.
+
+Invalid or incompatible submissions exit 1 with
+`INVALID_MEMORY_SURVIVAL_BATCH` and no partial report. The command reads
+stdin without contacting the database or any model. Keep review files
+private because they contain answers.
+
 ### Compare a Survival ablation
 
 Run a control and a variant on the same probe selection. Change one switch

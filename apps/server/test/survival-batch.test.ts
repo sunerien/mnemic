@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { expect, it } from "vitest";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
@@ -205,3 +207,33 @@ it("accepts repeated references to the same version inside one project", () => {
   a.pair.rows[0]!.mnemic.projectId = uuid(0).toUpperCase();
   expect(scoreSurvivalBatch([a]).checkpoints[0]!.diagnostics.bothCorrect).toBe(2);
 });
+
+it("fails the entire CLI submission without disclosing invalid input or earlier results", () => {
+  const a = submission(0);
+  const b = submission(1);
+  b.pair.rows[0]!.mnemic.sourceEvidenceIds = ["private-evidence"];
+  b.pair.rows[0]!.mnemic.beliefVersionIds = [uuid(500)];
+  const valid = JSON.stringify([a]);
+  const invalidUtf8 = Buffer.from(valid);
+  invalidUtf8[invalidUtf8.indexOf("private-answer")] = 0xff;
+  for (const input of [
+    JSON.stringify([a, b]),
+    "[private",
+    invalidUtf8,
+    valid.padEnd(8 * 1024 * 1024 + 1),
+  ]) {
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "scripts/evaluate-survival-batch.ts"],
+      {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        encoding: "utf8",
+        input,
+        timeout: 10_000,
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("INVALID_MEMORY_SURVIVAL_BATCH\n");
+  }
+}, 30_000);
