@@ -17,7 +17,7 @@ function replayRegistry() {
 }
 
 function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
-  const { draft, bundle } = validateMemoryBenchmarkSubmission(input);
+  const { draft, bundle, metering } = validateMemoryBenchmarkSubmission(input);
   const { mnemic, modelCallBudget } = draft;
   // Repeated questions within an arm can share a project. Different arms cannot.
   for (const row of mnemic.rows) {
@@ -40,6 +40,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
       flagsSnapshot: mnemic.mnemicFlagsSnapshot,
       callsUsed: modelCallBudget?.used ?? null,
       usage: { totalTokens, estimatedCost },
+      ...(metering ? { metering } : {}),
     },
     exposure: selectionExposure(mnemic.rows),
     // The full-context baseline's overflow does not remove a graded Mnemic answer.

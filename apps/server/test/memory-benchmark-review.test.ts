@@ -564,8 +564,12 @@ it.each<[string, (data: Awaited<ReturnType<typeof measuredSubmission>>) => void]
 ])("rejects inconsistent measured report metadata: %s", async (_, edit) => {
   const data = await measuredSubmission();
   expect(buildMemoryBenchmarkReport(data).metering).not.toBeNull();
+  const { variant } = await ablation();
+  expect(compareMemoryBenchmarkAblation({ control: data, variant }).flag).toBe("memory_gate");
   edit(data);
   expect(() => buildMemoryBenchmarkReport(data)).toThrow();
+  expect(() => compareMemoryBenchmarkAblation({ control: data, variant })).toThrow();
+  await expect(compareMemoryBenchmarkMatrix([variant, data])).rejects.toThrow();
 });
 
 it("emits a single report without exposing a malformed or oversized submission", async () => {
@@ -717,6 +721,65 @@ async function ablation(budget = 5) {
   toggle(variant, "memory_gate");
   return { control, variant };
 }
+
+function measuredArm(data: Graded) {
+  const usage = Object.fromEntries(
+    comparisonMethods.map((method) => [method, { totalTokens: "777777", estimatedCost: null }]),
+  );
+  return {
+    ...data,
+    usage: { ...usage, mnemic: data.usage.mnemic },
+    sdkCoverage: "complete",
+    pricingRevision: "a".repeat(64),
+  };
+}
+
+it("keeps the measured side of a mixed pair without inferring coverage from standalone usage", async () => {
+  const pair = await ablation();
+  const control = measuredArm(pair.control);
+  const legacy = compareMemoryBenchmarkAblation(pair);
+  expect(legacy.control).not.toHaveProperty("metering");
+  const report = compareMemoryBenchmarkAblation({ control, variant: pair.variant });
+  expect(report.control).toMatchObject({
+    usage: control.usage.mnemic,
+    metering: buildMemoryBenchmarkReport(control).metering,
+  });
+  expect(report.variant).toEqual(legacy.variant);
+  expect(report.metrics).toEqual(legacy.metrics);
+  expect(report).not.toHaveProperty("usageDelta");
+  expect(() => buildMemoryBenchmarkBundle(control)).toThrow();
+});
+
+it("accepts complete measured submissions in both CLIs and refuses a corrupt last receipt", async () => {
+  const pair = await ablation();
+  const control = measuredArm(pair.control);
+  const variant = measuredArm(pair.variant);
+  const compare = () => command("compare-memory-benchmark-ablation", { control, variant });
+  const matrix = () =>
+    rawCommand(matrixCli, [control, variant].map((a) => JSON.stringify(a)).join("\n"));
+  const result = compare();
+  const table = matrix();
+  for (const output of [result, table]) {
+    expect(output.status, output.stderr).toBe(0);
+    expect(output.stdout).not.toMatch(/PRIVATE|777777|traceId|sourceEvidenceIds/);
+  }
+  const full = JSON.parse(result.stdout);
+  const group = JSON.parse(table.stdout).groups[0];
+  expect(group.control).toEqual(full.control);
+  expect(group.variants[0].variant.metering).toEqual({
+    pricingRevision: "a".repeat(64),
+    sdkCoverage: "complete",
+  });
+  Object.assign(variant.usage.mnemic, { secret: "PRIVATE" });
+  for (const [bad, code] of [
+    [compare(), "ABLATION"],
+    [matrix(), "MATRIX"],
+  ] as const) {
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_" + code + "\n");
+    expect(bad.stdout).toBe("");
+  }
+});
 
 it("scores all Mnemic questions even when full context overflows and orients effect by enabled state", async () => {
   const { control, variant } = await ablation(4);
