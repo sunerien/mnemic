@@ -35,7 +35,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
   const parts = input
     .map((value: unknown) => {
       const { pair, grades } = survivalSubmissionSchema.parse(value);
-      const { rows, mnemicFlagsSnapshot, modelCallBudget, ...settings } = pair;
+      const { rows, mnemicFlagsSnapshot, modelCallBudget, metering, ...settings } = pair;
       if (!mnemicFlagsSnapshot) throw Error("MISSING_SURVIVAL_FLAGS_SNAPSHOT");
       const selected = new Map(rows.map((row) => [row.questionId, row]));
       if (grades.some(({ questionId }) => !selected.has(questionId)))
@@ -64,6 +64,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
           questionIds,
           flagRevision: mnemicFlagsSnapshot.revision,
           modelCallBudget: modelCallBudget ?? null,
+          ...(metering ? { metering } : {}),
         },
       };
     })

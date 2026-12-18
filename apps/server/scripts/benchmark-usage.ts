@@ -47,23 +47,37 @@ function accumulator() {
   return { add, summary };
 }
 
+export type MeasuredVectorModel = Pick<MeasuredModel, "countInputTokens" | "answer" | "embed">;
+
 export function createBenchmarkMeter(model: MeasuredModel) {
+  const meter = createReplayMeter(model);
+  function modelFor(method: Method): BaselineModel {
+    return {
+      ...meter.modelFor(method),
+      extract: async (messages) => meter.record(method, await model.extract(messages)),
+      classify: async (fact, candidates) =>
+        meter.record(method, await model.classify(fact, candidates)),
+    };
+  }
+  return { modelFor, finish: meter.finish };
+}
+
+export function createReplayMeter(model: MeasuredVectorModel) {
   const totals = new Map(comparisonMethods.map((method) => [method, accumulator()]));
   let externalCalls = 0;
 
-  function modelFor(method: Method): BaselineModel {
-    function record<T>({ value, usage }: Measurement<T>) {
-      externalCalls++;
-      const result = runUsageSchema.safeParse(usage);
-      totals.get(method)!.add(result.success ? result.data : null);
-      return value;
-    }
+  function record<T>(method: Method, { value, usage }: Measurement<T>) {
+    externalCalls++;
+    const result = runUsageSchema.safeParse(usage);
+    totals.get(method)!.add(result.success ? result.data : null);
+    return value;
+  }
+
+  function modelFor(method: Method): Pick<BaselineModel, keyof MeasuredVectorModel> {
     return {
       countInputTokens: (messages) => model.countInputTokens(messages),
-      answer: async (messages) => record(await model.answer(messages)),
-      embed: async (text) => record(await model.embed(text)),
-      extract: async (messages) => record(await model.extract(messages)),
-      classify: async (fact, candidates) => record(await model.classify(fact, candidates)),
+      answer: async (messages) => record(method, await model.answer(messages)),
+      embed: async (text) => record(method, await model.embed(text)),
     };
   }
 
@@ -86,7 +100,7 @@ export function createBenchmarkMeter(model: MeasuredModel) {
       ),
     };
   }
-  return { modelFor, finish };
+  return { modelFor, record, finish };
 }
 
 type ReplaySource = Pick<ReplayDependencies, "db" | "providerName">;

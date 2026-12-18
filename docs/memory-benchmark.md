@@ -190,6 +190,53 @@ A runner exception stops the pair and leaves any records already written
 in the evaluation database for diagnosis. Save the entire paired artifact
 as JSON and keep its provenance for reviewing individual answers.
 
+### Measure Survival tokens and estimated cost
+
+Use `runMeasuredSurvivalPair` from `apps/server/scripts/survival-pair.ts`
+with the same paired options and a required positive `maxModelCalls`.
+The call cap covers both methods. Invalid prices and missing limits fail
+before the runner creates projects or calls a model.
+
+```ts
+const pair = await runMeasuredSurvivalPair(options, {
+  db,
+  masterKey,
+  providerName,
+  factory,
+  model: measuredModel,
+  pricingJson,
+});
+```
+
+Implement `MeasuredVectorModel` from `apps/server/scripts/benchmark-usage.ts`.
+Keep `countInputTokens` local. Both `embed` and `answer` return
+`{ value, usage }` using the [same receipt format](#measure-usage-during-the-run)
+as the six-method benchmark. Include adapter-internal retries in the receipt.
+Use the exact extraction and embedding model IDs in the run options.
+
+Save the whole pair for review. Its `metering.usage` has two entries.
+
+- `mnemic` combines adapter answers with SDK usage from each fresh replay
+  project, including extraction retries, index embeddings and query embeddings.
+- `vector-memory` counts adapter embeddings and answers. Both methods
+  retain work performed before a context overflow skips generation.
+
+The optional server price table determines `metering.pricingRevision`.
+An absent table leaves that field null. If SDK reports are unavailable,
+labels mismatch or call counts fail to reconcile, `metering.sdkCoverage`
+is `incomplete` and both Mnemic totals are null. The runner keeps the
+answers and vector totals without repeating the run. Even with complete
+SDK coverage, a missing token count or price leaves that total unknown.
+Mixed currencies also produce a null cost. Keep the decimal strings intact.
+These are estimates based on the supplied prices and adapter receipts.
+
+The review and single-pair score preserve `metering`. Single-run ablations
+report `controlMetering` and `variantMetering` when available. Batch scores
+and batched ablations keep measurements on each batch, since pricing and
+coverage can vary. Older unmeasured artifacts omit these fields. The
+offline commands check structure and consistency but cannot verify receipts
+or prices. Metering does not change grading or the accuracy thresholds.
+
 ### Prepare a manual grading draft
 
 Save the paired output to `survival-pair.json` and generate a draft:
