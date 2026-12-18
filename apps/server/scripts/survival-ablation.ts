@@ -114,6 +114,8 @@ export function compareSurvivalAblation(input: unknown) {
           modelCallLimit: pair.modelCallBudget?.limit ?? null,
           controlFlagsSnapshot: pair.mnemicFlagsSnapshot,
           variantFlagsSnapshot: variant.pair.mnemicFlagsSnapshot,
+          ...(pair.metering ? { controlMetering: pair.metering } : {}),
+          ...(variant.pair.metering ? { variantMetering: variant.pair.metering } : {}),
         }),
     flag,
     checkpoints,

@@ -422,3 +422,91 @@ it("reports late batch mismatches through the CLI without leaking partial scores
   expect(result.stdout).toBe("");
   expect(result.stderr).toBe("INVALID_MEMORY_SURVIVAL_ABLATION\n");
 });
+
+function metering(tokens: string) {
+  return {
+    pricingRevision: "a".repeat(64),
+    sdkCoverage: "complete",
+    usage: {
+      mnemic: { totalTokens: tokens, estimatedCost: { currency: "USD", amount: "0.000000000000" } },
+      "vector-memory": { totalTokens: "0", estimatedCost: null },
+    },
+  };
+}
+
+it("keeps measured and legacy runs separate when sorting and comparing Survival batches", () => {
+  const { control, variant } = ablationParts(2);
+  const before = metering("9007199254740993");
+  const after = metering("77");
+  Object.assign(control[0]!.pair, { metering: before });
+  Object.assign(variant[0]!.pair, { metering: after });
+  const batch = scoreSurvivalBatch([...control].reverse());
+  expect(batch).not.toHaveProperty("metering");
+  expect(batch.batches[0]).toMatchObject({ metering: before });
+  expect(batch.batches[1]).not.toHaveProperty("metering");
+  const diff = compareSurvivalAblation({ control, variant });
+  expect(diff).toMatchObject({
+    control: { batches: [{ metering: before }, { flagRevision: 1 }] },
+    variant: { batches: [{ metering: after }, { flagRevision: 11 }] },
+  });
+  expect(diff.checkpoints[0]?.deltaPercentagePoints).toBe(0);
+});
+
+it("preserves per-side metering in single-run ablations without inventing legacy costs", () => {
+  const { control, variant } = ablationParts(1);
+  const compare = () => compareSurvivalAblation({ control: control[0], variant: variant[0] });
+  expect(compare()).not.toHaveProperty("controlMetering");
+  Object.assign(control[0]!.pair, { metering: metering("123") });
+  expect(compare()).toMatchObject({ controlMetering: metering("123") });
+  expect(compare()).not.toHaveProperty("variantMetering");
+  Object.assign(variant[0]!.pair, { metering: metering("456") });
+  expect(compare()).toMatchObject({
+    controlMetering: metering("123"),
+    variantMetering: metering("456"),
+  });
+});
+
+it("keeps incomplete SDK coverage explicit on the paired score and leaves old artifacts alone", () => {
+  const data = submission(0);
+  expect(scoreSurvivalPair(data)).not.toHaveProperty("metering");
+  const partial = {
+    pricingRevision: null,
+    sdkCoverage: "incomplete",
+    usage: {
+      mnemic: { totalTokens: null, estimatedCost: null },
+      "vector-memory": { totalTokens: "123", estimatedCost: null },
+    },
+  };
+  Object.assign(data.pair, { metering: partial });
+  expect(scoreSurvivalPair(data)).toMatchObject({ metering: partial });
+});
+
+it.each([
+  { pricingRevision: "unknown" },
+  { sdkCoverage: "incomplete" },
+  { sdkCoverage: "ok" },
+  { usage: { mnemic: metering("12").usage.mnemic } },
+  { usage: { ...metering("12").usage, extra: "private" } },
+  { usage: metering("-1").usage },
+  { usage: { ...metering("12").usage, "vector-memory": { totalTokens: 3, estimatedCost: null } } },
+  {
+    usage: {
+      ...metering("12").usage,
+      mnemic: { totalTokens: null, estimatedCost: { currency: "USD", amount: "1.2" } },
+    },
+  },
+  { extra: "private" },
+])("rejects invalid metering on single and batch inputs (%j)", (fields) => {
+  const data = submission(0);
+  Object.assign(data.pair, { metering: { ...metering("12"), ...fields } });
+  expect(() => scoreSurvivalPair(data)).toThrow();
+  expect(() => scoreSurvivalBatch([data])).toThrow();
+});
+
+it("requires the invocation counter on every measured submission", () => {
+  const data = submission(0);
+  Object.assign(data.pair, { metering: metering("12") });
+  Reflect.deleteProperty(data.pair, "modelCallBudget");
+  expect(() => scoreSurvivalBatch([data])).toThrow();
+  expect(() => scoreSurvivalPair(data)).toThrow();
+});

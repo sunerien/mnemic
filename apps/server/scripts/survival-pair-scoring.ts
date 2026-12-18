@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
+import { runUsageSchema } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreMemorySurvival } from "./memory-survival-scoring.js";
 import { survivalCallBudgetSchema } from "./survival-pair-options.js";
@@ -17,6 +18,21 @@ const result = z.object({
   answer: z.string().optional(),
 });
 
+const meteringSchema = z
+  .object({
+    pricingRevision: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable(),
+    sdkCoverage: z.enum(["complete", "incomplete"]),
+    usage: z.object({ mnemic: runUsageSchema, "vector-memory": runUsageSchema }).strict(),
+  })
+  .strict()
+  .refine(
+    ({ sdkCoverage, usage: { mnemic } }) =>
+      sdkCoverage === "complete" || (mnemic.totalTokens === null && mnemic.estimatedCost === null),
+  );
+
 const pairSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -28,6 +44,7 @@ const pairSchema = z
     topK: positiveInteger,
     inputTokenBudget: positiveInteger,
     modelCallBudget: survivalCallBudgetSchema.optional(),
+    metering: meteringSchema.optional(),
     mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.optional(),
     rows: z
       .array(
@@ -49,7 +66,8 @@ const pairSchema = z
       )
       .max(180),
   })
-  .strict();
+  .strict()
+  .refine(({ metering, modelCallBudget }) => !metering || !!modelCallBudget);
 
 export const survivalSubmissionSchema = z
   .object({
@@ -333,6 +351,7 @@ export function scoreSurvivalPair(input: unknown) {
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
     ...(pair.modelCallBudget ? { modelCallBudget: pair.modelCallBudget } : {}),
+    ...(pair.metering ? { metering: pair.metering } : {}),
     ...(pair.mnemicFlagsSnapshot ? { mnemicFlagsSnapshot: pair.mnemicFlagsSnapshot } : {}),
     questionReviews: reviews.filter(
       ({ mnemic, vectorMemory }) =>

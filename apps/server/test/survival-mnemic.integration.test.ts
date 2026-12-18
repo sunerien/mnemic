@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readFeatureFlags, updateFeatureFlags } from "../src/flags/repository.js";
+import type { MeasuredVectorModel } from "../scripts/benchmark-usage.js";
 import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 import { planSurvivalRun } from "../scripts/survival-preflight.js";
-import { runSurvivalPair } from "../scripts/survival-pair.js";
+import { runMeasuredSurvivalPair, runSurvivalPair } from "../scripts/survival-pair.js";
 import { runSurvivalMnemic } from "../scripts/survival-mnemic.js";
 import { buildMemorySurvivalDataset } from "../scripts/memory-survival-dataset.js";
 import { createProvider } from "../src/providers/repository.js";
@@ -596,4 +597,226 @@ it.each([
     model.answer.mock.calls.length,
   ]).toEqual(calls);
   if (limit <= 50) expect(model.countInputTokens).not.toHaveBeenCalled();
+});
+
+const measuredOptions = {
+  ...pairOptions,
+  extractionModel: "extract",
+  embeddingModel: "embed",
+  questionIds: [at50!.id],
+  maxModelCalls: 104,
+};
+
+function measuredFixture() {
+  const { models, answerModel, deps } = setup([]);
+  const dollars = (amount: string) => ({ currency: "USD", amount });
+  const model = {
+    countInputTokens: answerModel.countInputTokens,
+    answer: vi.fn(async () => ({
+      value: "private answer",
+      usage: { totalTokens: "9007199254740993", estimatedCost: dollars("0.000000000001") },
+    })),
+    embed: vi.fn(() => ({
+      value: [1, 0],
+      usage: { totalTokens: "2", estimatedCost: dollars("0.000000000003") },
+    })),
+  };
+  const pricingJson = JSON.stringify({
+    currency: "USD",
+    rates: ["extraction", "embedding"].map((slot) => ({
+      provider_name: providerName,
+      slot,
+      model_id: slot === "embedding" ? "embed" : "extract",
+      effective_from: "2020-01-01T00:00:00Z",
+      input_per_million: "1",
+      output_per_million: "2",
+    })),
+  });
+  const { answerModel: _answer, ...replay } = deps;
+  return { models, model, deps: { ...replay, model, pricingJson } };
+}
+
+it("meters each Survival method separately including extraction retries, indexing and both answers", async () => {
+  const { models, model, deps } = measuredFixture();
+  const generate = models.generate.getMockImplementation()!;
+  models.generate
+    .mockImplementationOnce(async () => ({
+      ...(await generate()),
+      content: [{ type: "text", text: "invalid json" }],
+    }))
+    .mockImplementationOnce(async () => ({
+      ...(await generate()),
+      content: [{ type: "text", text: JSON.stringify([candidate()]) }],
+    }));
+  const pair = await runMeasuredSurvivalPair({ ...measuredOptions, maxModelCalls: 106 }, deps);
+  expect(models.generate).toHaveBeenCalledTimes(51);
+  expect(models.embedding).toHaveBeenCalledTimes(2);
+  expect(model.answer).toHaveBeenCalledTimes(2);
+  expect(model.embed).toHaveBeenCalledTimes(51);
+  expect(pair.modelCallBudget).toEqual({ limit: 106, used: 106 });
+  expect(pair.metering).toEqual({
+    sdkCoverage: "complete",
+    pricingRevision: expect.stringMatching(/^[0-9a-f]{64}$/),
+    usage: {
+      mnemic: {
+        totalTokens: "9007199254741764",
+        estimatedCost: { currency: "USD", amount: "0.001026000001" },
+      },
+      "vector-memory": {
+        totalTokens: "9007199254741095",
+        estimatedCost: { currency: "USD", amount: "0.000000000154" },
+      },
+    },
+  });
+});
+
+it("counts each replay project once across repeated probes and retains embedding costs on overflow", async () => {
+  const { models, model, deps } = measuredFixture();
+  const questions = [...first!.questions.slice(0, 2), secondAt50];
+  const pair = await runMeasuredSurvivalPair(
+    {
+      ...measuredOptions,
+      inputTokenBudget: 24,
+      questionIds: questions.map((q) => q.id),
+      maxModelCalls: 206,
+    },
+    deps,
+  );
+  expect(new Set(pair.rows.map((row) => row.mnemic.projectId)).size).toBe(2);
+  expect(models.generate).toHaveBeenCalledTimes(100);
+  expect(models.embedding).toHaveBeenCalledTimes(3);
+  expect(model.embed).toHaveBeenCalledTimes(103);
+  expect(model.answer).not.toHaveBeenCalled();
+  expect(pair.metering.usage).toEqual({
+    mnemic: { totalTokens: "1509", estimatedCost: { currency: "USD", amount: "0.002009000000" } },
+    "vector-memory": {
+      totalTokens: "206",
+      estimatedCost: { currency: "USD", amount: "0.000000000309" },
+    },
+  });
+});
+
+it("keeps token totals when SDK prices are missing and vector currencies differ", async () => {
+  const { model, deps } = measuredFixture();
+  const { pricingJson: _prices, ...unpriced } = deps;
+  model.embed.mockReturnValueOnce({
+    value: [1, 0],
+    usage: { totalTokens: "0", estimatedCost: { currency: "EUR", amount: "0.000000000000" } },
+  });
+  const pair = await runMeasuredSurvivalPair(
+    { ...measuredOptions, mnemicFlagOverrides: { retrieval_vector: false } },
+    unpriced,
+  );
+  expect(pair.modelCallBudget?.used).toBe(103);
+  expect(pair.metering).toEqual({
+    sdkCoverage: "complete",
+    pricingRevision: null,
+    usage: {
+      mnemic: { totalTokens: "9007199254741743", estimatedCost: null },
+      "vector-memory": { totalTokens: "9007199254741093", estimatedCost: null },
+    },
+  });
+});
+
+it("keeps the two answer measurements separate when one adapter receipt is missing", async () => {
+  const { deps, model } = measuredFixture();
+  const answer = vi.fn<MeasuredVectorModel["answer"]>(() => ({ value: "answer", usage: null }));
+  answer.mockReturnValueOnce({
+    value: "answer",
+    usage: { totalTokens: "7", estimatedCost: { currency: "USD", amount: "0.000000000011" } },
+  });
+  const pair = await runMeasuredSurvivalPair(measuredOptions, {
+    ...deps,
+    model: { ...model, answer },
+  });
+  expect(answer).toHaveBeenCalledTimes(2);
+  expect(pair.metering).toMatchObject({
+    sdkCoverage: "complete",
+    usage: {
+      mnemic: { totalTokens: "760", estimatedCost: { currency: "USD", amount: "0.001003000011" } },
+      "vector-memory": { totalTokens: null, estimatedCost: null },
+    },
+  });
+});
+
+it.each(["missing row", "wrong label"])(
+  "clears only Mnemic usage on incomplete SDK coverage (%s)",
+  async (failure) => {
+    const { deps, model, models } = measuredFixture();
+    if (failure === "missing row") {
+      const answer = model.answer.getMockImplementation()!;
+      model.answer.mockImplementationOnce(async () => {
+        await t.sql`delete from model_usage where id=(select id from model_usage order by id desc limit 1)`;
+        return answer();
+      });
+    }
+    const pair = await runMeasuredSurvivalPair(
+      { ...measuredOptions, embeddingModel: failure === "wrong label" ? "another-model" : "embed" },
+      deps,
+    );
+    expect(pair.metering).toMatchObject({
+      sdkCoverage: "incomplete",
+      usage: {
+        mnemic: { totalTokens: null, estimatedCost: null },
+        "vector-memory": { totalTokens: "9007199254741095" },
+      },
+    });
+    expect(pair.rows[0]?.mnemic.answer).toBe("private answer");
+    expect(models.generate).toHaveBeenCalledTimes(50);
+    expect(model.answer).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("rejects missing caps and invalid prices before writing or calling models", async () => {
+  const { deps, models, model } = measuredFixture();
+  const before = await t.sql`select id from projects order by id`;
+  const { maxModelCalls: _limit, ...uncapped } = measuredOptions;
+  await expect(runMeasuredSurvivalPair(uncapped, deps)).rejects.toThrow();
+  await expect(
+    runMeasuredSurvivalPair(measuredOptions, { ...deps, pricingJson: "private" }),
+  ).rejects.toThrow("MNEMIC_USAGE_PRICES_JSON invalid");
+  expect(await t.sql`select id from projects order by id`).toEqual(before);
+  expect(models.generate).not.toHaveBeenCalled();
+  expect(model.answer).not.toHaveBeenCalled();
+  expect(model.embed).not.toHaveBeenCalled();
+});
+
+it("enforces the same shared ceiling before the measured vector answer", async () => {
+  const { deps, model } = measuredFixture();
+  await expect(
+    runMeasuredSurvivalPair({ ...measuredOptions, maxModelCalls: 103 }, deps),
+  ).rejects.toThrow("SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED");
+  expect(model.answer).toHaveBeenCalledTimes(1);
+  expect(model.embed).toHaveBeenCalledTimes(51);
+});
+
+it("round trips measured pairs through the review and score commands without exposing answers", async () => {
+  const { deps } = measuredFixture();
+  const pair = await runMeasuredSurvivalPair(measuredOptions, deps);
+  function offline(script: string, input: unknown) {
+    return spawnSync(process.execPath, ["--import", "tsx", "scripts/" + script + ".ts"], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: { DATABASE_URL: "unusable" },
+      encoding: "utf8",
+      input: JSON.stringify(input),
+      timeout: 10000,
+    });
+  }
+  const draft = offline("prepare-survival-review", pair);
+  expect(draft.status, draft.stderr).toBe(0);
+  const review = JSON.parse(draft.stdout);
+  expect(review.pair.metering).toEqual(pair.metering);
+  review.grades[0].outcome = "correct";
+  const score = offline("evaluate-survival-pair", review);
+  expect(score.status, score.stderr).toBe(0);
+  expect(JSON.parse(score.stdout)).toMatchObject({
+    metering: pair.metering,
+    status: "insufficient-data",
+  });
+  expect(score.stdout).not.toMatch(/private answer|referenceAnswer|survival-offline/);
+  review.pair.metering.usage.mnemic.api_key = "private";
+  const rejected = offline("evaluate-survival-pair", review);
+  expect(rejected.status).toBe(1);
+  expect(rejected.stdout).toBe("");
+  expect(rejected.stderr).toBe("INVALID_MEMORY_SURVIVAL_PAIR\n");
 });

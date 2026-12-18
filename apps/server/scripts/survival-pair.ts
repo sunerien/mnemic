@@ -1,44 +1,103 @@
+import type { z } from "zod";
+import { parseUsagePricing } from "../src/usage/pricing.js";
+import type { ContextModel } from "./benchmark-answer.js";
+import {
+  createModelCallBudget,
+  guardBenchmarkAnswers,
+  type ModelCallBudget,
+} from "./benchmark-call-budget.js";
+import { createReplayMeter, type MeasuredVectorModel } from "./benchmark-usage.js";
 import { runSurvivalVectorBaseline } from "./context-baselines.js";
-import { createModelCallBudget, guardBenchmarkAnswers } from "./benchmark-call-budget.js";
 import { runSurvivalMnemic } from "./survival-mnemic.js";
 import { survivalPairOptions } from "./survival-pair-options.js";
 
-type Dependencies = Omit<Parameters<typeof runSurvivalMnemic>[1], "answerModel" | "callBudget"> & {
-  model: Parameters<typeof runSurvivalVectorBaseline>[1];
-};
+type Replay = Omit<Parameters<typeof runSurvivalMnemic>[1], "answerModel" | "callBudget">;
+type VectorModel = Parameters<typeof runSurvivalVectorBaseline>[1];
 
-export async function runSurvivalPair(input: unknown, dependencies: Dependencies) {
+export async function runSurvivalPair(
+  input: unknown,
+  dependencies: Replay & { model: VectorModel },
+) {
+  const options = survivalPairOptions.parse(input);
+  const { model, ...replay } = dependencies;
+  const budget =
+    options.maxModelCalls === undefined
+      ? undefined
+      : createModelCallBudget(options.maxModelCalls, "SURVIVAL");
+  return executePair(options, replay, model, model, budget);
+}
+
+export async function runMeasuredSurvivalPair(
+  input: unknown,
+  dependencies: Replay & { model: MeasuredVectorModel; pricingJson?: string },
+) {
+  const options = survivalPairOptions.required({ maxModelCalls: true }).parse(input);
+  const { model, pricingJson, ...replay } = dependencies;
+  const prices = parseUsagePricing(pricingJson);
+  const budget = createModelCallBudget(options.maxModelCalls, "SURVIVAL");
+  const meter = createReplayMeter(model);
+  const pair = await executePair(
+    options,
+    replay,
+    meter.modelFor("mnemic"),
+    meter.modelFor("vector-memory"),
+    budget,
+  );
+  const { usage, pricingRevision, sdkCoverage } = await meter.finish(
+    replay,
+    {
+      rows: pair.rows.map((row) => row.mnemic),
+      extractionModel: pair.extractionModel,
+      embeddingModel: pair.embeddingModel,
+    },
+    budget.summary().used,
+    prices,
+  );
+  return {
+    ...pair,
+    metering: {
+      pricingRevision,
+      sdkCoverage,
+      usage: { mnemic: usage.mnemic!, "vector-memory": usage["vector-memory"]! },
+    },
+  };
+}
+
+async function executePair(
+  input: z.infer<typeof survivalPairOptions>,
+  mnemicDependencies: Replay,
+  answerModel: ContextModel,
+  vectorModel: VectorModel,
+  callBudget?: ModelCallBudget,
+) {
   const {
     generationModel,
     embeddingModel,
     extractionModel,
     seed,
     topK,
-    maxModelCalls,
+    maxModelCalls: _limit,
     mnemicFlagOverrides,
     ...options
-  } = survivalPairOptions.parse(input);
-  const { model, ...mnemicDependencies } = dependencies;
-  const callBudget =
-    maxModelCalls === undefined ? undefined : createModelCallBudget(maxModelCalls, "SURVIVAL");
-  const guardedModel: typeof model = callBudget
+  } = input;
+  const guardedVector: VectorModel = callBudget
     ? {
-        ...guardBenchmarkAnswers(model, callBudget),
+        ...guardBenchmarkAnswers(vectorModel, callBudget),
         embed: async (text) => {
           await callBudget.admit();
-          return model.embed(text);
+          return vectorModel.embed(text);
         },
       }
-    : model;
+    : vectorModel;
   const mnemic = await runSurvivalMnemic(
     { ...options, mnemicFlagOverrides },
     {
       ...mnemicDependencies,
-      answerModel: guardedModel,
+      answerModel: callBudget ? guardBenchmarkAnswers(answerModel, callBudget) : answerModel,
       ...(callBudget ? { callBudget } : {}),
     },
   );
-  const vector = await runSurvivalVectorBaseline({ ...options, topK }, guardedModel);
+  const vector = await runSurvivalVectorBaseline({ ...options, topK }, guardedVector);
   if (
     mnemic.datasetId !== vector.datasetId ||
     mnemic.schemaVersion !== vector.schemaVersion ||
