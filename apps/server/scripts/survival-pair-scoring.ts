@@ -51,7 +51,7 @@ const pairSchema = z
   })
   .strict();
 
-const inputSchema = z
+export const survivalSubmissionSchema = z
   .object({
     pair: pairSchema,
     grades: z
@@ -184,7 +184,7 @@ export function prepareSurvivalReview(input: unknown) {
 }
 
 export function validateGradedSurvivalPair(input: unknown) {
-  const { pair, grades } = inputSchema.parse(input);
+  const { pair, grades } = survivalSubmissionSchema.parse(input);
   const { probes, checkpoints } = validatePair(pair);
   const rows = new Map(probes.map(({ row }) => [row.questionId, row] as const));
 
