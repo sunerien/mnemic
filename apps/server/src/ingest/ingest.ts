@@ -40,19 +40,14 @@ function parseValidTime(raw: string): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-/**
- * 写入路径③（#16）：规范化 → Observation 落库 → 召回 → 四路分流。
- * 重复 = 同 evidence + 同规范化 subject+attribute（幂等跳过）；
- * 等价/冲突的消解动作委托 #5 Resolver（进程内同步调用，A1 #21 队列化后再评估异步）。
- */
-export async function ingestCandidate(
+/** Shared admission stage. Only the isolated read-time benchmark stops before resolution. */
+export async function recordCandidate(
   db: PostgresJsDatabase,
   projectId: string,
   candidate: CandidateWithAuthority,
   evidenceId: string,
-  deps: IngestDeps = {},
-): Promise<IngestResult> {
-  const flagsSnapshot = await captureFeatureFlags(db, deps, { operation: "memory_write" });
+  deps: Pick<IngestDeps, "indexEmbedding">,
+) {
   const subject = normalizeTerm(candidate.subject);
   const attribute = normalizeTerm(candidate.attribute);
 
@@ -70,7 +65,7 @@ export async function ingestCandidate(
     )
     .limit(1);
   if (dup) {
-    return { route: "skipped", observationId: dup.id, beliefId: null, relation: null };
+    return { route: "skipped", observationId: dup.id, beliefId: null, relation: null } as const;
   }
 
   // 2. Observation 落库（规范化后的 subject/attribute，权威随候选写入）
@@ -147,8 +142,24 @@ export async function ingestCandidate(
         value: candidate.value,
       });
     }
-    return { route: "created", observationId: obs!.id, beliefId, relation: null };
+    return { route: "created", observationId: obs!.id, beliefId, relation: null } as const;
   }
+
+  return { route: "observed", observation: obs!, belief } as const;
+}
+
+/** Normal writes always resolve subsequent observations, even on a replay-capable server. */
+export async function ingestCandidate(
+  db: PostgresJsDatabase,
+  projectId: string,
+  candidate: CandidateWithAuthority,
+  evidenceId: string,
+  deps: IngestDeps = {},
+): Promise<IngestResult> {
+  const flagsSnapshot = await captureFeatureFlags(db, deps, { operation: "memory_write" });
+  const recorded = await recordCandidate(db, projectId, candidate, evidenceId, deps);
+  if (recorded.route !== "observed") return recorded;
+  const { observation: obs, belief } = recorded;
 
   // 4b. 等价（merged）/ 不同值（conflict）→ 委托 #5 Resolver
   const [current] = belief.currentVersionId
@@ -158,11 +169,11 @@ export async function ingestCandidate(
         .where(eq(beliefVersions.id, belief.currentVersionId))
         .limit(1)
     : [undefined];
-  const valueRelation = current ? classifyValues(current.value, obs!.value) : "conflict";
+  const valueRelation = current ? classifyValues(current.value, obs.value) : "conflict";
   // trace 落库接线（#18）：调用方未指定 writer 时默认落 resolution_traces
   const resolved = await resolveObservation(
     db,
-    { projectId, observation: obs!, belief },
+    { projectId, observation: obs, belief },
     {
       ...deps,
       flagsSnapshot,
@@ -172,14 +183,14 @@ export async function ingestCandidate(
   if (deps.indexEmbedding && resolved.resultVersionId) {
     await deps.indexEmbedding({
       beliefVersionId: resolved.resultVersionId,
-      subject,
-      attribute,
+      subject: obs.subject,
+      attribute: obs.attribute,
       value: candidate.value,
     });
   }
   return {
     route: valueRelation === "equal" ? "merged" : "conflict",
-    observationId: obs!.id,
+    observationId: obs.id,
     beliefId: belief.id,
     relation: resolved.relation,
   };

@@ -2,7 +2,7 @@ import type { FeatureFlags } from "@mnemic/shared/flags";
 import { and, eq, inArray } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { uuidv7 } from "uuidv7";
-import { answerMemories } from "../src/chat/answer-memory.js";
+import { answerMemories, type AnswerMemory } from "../src/chat/answer-memory.js";
 import { buildChatSystemPrompt } from "../src/chat/prompt.js";
 import { enterMessage } from "../src/chat/respond.js";
 import { createConversation } from "../src/chat/service.js";
@@ -10,12 +10,18 @@ import { runExtractionWriteback } from "../src/chat/writeback.js";
 import { beliefs, beliefVersions, observations, projects } from "../src/db/schema.js";
 import { readFeatureFlags } from "../src/flags/repository.js";
 import { captureFeatureFlags } from "../src/flags/runtime.js";
+import { extractCandidates } from "../src/extraction/extractor.js";
+import { processCandidate } from "../src/gate/pipeline.js";
+import { recordCandidate } from "../src/ingest/ingest.js";
+import { resolveModel, type ResolveOptions } from "../src/providers/slots.js";
+import { indexBeliefVersion } from "../src/retrieval/embed.js";
 import type { ProviderFactory } from "../src/providers/factory.js";
 import { retrieve, type RetrievalCandidate } from "../src/retrieval/search.js";
 import { answerWithBudget, type ContextModel } from "./benchmark-answer.js";
 import type { ModelCallBudget } from "./benchmark-call-budget.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
+import { benchmarkResolutionProfile } from "./survival-pair-options.js";
 
 type Dataset = {
   schemaVersion: 1;
@@ -73,11 +79,47 @@ async function selectedSources(
   });
 }
 
+// Only called for fresh, sequential synthetic projects. Index the first version
+// and keep subsequent admitted observations for retrieval-time policy replay.
+async function writeAnchor(
+  db: PostgresJsDatabase,
+  masterKey: Buffer,
+  source: { projectId: string; conversationId: string; evidenceId: string; text: string },
+  models: ResolveOptions,
+) {
+  const { projectId, conversationId, evidenceId, text } = source;
+  const { model } = await resolveModel(db, masterKey, "extraction", {
+    ...models,
+    usageContext: { projectId, conversationId, purpose: "extraction" },
+  });
+  const extraction = await extractCandidates(model, text);
+  if (extraction.degraded) return extraction;
+  for (const candidate of extraction.candidates) {
+    const gate = await processCandidate(db, projectId, candidate, evidenceId, models);
+    if (gate.decision !== "WRITE") continue;
+    await recordCandidate(db, projectId, gate.candidate, evidenceId, {
+      indexEmbedding: (args) => indexBeliefVersion(db, masterKey, args, models),
+    });
+  }
+  return extraction;
+}
+
+function replaySources(memories: AnswerMemory[], evidenceByMessage: ReadonlyMap<string, string>) {
+  return memories.map((memory) => {
+    if (memory.belief_version_id !== null) throw Error("INVALID_BENCHMARK_REPLAY_SOURCE");
+    const { anchor_version_id, observation_id, evidence_id } = memory.provenance;
+    const sourceEvidenceId = evidenceByMessage.get(evidence_id);
+    if (!sourceEvidenceId) throw Error("INVALID_BENCHMARK_REPLAY_SOURCE");
+    return { anchorVersionId: anchor_version_id, observationId: observation_id, sourceEvidenceId };
+  });
+}
+
 export async function runMnemicReplay(
   scope: "SURVIVAL" | "BENCHMARK",
   options: {
     inputTokenBudget: number;
     questionIds?: string[] | undefined;
+    resolutionExperiment?: "write" | "read" | undefined;
     mnemicFlagOverrides?: { [K in keyof FeatureFlags]?: boolean | undefined } | undefined;
   },
   dependencies: ReplayDependencies,
@@ -104,13 +146,25 @@ export async function runMnemicReplay(
   );
   // Only an explicit synthetic experiment may mutate salience during retrieval.
   const reinforce = scope === "BENCHMARK" && overrides.read_time_reinforcement === true;
+  const experiment = scope === "BENCHMARK" ? options.resolutionExperiment : undefined;
+  const readTime = experiment === "read";
+  if (experiment && reinforce) throw Error("INVALID_BENCHMARK_RESOLUTION_FLAGS");
   const stored = await readFeatureFlags(db);
-  const mnemicFlagsSnapshot = await captureFeatureFlags(db, {
-    flagsSnapshot: {
-      ...stored,
-      flags: { ...stored.flags, ...overrides, read_time_reinforcement: reinforce },
+  const mnemicFlagsSnapshot = await captureFeatureFlags(
+    db,
+    {
+      flagsSnapshot: {
+        ...stored,
+        flags: {
+          ...stored.flags,
+          ...overrides,
+          read_time_reinforcement: reinforce,
+          ...(experiment ? { read_time_resolution: readTime } : {}),
+        },
+      },
     },
-  });
+    { readTimeResolution: readTime },
+  );
   const models = {
     providerName,
     factory,
@@ -125,6 +179,7 @@ export async function runMnemicReplay(
     traceId: string;
     beliefVersionIds: string[];
     sourceEvidenceIds: string[];
+    replay?: ReturnType<typeof replaySources>;
     retrievalAbstained: boolean;
   } & Awaited<ReturnType<typeof answerWithBudget>>)[] = [];
 
@@ -153,12 +208,15 @@ export async function runMnemicReplay(
           const entered = await enterMessage(db, conversation.id, text, projectId);
           if (entered.kind !== "ok") throw Error(scope + "_EVIDENCE_NOT_RECORDED");
           evidenceByMessage.set(entered.userMessageId, id);
-          const written = await runExtractionWriteback(
-            db,
-            masterKey,
-            { projectId, evidenceId: entered.userMessageId, text },
-            models,
-          );
+          const source = { projectId, evidenceId: entered.userMessageId, text };
+          const written = readTime
+            ? await writeAnchor(
+                db,
+                masterKey,
+                { ...source, conversationId: conversation.id },
+                models,
+              )
+            : await runExtractionWriteback(db, masterKey, source, models);
           callBudget?.throwIfDenied();
           if (written.degraded) throw Error(scope + "_EXTRACTION_DEGRADED");
         }
@@ -167,10 +225,18 @@ export async function runMnemicReplay(
 
       const result = await retrieve(db, masterKey, projectId, question.text, {
         ...models,
+        ...(experiment
+          ? {
+              fusion: benchmarkResolutionProfile.fusion,
+              topK: benchmarkResolutionProfile.topK,
+              readTimeResolution: readTime,
+            }
+          : {}),
         ...(question.queryValidAt != null ? { validAt: question.queryValidAt } : {}),
       });
       callBudget?.throwIfDenied();
-      const { memories, abstained } = answerMemories(result, projectId);
+      if (readTime && !result.readTimeContext) throw Error("MISSING_BENCHMARK_REPLAY");
+      const { memories } = answerMemories(result, projectId);
       rows[offset + index] = {
         projectId,
         questionId: question.id,
@@ -184,7 +250,8 @@ export async function runMnemicReplay(
           evidenceByMessage,
           scope,
         ),
-        retrievalAbstained: abstained,
+        retrievalAbstained: result.abstained,
+        ...(readTime ? { replay: replaySources(memories, evidenceByMessage) } : {}),
         ...(await answerWithBudget(
           answerModel,
           [
@@ -201,6 +268,7 @@ export async function runMnemicReplay(
     schemaVersion: dataset.schemaVersion,
     datasetId: dataset.datasetId,
     method: "mnemic" as const,
+    ...(experiment ? { resolutionProfile: benchmarkResolutionProfile.id } : {}),
     inputTokenBudget,
     mnemicFlagsSnapshot,
     rows,

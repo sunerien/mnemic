@@ -16,6 +16,7 @@ function readArm(input: unknown) {
   return {
     settings: {
       schemaVersion: suite.schemaVersion,
+      ...(mnemic.resolutionProfile ? { resolutionProfile: mnemic.resolutionProfile } : {}),
       datasetId: suite.datasetId,
       questionIds: suite.questionIds,
       generationModel: suite.generationModel,
@@ -76,7 +77,8 @@ export function compareMemoryBenchmarkAblation(input: unknown) {
   if (
     changed.length !== 1 ||
     !flag ||
-    !benchmarkFlagOverridesSchema.keyof().safeParse(flag).success
+    (flag !== "read_time_resolution" &&
+      !benchmarkFlagOverridesSchema.keyof().safeParse(flag).success)
   ) {
     throw Error("INVALID_BENCHMARK_ABLATION_FLAG");
   }

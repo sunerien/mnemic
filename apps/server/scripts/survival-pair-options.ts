@@ -15,6 +15,18 @@ export const benchmarkFlagOverridesSchema = survivalFlagOverridesSchema.extend({
   retrieval_time: FeatureFlagsSchema.shape.retrieval_time.optional(),
   read_time_reinforcement: FeatureFlagsSchema.shape.read_time_reinforcement.optional(),
 });
+// Both resolution arms use exactly the same anchor scoring path, including the control.
+export const benchmarkResolutionProfile = Object.freeze({
+  id: "rrf-v1",
+  topK: 5,
+  fusion: Object.freeze({
+    mode: "rrf",
+    k: 60,
+    threshold: 0.001,
+    perRouteLimit: 200,
+    maxCandidates: 200,
+  }),
+} as const);
 export const survivalMnemicOptions = baselineOptions.extend({
   mnemicFlagOverrides: survivalFlagOverridesSchema.optional(),
 });

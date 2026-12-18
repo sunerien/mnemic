@@ -4,7 +4,7 @@ import { z } from "zod";
 import { buildMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
-import { survivalCallBudgetSchema } from "./survival-pair-options.js";
+import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
 
 const uuid = z.string().uuid();
 const positive = z.number().int().positive().safe();
@@ -16,6 +16,18 @@ const result = z
     traceId: uuid,
     beliefVersionIds: z.array(uuid),
     sourceEvidenceIds: z.array(z.string()),
+    replay: z
+      .array(
+        z
+          .object({
+            anchorVersionId: uuid,
+            observationId: uuid,
+            sourceEvidenceId: z.string(),
+          })
+          .strict(),
+      )
+      .max(benchmarkResolutionProfile.topK)
+      .optional(),
     retrievalAbstained: z.boolean(),
     inputTokens: positive,
   })
@@ -35,9 +47,9 @@ const runSchema = z
         extractionModel: z.string().trim().min(1),
         seed: z.number().int().safe(),
         inputTokenBudget: positive,
-        // The synthetic runner installs no managed retrieval bindings.
+        resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
         mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.refine(
-          ({ flags }) => !flags.read_time_resolution && !flags.reranker && !flags.decay,
+          ({ flags }) => !flags.reranker && !flags.decay,
         ),
         rows: z
           .array(
@@ -58,6 +70,9 @@ export function prepareMemoryBenchmarkReview(input: unknown) {
 
 function reviewRun(run: z.infer<typeof runSchema>) {
   const { mnemic } = run;
+  const flags = mnemic.mnemicFlagsSnapshot.flags;
+  if (mnemic.resolutionProfile ? flags.read_time_reinforcement : flags.read_time_resolution)
+    throw Error("INVALID_BENCHMARK_RESOLUTION_FLAGS");
   const suite = prepareMemoryBaselineReview(run.suite);
   const selected = new Set(suite.questionIds);
   const cases = buildMemoryBenchmark().projects.flatMap((project) =>
@@ -78,6 +93,8 @@ function reviewRun(run: z.infer<typeof runSchema>) {
   const projects = new Map<string, string>();
   const traces = new Set<string>();
   const sources = new Map<string, string>();
+  const sourceByObservation = new Map<string, string>();
+  const observationBySource = new Map<string, string>();
   const rows = mnemic.rows.map((row, index) => {
     const { project, question } = cases[index]!;
     const projectId = row.projectId.toLowerCase();
@@ -93,6 +110,8 @@ function reviewRun(run: z.infer<typeof runSchema>) {
       traces.has(traceId) ||
       (projects.has(project.id) && projects.get(project.id) !== projectId) ||
       new Set(versions).size !== versions.length ||
+      (mnemic.resolutionProfile && versions.length > benchmarkResolutionProfile.topK) ||
+      (row.replay !== undefined) !== flags.read_time_resolution ||
       versions.length !== row.sourceEvidenceIds.length ||
       row.retrievalAbstained !== (versions.length === 0)
     )
@@ -103,7 +122,7 @@ function reviewRun(run: z.infer<typeof runSchema>) {
     // The same message can support multiple versions. Each version has one source.
     const cutoff = project.sessions.findIndex((session) => session.id === question.untilSessionId);
     const visible = project.sessions.slice(0, cutoff + 1).flatMap((session) => session.messages);
-    const sourceMessages = row.sourceEvidenceIds.map((id, rank) => {
+    const anchorMessages = row.sourceEvidenceIds.map((id, rank) => {
       const message = visible.find((entry) => entry.id === id);
       const version = versions[rank]!;
       if (!message || (sources.has(version) && sources.get(version) !== id)) {
@@ -112,6 +131,30 @@ function reviewRun(run: z.infer<typeof runSchema>) {
       sources.set(version, id);
       return message;
     });
+    // Replay can drop an anchor or select a later observation. Never grade the
+    // first version as delivered when the group was retracted.
+    let rank = -1;
+    const sourceMessages =
+      row.replay?.map(({ anchorVersionId, observationId, sourceEvidenceId }) => {
+        const anchor = anchorVersionId.toLowerCase();
+        const position = versions.indexOf(anchor);
+        const id = observationId.toLowerCase();
+        // Ingest deduplicates by evidence within a normalized belief group.
+        const source = anchor + ":" + sourceEvidenceId;
+        const message = visible.find((entry) => entry.id === sourceEvidenceId);
+        if (
+          !message ||
+          position <= rank ||
+          visible.indexOf(message) < visible.indexOf(anchorMessages[position]!) ||
+          (sourceByObservation.has(id) && sourceByObservation.get(id) !== source) ||
+          (observationBySource.has(source) && observationBySource.get(source) !== id)
+        )
+          throw Error("INVALID_BENCHMARK_REPLAY_SOURCE");
+        rank = position;
+        sourceByObservation.set(id, source);
+        observationBySource.set(source, id);
+        return message;
+      }) ?? anchorMessages;
     const { gold } = question;
     return {
       ...row,
@@ -174,7 +217,7 @@ export function validateMemoryBenchmarkSubmission(input: unknown) {
   const { suite, mnemic } = edits.parse(review);
   const questions = draft.mnemic.rows.map((row, index) => {
     const grade = mnemic.rows[index]?.annotation;
-    if (!row.annotation || !grade || (row.retrievalAbstained && grade.recalledFactIds.length)) {
+    if (!row.annotation || !grade || (!row.sourceMessages.length && grade.recalledFactIds.length)) {
       throw Error("INVALID_MNEMIC_GRADE");
     }
     return { ...row.annotation, ...grade };

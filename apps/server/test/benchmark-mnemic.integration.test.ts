@@ -160,6 +160,178 @@ it("queries the visible prefix once per probe and returns dataset order even acr
   ]);
 });
 
+it("keeps one indexed anchor and prompts from the surviving observation at each cutoff", async () => {
+  const { deps, models, answerModel } = decisions();
+  const stored = await readFeatureFlags(t.db);
+  const input = { ...options, questionIds: ids, resolutionExperiment: "read" };
+  const running = runBenchmarkMnemic(input, deps);
+  input.resolutionExperiment = "write";
+  const run = await running;
+  expect(run).toMatchObject({
+    resolutionProfile: "rrf-v1",
+    mnemicFlagsSnapshot: { flags: { read_time_resolution: true, read_time_reinforcement: false } },
+  });
+  const { projectId } = run.rows[0]!;
+  const observations = await t.sql`
+    select id, assertion_intent from observations where project_id=${projectId} order by recorded_at,id`;
+  expect(observations).toHaveLength(3);
+  const [initial, correction, withdrawal] = observations;
+  expect([
+    initial?.assertion_intent,
+    correction?.assertion_intent,
+    withdrawal?.assertion_intent,
+  ]).toEqual(["ASSERT", "CORRECT", "RETRACT"]);
+  const anchor = run.rows[0]!.beliefVersionIds[0]!;
+  expect(
+    await t.sql`select v.id, v.source_observation_id, b.current_version_id, b.status,
+     b.evidence_count, v.value::text from beliefs b join belief_versions v on v.belief_id=b.id
+     where b.project_id=${projectId}`,
+  ).toEqual([
+    {
+      id: anchor,
+      source_observation_id: initial!.id,
+      current_version_id: anchor,
+      status: "active",
+      evidence_count: 1,
+      value: '"PostgreSQL"',
+    },
+  ]);
+  expect(await t.sql`select id from resolution_traces where project_id=${projectId}`).toHaveLength(
+    0,
+  );
+  expect(models.embedding).toHaveBeenCalledTimes(1 + ids.length);
+  const prompts = answerModel.answer.mock.calls.map(([messages]) => messages[0]!.content);
+  expect(prompts[0]).toContain("PostgreSQL");
+  for (const prompt of prompts.slice(1, 4)) {
+    expect(prompt).toContain("SQLite");
+    expect(prompt).not.toContain("PostgreSQL");
+  }
+  expect(prompts[4]).not.toMatch(/SQLite|PostgreSQL/);
+  for (const [i, row] of run.rows.entries()) {
+    const selected = i === 0 ? initial : i === 3 ? undefined : correction;
+    expect(row).toMatchObject({
+      beliefVersionIds: [anchor],
+      sourceEvidenceIds: ["database-decision-message"],
+      retrievalAbstained: false,
+      replay: selected
+        ? [
+            {
+              anchorVersionId: anchor,
+              observationId: selected.id,
+              sourceEvidenceId:
+                i === 0 ? "database-decision-message" : "database-correction-message",
+            },
+          ]
+        : [],
+    });
+    const [trace] =
+      await t.sql`select flags_snapshot,candidates from retrieval_traces where id=${row.traceId}`;
+    expect(trace).toMatchObject({
+      flags_snapshot: run.mnemicFlagsSnapshot,
+      candidates: [
+        {
+          beliefVersionId: anchor,
+          rankFusion: { mode: "rrf", k: 60 },
+          readTimeResolution: {
+            status: selected ? "selected" : "unselected",
+            observationId: selected?.id ?? null,
+          },
+        },
+      ],
+    });
+  }
+  expect(await readFeatureFlags(t.db)).toEqual(stored);
+});
+
+it("runs the write-time control with the same fusion and a real replacement version", async () => {
+  const { deps, models } = decisions();
+  const run = await runBenchmarkMnemic(
+    { ...options, questionIds: [ids[1]], resolutionExperiment: "write" },
+    deps,
+  );
+  expect(run).toMatchObject({
+    resolutionProfile: "rrf-v1",
+    mnemicFlagsSnapshot: { flags: { read_time_resolution: false } },
+  });
+  const row = run.rows[0]!;
+  expect(row).not.toHaveProperty("replay");
+  expect(row.sourceEvidenceIds).toEqual(["database-correction-message"]);
+  expect(models.embedding).toHaveBeenCalledTimes(3);
+  expect(
+    await t.sql`select id from resolution_traces where project_id=${row.projectId}`,
+  ).toHaveLength(1);
+  const [trace] = await t.sql`select candidates from retrieval_traces where id=${row.traceId}`;
+  expect(trace?.candidates).toMatchObject([
+    { rankFusion: { mode: "rrf", k: 60, threshold: 0.001 } },
+  ]);
+});
+
+it("keeps Gate redaction and normalized evidence deduplication before deferred resolution", async () => {
+  const { models, deps, answerModel } = setup();
+  const secret = "sk-" + "x".repeat(36);
+  models.output([candidate({ value: "PostgreSQL " + secret }), candidate({ value: "duplicate" })]);
+  const run = await runBenchmarkMnemic(
+    { ...options, questionIds: [ids[0]], resolutionExperiment: "read" },
+    deps,
+  );
+  const observations =
+    await t.sql`select value::text from observations where project_id=${run.rows[0]!.projectId}`;
+  expect(observations).toHaveLength(2);
+  expect(JSON.stringify(observations)).not.toMatch(/sk-xxx|duplicate/);
+  expect(answerModel.answer.mock.calls[0]![0][0]!.content).not.toContain(secret);
+  expect(models.embedding).toHaveBeenCalledTimes(2);
+});
+
+it.each([true, false])(
+  "honors authority_resolution=%s during replay without replacing the anchor",
+  async (enabled) => {
+    const { models, deps, answerModel } = setup();
+    const generate = models.generate.getMockImplementation()!;
+    const outputs = [
+      [candidate({ valid_time: "2026-01-01" })],
+      [],
+      [
+        candidate({
+          valid_time: "2026-02-01",
+          value: "SQLite",
+          source_type: "PROJECT_FILE",
+          assertion_intent: "UPDATE",
+        }),
+      ],
+    ];
+    models.generate.mockImplementation(async () => {
+      models.output(outputs.shift() ?? []);
+      return generate();
+    });
+    const run = await runBenchmarkMnemic(
+      {
+        ...options,
+        questionIds: [ids[1]],
+        resolutionExperiment: "read",
+        mnemicFlagOverrides: { authority_resolution: enabled },
+      },
+      deps,
+    );
+    expect(run.rows[0]!.replay).toMatchObject([
+      { sourceEvidenceId: enabled ? "database-decision-message" : "database-correction-message" },
+    ]);
+    expect(answerModel.answer.mock.calls[0]![0][0]!.content).toContain(
+      enabled ? "PostgreSQL" : "SQLite",
+    );
+  },
+);
+
+it("enforces the shared call ceiling before the read-time answer", async () => {
+  const { deps, answerModel } = decisions();
+  await expect(
+    runBenchmarkMnemic(
+      { ...options, questionIds: [ids[0]], resolutionExperiment: "read", maxModelCalls: 4 },
+      deps,
+    ),
+  ).rejects.toThrow("BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED");
+  expect(answerModel.answer).not.toHaveBeenCalled();
+});
+
 it("honors time ablation without fetching future sessions or writing flags", async () => {
   const { models, deps } = decisions();
   const report = await runBenchmarkMnemic(
@@ -312,6 +484,9 @@ it.each([
   { questionIds: [] },
   { generationModel: " " },
   { seed: 1.5 },
+  { resolutionExperiment: "on" },
+  { resolutionExperiment: "read", mnemicFlagOverrides: { read_time_reinforcement: true } },
+  { resolutionExperiment: "write", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { maxModelCalls: 0 },
   { mnemicFlagOverrides: { read_time_reinforcement: "true" } },
   { mnemicFlagOverrides: { read_time_resolution: true } },
@@ -589,6 +764,63 @@ it("compares measured reinforcement runs across a correction with no extra model
   expect(report.variant.callsUsed).toBe(report.control.callsUsed);
   expect(report.control.usage.totalTokens).not.toBeNull();
   expect(report.variant.usage).toEqual(report.control.usage);
+});
+
+it("compares metered write and read resolution on identical probes and grades delivered evidence", async () => {
+  async function arm(resolutionExperiment: "read" | "write") {
+    const { deps, model } = measuredFixture(decisions());
+    model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
+    const {
+      run,
+      usage: totals,
+      sdkCoverage,
+    } = await runMeasuredMemoryBenchmarkSuite(
+      {
+        ...measuredOptions,
+        questionIds: [ids[0], ids[1], ids[3]],
+        maxModelCalls: 100,
+        resolutionExperiment,
+      },
+      deps,
+    );
+    expect(sdkCoverage).toBe("complete");
+    const review = prepareMemoryBenchmarkReview(run);
+    expect(review.mnemic.rows.map((row) => row.sourceMessages.map((m) => m.id))).toEqual([
+      ["database-decision-message"],
+      ["database-correction-message"],
+      [],
+    ]);
+    const writes =
+      await t.sql`select id from observations where project_id=${run.mnemic.rows[0]!.projectId}`;
+    expect(writes).toHaveLength(3);
+    Object.assign(review.mnemic, { writes: writes.map(({ id }) => ({ id, label: "relevant" })) });
+    for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+      Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+    }
+    for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
+    return { run, review, usage: totals };
+  }
+  const control = await arm("write");
+  const variant = await arm("read");
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report).toMatchObject({
+    flag: "read_time_resolution",
+    settings: { resolutionProfile: "rrf-v1" },
+    control: { flagsSnapshot: { flags: { read_time_resolution: false } } },
+    variant: { flagsSnapshot: { flags: { read_time_resolution: true } } },
+    metrics: { conflictResolutionAccuracy: { deltaPercentagePoints: 0 } },
+  });
+  expect(report.variant.callsUsed).toBe(report.control.callsUsed! - 1);
+  expect(
+    BigInt(report.control.usage.totalTokens!) - BigInt(report.variant.usage.totalTokens!),
+  ).toBe(3n);
+  expect(JSON.stringify(report)).not.toMatch(/PostgreSQL|SQLite|observationId|anchorVersionId/);
+  Object.assign(variant.review.mnemic.rows[2]!.annotation!, {
+    recalledFactIds: ["database-initial"],
+  });
+  expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(
+    "INVALID_MNEMIC_GRADE",
+  );
 });
 
 it("counts fresh projects once each, even with repeated probes and an extraction retry", async () => {

@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { parseUsagePricing } from "../src/usage/pricing.js";
 import {
   createModelCallBudget,
@@ -17,6 +17,7 @@ import { benchmarkFlagOverridesSchema, survivalPairOptions } from "./survival-pa
 
 const benchmarkOptions = survivalPairOptions.omit({ topK: true }).extend({
   mnemicFlagOverrides: benchmarkFlagOverridesSchema.optional(),
+  resolutionExperiment: z.enum(["write", "read"]).optional(),
 });
 
 const suiteOptions = memoryBaselineSuiteOptions.merge(benchmarkOptions);
@@ -100,9 +101,15 @@ async function executeSuite(
   modelFor: (method: "mnemic" | BaselineMethod) => BaselineModel,
   budget?: ModelCallBudget,
 ) {
-  const { extractionModel, mnemicFlagOverrides, maxModelCalls: _limit, ...baseline } = options;
+  const {
+    extractionModel,
+    mnemicFlagOverrides,
+    resolutionExperiment,
+    maxModelCalls: _limit,
+    ...baseline
+  } = options;
   const mnemic = await replayBenchmark(
-    { ...baseline, extractionModel, mnemicFlagOverrides },
+    { ...baseline, extractionModel, mnemicFlagOverrides, resolutionExperiment },
     { ...replay, answerModel: modelFor("mnemic") },
     budget,
   );
