@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { expect, it } from "vitest";
 import { runMemoryBaselineSuite } from "../scripts/context-baselines.js";
-import { compareMemoryBenchmarkAblation } from "../scripts/memory-benchmark-ablation.js";
+import {
+  compareMemoryBenchmarkAblation,
+  compareMemoryBenchmarkMatrix,
+} from "../scripts/memory-benchmark-ablation.js";
 import { compareMemoryRuns } from "../scripts/memory-run-comparison.js";
 import { assessMemoryScale } from "../scripts/memory-scale-acceptance.js";
 import {
@@ -65,9 +68,13 @@ async function fixture(budget = 5, questionIds = [before, after]) {
 }
 
 function command(script: string, input: unknown) {
-  return spawnSync(process.execPath, ["--import", "tsx", "scripts/" + script + ".ts"], {
+  return rawCommand(script, JSON.stringify(input));
+}
+
+function rawCommand(script: string, input: string | Buffer, args: string[] = []) {
+  return spawnSync(process.execPath, ["--import", "tsx", "scripts/" + script + ".ts", ...args], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
-    input: JSON.stringify(input),
+    input,
     encoding: "utf8",
   });
 }
@@ -222,7 +229,7 @@ it.each<[string, (run: ReplayRun) => void]>([
   expect(() => prepareMemoryBenchmarkReview(run)).toThrow();
 });
 
-it("pairs only matching resolution retrieval profiles and checks replay grades against original sources", async () => {
+async function resolutionPair() {
   const control = await graded();
   const run = await replayFixture();
   const draft = prepareMemoryBenchmarkReview(run);
@@ -241,6 +248,11 @@ it("pairs only matching resolution retrieval profiles and checks replay grades a
       },
     },
   };
+  return { control, variant };
+}
+
+it("pairs only matching resolution retrieval profiles and checks replay grades against original sources", async () => {
+  const { control, variant } = await resolutionPair();
   expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(
     "MISMATCHED_BENCHMARK_SETTINGS",
   );
@@ -723,4 +735,204 @@ it("emits the ablation report from stdin and suppresses invalid payloads", async
   expect(bad.status).toBe(1);
   expect(bad.stdout).toBe("");
   expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_ABLATION\n");
+});
+
+const matrixCli = "compare-memory-benchmark-matrix";
+const lineLimit = 8 * 1024 * 1024;
+
+it("reads UTF-8 JSONL with an inclusive per-submission byte limit and an optional final newline", async () => {
+  const { control, variant } = await ablation();
+  for (const side of [control.run, control.review])
+    Object.assign(side.mnemic.rows[0]!, { answer: "PRIVATE 内容" });
+  const json = JSON.stringify(control);
+  const line = json + " ".repeat(lineLimit - Buffer.byteLength(json));
+  const input = line + "\n" + JSON.stringify(variant);
+  const result = rawCommand(matrixCli, input);
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe(
+    JSON.stringify(await compareMemoryBenchmarkMatrix([control, variant])) + "\n",
+  );
+  expect(result.stdout).not.toContain("PRIVATE");
+  const over = rawCommand(matrixCli, " " + input);
+  expect(over.status).toBe(1);
+  expect(over.stdout).toBe("");
+  expect(over.stderr).toBe("INVALID_MEMORY_BENCHMARK_MATRIX\n");
+});
+
+it("discards the whole report on a bad final line, malformed UTF-8, blank record or extra argument", async () => {
+  const { control, variant } = await ablation();
+  const valid = JSON.stringify(control) + "\r\n" + JSON.stringify(variant) + "\r\n";
+  const extra = await graded();
+  toggle(extra, "retrieval_keyword");
+  const malformed = Buffer.from(JSON.stringify(extra));
+  // Corrupt identical bytes in the run and the review. Lossy decoding would still match.
+  for (
+    let pos = malformed.indexOf("PRIVATE");
+    pos >= 0;
+    pos = malformed.indexOf("PRIVATE", pos + 1)
+  )
+    malformed[pos] = 0xff;
+  expect(rawCommand(matrixCli, valid + malformed.toString("utf8")).status).toBe(0);
+  for (const suffix of ["{PRIVATE", "\n", JSON.stringify(variant), malformed]) {
+    const result = rawCommand(matrixCli, Buffer.concat([Buffer.from(valid), Buffer.from(suffix)]));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("INVALID_MEMORY_BENCHMARK_MATRIX\n");
+  }
+  expect(rawCommand(matrixCli, valid).status).toBe(0);
+  const bad = rawCommand(matrixCli, valid, ["PRIVATE"]);
+  expect(bad.status).toBe(1);
+  expect(bad.stdout).toBe("");
+  expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_MATRIX\n");
+}, 15000);
+
+async function matrixArms() {
+  const { control, variant: gate } = await ablation();
+  const reinforce = await graded();
+  toggle(reinforce, "read_time_reinforcement");
+  const { control: write, variant: read } = await resolutionPair();
+  for (const side of [write.run, write.review]) {
+    Object.assign(side.mnemic, { resolutionProfile: "rrf-v1" });
+    side.mnemic.mnemicFlagsSnapshot.revision++;
+  }
+  return { control, gate, reinforce, write, read };
+}
+
+it("groups contributions by matched control and keeps exact pair metrics in stable flag order", async () => {
+  const { control, gate, reinforce, write, read } = await matrixArms();
+  gate.review.mnemic.writes.pop();
+  reinforce.review.mnemic.writes.pop();
+  const report = await compareMemoryBenchmarkMatrix([write, control, reinforce, read, gate]);
+  expect(report).toEqual(
+    await compareMemoryBenchmarkMatrix([control, gate, reinforce, write, read]),
+  );
+  expect(report).toMatchObject({
+    schemaVersion: 1,
+    settings: { questionIds: [before, after], seed: 12 },
+    missingFlags: [
+      "retrieval_vector",
+      "retrieval_keyword",
+      "retrieval_entity",
+      "retrieval_time",
+      "authority_resolution",
+    ],
+    unsupportedFlags: ["decay", "reranker"],
+    groups: [
+      {
+        profile: "default",
+        control: { usage: control.usage.mnemic },
+        variants: [
+          { flag: "memory_gate", metrics: { noiseRate: { contributionPercentagePoints: -50 } } },
+          {
+            flag: "read_time_reinforcement",
+            selectionExposure: { variant: { versionSelections: 2 } },
+            metrics: { noiseRate: { contributionPercentagePoints: 50 } },
+          },
+        ],
+      },
+      {
+        profile: "rrf-v1",
+        control: { flagsSnapshot: { revision: 5 } },
+        variants: [{ flag: "read_time_resolution", variant: { usage: { totalTokens: null } } }],
+      },
+    ],
+  });
+  expect(report.settings).not.toHaveProperty("resolutionProfile");
+  for (const [index, group] of report.groups.entries()) {
+    const base = index === 0 ? control : write;
+    const arms = index === 0 ? [gate, reinforce] : [read];
+    for (const [i, row] of group.variants.entries()) {
+      const pair = compareMemoryBenchmarkAblation({ control: base, variant: arms[i] });
+      expect({ ...row, control: group.control, schemaVersion: 1, settings: pair.settings }).toEqual(
+        pair,
+      );
+    }
+  }
+  expect(JSON.stringify(report)).not.toMatch(
+    /PRIVATE|PostgreSQL|SQLite|write-1|traceId|projectId|sourceEvidenceIds|observationId/,
+  );
+});
+
+it("measures all eight supported flags once without filling in unavailable metrics", async () => {
+  const { control, gate, reinforce, write, read } = await matrixArms();
+  const variants = [];
+  for (const flag of [
+    "retrieval_keyword",
+    "retrieval_time",
+    "retrieval_vector",
+    "authority_resolution",
+    "retrieval_entity",
+  ] as const) {
+    const arm = await graded();
+    toggle(arm, flag);
+    variants.push(arm);
+  }
+  const report = await compareMemoryBenchmarkMatrix([
+    control,
+    ...variants,
+    gate,
+    reinforce,
+    write,
+    read,
+  ]);
+  expect(report.missingFlags).toEqual([]);
+  expect(report.groups.flatMap((group) => group.variants)).toHaveLength(8);
+  expect(
+    report.groups[0]!.variants[0]!.metrics.temporalAccuracy.contributionPercentagePoints,
+  ).toBeNull();
+});
+
+it.each(["projectId", "traceId"] as const)(
+  "rejects a shared %s even between two non-control arms",
+  async (key) => {
+    const { control, gate, reinforce } = await matrixArms();
+    for (const side of [reinforce.run, reinforce.review]) {
+      for (const [i, row] of side.mnemic.rows.entries())
+        row[key] = gate.run.mnemic.rows[i]![key].toUpperCase();
+    }
+    await expect(compareMemoryBenchmarkMatrix([control, gate, reinforce])).rejects.toThrow(
+      "REUSED_BENCHMARK_REPLAY",
+    );
+  },
+);
+
+it("rejects mismatched settings, reused projects and different control flags across profiles", async () => {
+  const { control, gate, write, read } = await matrixArms();
+  const mismatched = await ablation(4);
+  await expect(
+    compareMemoryBenchmarkMatrix([mismatched.control, mismatched.variant, write, read]),
+  ).rejects.toThrow("MISMATCHED_BENCHMARK_SETTINGS");
+  await expect(compareMemoryBenchmarkMatrix([gate, control, write, read])).rejects.toThrow(
+    "MISMATCHED_BENCHMARK_CONTROL",
+  );
+  for (const side of [write.run, write.review]) {
+    for (const row of side.mnemic.rows) row.projectId = gate.run.mnemic.rows[0]!.projectId;
+  }
+  await expect(compareMemoryBenchmarkMatrix([control, gate, write, read])).rejects.toThrow(
+    "REUSED_BENCHMARK_REPLAY",
+  );
+});
+
+it("rejects empty or incomplete groups, duplicate switches, compound changes and forged grades", async () => {
+  const { control, gate, reinforce, write, read } = await matrixArms();
+  for (const set of [[], [control], [control, gate, write], [write, read, control]])
+    await expect(compareMemoryBenchmarkMatrix(set)).rejects.toThrow("INCOMPLETE_BENCHMARK_MATRIX");
+  const duplicate = (await ablation()).variant;
+  await expect(compareMemoryBenchmarkMatrix([control, gate, duplicate])).rejects.toThrow(
+    "DUPLICATE_BENCHMARK_FLAG",
+  );
+  for (const side of [duplicate.run, duplicate.review])
+    Object.assign(side.mnemic, { resolutionProfile: "rrf-v1" });
+  await expect(compareMemoryBenchmarkMatrix([control, gate, write, duplicate])).rejects.toThrow(
+    "DUPLICATE_BENCHMARK_FLAG",
+  );
+  toggle(reinforce, "memory_gate");
+  await expect(compareMemoryBenchmarkMatrix([control, gate, reinforce])).rejects.toThrow(
+    "INVALID_BENCHMARK_ABLATION_FLAG",
+  );
+  read.review.mnemic.rows[0]!.sourceMessages = [];
+  await expect(compareMemoryBenchmarkMatrix([control, gate, write, read])).rejects.toThrow(
+    "BENCHMARK_REVIEW_MISMATCH",
+  );
 });

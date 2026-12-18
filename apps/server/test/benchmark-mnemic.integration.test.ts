@@ -941,13 +941,17 @@ it("counts calls across all 100 probes, including cached vector writes only once
   expect(totals["full-context"]).toEqual(usage("100", "199.999999999900"));
 }, 60_000);
 
-it("compares two measured 100-question replays without including the baseline costs", async () => {
-  async function submission(vector: boolean) {
+it("compares measured 100-question replays in a pair and a matrix without baseline costs", async () => {
+  async function submission(vector: boolean, keyword = true) {
     const { deps, model } = measuredFixture();
     model.extract.mockReturnValue({ value: [], usage: usage("7") });
     model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
     const { run, usage: totals } = await runMeasuredMemoryBenchmarkSuite(
-      { ...suiteOptions, mnemicFlagOverrides: { retrieval_vector: vector }, maxModelCalls: 1040 },
+      {
+        ...suiteOptions,
+        mnemicFlagOverrides: { retrieval_vector: vector, retrieval_keyword: keyword },
+        maxModelCalls: 1040,
+      },
       deps,
     );
     const review = prepareMemoryBenchmarkReview(run);
@@ -984,4 +988,34 @@ it("compares two measured 100-question replays without including the baseline co
       noiseRate: { contributionPercentagePoints: null },
     },
   });
+  const keywordOff = await submission(true, false);
+  const matrix = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/compare-memory-benchmark-matrix.ts"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      input: [control, keywordOff, variant].map((arm) => JSON.stringify(arm)).join("\n") + "\n",
+      encoding: "utf8",
+    },
+  );
+  expect(matrix.status).toBe(0);
+  expect(matrix.stderr).toBe("");
+  expect(JSON.parse(matrix.stdout)).toMatchObject({
+    settings: report.settings,
+    groups: [
+      {
+        profile: "default",
+        control: report.control,
+        variants: [
+          { flag: "retrieval_vector", variant: report.variant, metrics: report.metrics },
+          {
+            flag: "retrieval_keyword",
+            variant: { callsUsed: 1040, usage: report.control.usage },
+            metrics: report.metrics,
+          },
+        ],
+      },
+    ],
+  });
+  expect(matrix.stdout).not.toMatch(/Insufficient evidence|projectId|traceId|sourceEvidenceIds/);
 }, 60_000);

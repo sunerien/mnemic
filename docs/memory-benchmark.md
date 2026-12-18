@@ -556,6 +556,54 @@ and one repeat. These counts describe retrieval. Salience can already be
 at the cap, and the current synthetic ranking does not use it. The counts
 alone cannot establish a feedback effect or a gain in answer quality.
 
+### Build a module contribution matrix
+
+Use `eval:benchmark-matrix` to compare several switches against a shared
+control. It reads one compact, graded submission per line, in the same
+`{run, review, usage?}` format as `control.json` above. Keep these files
+private. The command checks each review against its run and recomputes
+the scores offline. It does not accept previously computed scores.
+
+For example, prepare five independent runs with the same questions, models,
+seed, budgets, baseline settings and control flags. For the first three runs,
+omit `resolutionExperiment`. Disable only the named switch in each variant.
+Use the write and read experiments above for the last two runs.
+
+```sh
+cat control.json vector-off.json gate-off.json write.json read.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-matrix > matrix.json
+
+jq -r '.groups[] | .profile as $p | .variants[] |
+  [$p, .flag, .metrics.conflictResolutionAccuracy.contributionPercentagePoints |
+    if . == null then "unmeasured" else . end] | @tsv' matrix.json
+```
+
+The first submission for each profile becomes its control. Each included
+profile needs at least one variant. The example produces two groups.
+
+| Profile   | Control        | Switches compared against that control |
+| --------- | -------------- | -------------------------------------- |
+| `default` | `control.json` | `retrieval_vector`, `memory_gate`      |
+| `rrf-v1`  | `write.json`   | `read_time_resolution`                 |
+
+Use fresh projects and traces for every submission. Controls must match on
+effective flags, even across profiles. Revisions may differ. Each variant
+must change exactly one flag relative to its own control. A switch can
+appear only once across the report. To cover all eight supported switches,
+use seven default variants, one read-time variant and the two controls.
+
+Each group lists its control once. Each variant retains the six paired
+metrics and signed effects from the single-switch report. Compare effects
+within their profile. Do not add effects or count the shared control's
+usage once per variant. `missingFlags` lists supported switches absent from
+the input. `unsupportedFlags` lists switches this runner cannot evaluate
+(`decay` and `reranker`). Neither list implies a zero effect.
+
+Each line may contain up to 8 MiB of UTF-8 before the LF. A final newline
+is optional. Blank lines, invalid submissions, mismatched settings or
+extra arguments cause exit 1 with `INVALID_MEMORY_BENCHMARK_MATRIX` and no
+partial report. Check `missingFlags` before treating a report as complete.
+
 ## Run Mnemic on the synthetic questions
 
 Use `runBenchmarkMnemic` in `apps/server/scripts/benchmark-mnemic.ts`
