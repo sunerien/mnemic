@@ -1,5 +1,6 @@
 import { FeatureFlagsSchema } from "@mnemic/shared/flags";
 import { z } from "zod";
+import { prepareSurvivalAblationBatches } from "./survival-batch.js";
 import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
 import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
 
@@ -17,12 +18,17 @@ const matchedFields = [
 
 export function compareSurvivalAblation(input: unknown) {
   const parsed = inputSchema.parse(input);
-  const control = validateGradedSurvivalPair(parsed.control);
-  const variant = validateGradedSurvivalPair(parsed.variant);
+  const batches =
+    Array.isArray(parsed.control) || Array.isArray(parsed.variant)
+      ? prepareSurvivalAblationBatches(parsed.control, parsed.variant)
+      : null;
+  const control = validateGradedSurvivalPair(batches?.control.submission ?? parsed.control);
+  const variant = validateGradedSurvivalPair(batches?.variant.submission ?? parsed.variant);
   const { pair, probes } = control;
-  const controlFlagsSnapshot = pair.mnemicFlagsSnapshot;
-  const variantFlagsSnapshot = variant.pair.mnemicFlagsSnapshot;
-  if (!controlFlagsSnapshot || !variantFlagsSnapshot) {
+  const controlFlags = batches?.control.metadata.mnemicFlags ?? pair.mnemicFlagsSnapshot?.flags;
+  const variantFlags =
+    batches?.variant.metadata.mnemicFlags ?? variant.pair.mnemicFlagsSnapshot?.flags;
+  if (!controlFlags || !variantFlags) {
     throw Error("MISSING_SURVIVAL_FLAGS_SNAPSHOT");
   }
 
@@ -37,7 +43,7 @@ export function compareSurvivalAblation(input: unknown) {
   }
 
   const changed = FeatureFlagsSchema.keyof().options.filter(
-    (key) => controlFlagsSnapshot.flags[key] !== variantFlagsSnapshot.flags[key],
+    (key) => controlFlags[key] !== variantFlags[key],
   );
   const [flag] = changed;
   if (
@@ -102,10 +108,14 @@ export function compareSurvivalAblation(input: unknown) {
     seed: pair.seed,
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
-    modelCallLimit: pair.modelCallBudget?.limit ?? null,
+    ...(batches
+      ? { control: batches.control.metadata, variant: batches.variant.metadata }
+      : {
+          modelCallLimit: pair.modelCallBudget?.limit ?? null,
+          controlFlagsSnapshot: pair.mnemicFlagsSnapshot,
+          variantFlagsSnapshot: variant.pair.mnemicFlagsSnapshot,
+        }),
     flag,
-    controlFlagsSnapshot,
-    variantFlagsSnapshot,
     checkpoints,
   };
 }

@@ -5,18 +5,12 @@ import { scoreSurvivalPair, survivalSubmissionSchema } from "./survival-pair-sco
 // A synthetic project has one replay history, even across checkpoints. Check both
 // directions so disjoint question IDs cannot hide a split or a shared DB project.
 function replayScope() {
-  const projects = new Set<string>();
   const physicalProjects = new Set<string>();
   const traces = new Set<string>();
   const versions = new Map<string, string>();
-  return (
-    project: string,
-    rows: ReturnType<typeof survivalSubmissionSchema.parse>["pair"]["rows"],
-  ) => {
+  return (rows: ReturnType<typeof survivalSubmissionSchema.parse>["pair"]["rows"]) => {
     const physical = rows[0]?.mnemic.projectId?.toLowerCase();
-    if (!physical || projects.has(project) || physicalProjects.has(physical))
-      throw Error("INVALID_SURVIVAL_BATCH_PROJECT");
-    projects.add(project);
+    if (!physical || physicalProjects.has(physical)) throw Error("INVALID_SURVIVAL_BATCH_PROJECT");
     physicalProjects.add(physical);
     for (const { mnemic } of rows) {
       const trace = mnemic.traceId?.toLowerCase();
@@ -33,11 +27,11 @@ function replayScope() {
   };
 }
 
-export function scoreSurvivalBatch(input: unknown) {
+function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
   const { projects } = buildMemorySurvivalDataset();
   if (!Array.isArray(input) || !input.length || input.length > projects.length)
     throw Error("INVALID_SURVIVAL_BATCH_SIZE");
-  const checkProject = replayScope();
+  const selectedProjects = new Set<string>();
   const parts = input
     .map((value: unknown) => {
       const { pair, grades } = survivalSubmissionSchema.parse(value);
@@ -51,7 +45,9 @@ export function scoreSurvivalBatch(input: unknown) {
       for (const project of projects) {
         const probes = project.questions.flatMap(({ id }) => selected.get(id) ?? []);
         if (!probes.length) continue;
-        checkProject(project.id, probes);
+        if (selectedProjects.has(project.id)) throw Error("INVALID_SURVIVAL_BATCH_PROJECT");
+        selectedProjects.add(project.id);
+        checkProject(probes);
         projectIds.push(project.id);
         questionIds.push(...probes.map(({ questionId }) => questionId));
       }
@@ -86,12 +82,32 @@ export function scoreSurvivalBatch(input: unknown) {
     ? batches.reduce((sum, batch) => sum + BigInt(batch.modelCallBudget!.used), 0n).toString()
     : null;
   return {
-    ...scoreSurvivalPair({
+    submission: {
       pair: { ...settings, rows: parts.flatMap(({ rows }) => rows) },
       grades: parts.flatMap(({ grades }) => grades),
-    }),
-    mnemicFlags: flags,
-    batches,
-    totalModelCalls,
+    },
+    metadata: { mnemicFlags: flags, batches, totalModelCalls },
   };
+}
+
+export function scoreSurvivalBatch(input: unknown) {
+  const { submission, metadata } = prepareSurvivalBatch(input);
+  return { ...scoreSurvivalPair(submission), ...metadata };
+}
+
+// The same synthetic projects must be replayed independently on both sides.
+// Share the physical ID checks, but keep synthetic project membership per arm.
+export function prepareSurvivalAblationBatches(control: unknown, variant: unknown) {
+  const checkProject = replayScope();
+  const before = prepareSurvivalBatch(control, checkProject);
+  const after = prepareSurvivalBatch(variant, checkProject);
+  const layout = ({ metadata }: typeof before) =>
+    metadata.batches.map(({ questionIds, modelCallBudget }) => ({
+      questionIds,
+      limit: modelCallBudget?.limit,
+    }));
+  if (!isDeepStrictEqual(layout(before), layout(after))) {
+    throw Error("MISMATCHED_SURVIVAL_ABLATION_BATCHES");
+  }
+  return { control: before, variant: after };
 }

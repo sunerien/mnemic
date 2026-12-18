@@ -312,6 +312,65 @@ it("scores two independent project runs through the offline batch CLI", async ()
   expect(result.stdout).not.toMatch(/offline answer|PostgreSQL|referenceAnswer|unusable/);
 }, 30_000);
 
+it("compares independently replayed projects with and without vector retrieval", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
+  async function replay(vector: boolean) {
+    const submissions = [];
+    for (const probe of [at50!, secondAt50]) {
+      const pair = await runSurvivalPair(
+        {
+          ...pairOptions,
+          questionIds: [probe.id],
+          maxModelCalls: 104,
+          mnemicFlagOverrides: { retrieval_vector: vector },
+        },
+        { ...deps, model },
+      );
+      const draft = prepareSurvivalReview(pair);
+      submissions.push({
+        ...draft,
+        grades: draft.grades.map((grade) => ({
+          ...grade,
+          outcome: vector || probe === secondAt50 ? "correct" : "incorrect",
+        })),
+      });
+    }
+    return submissions;
+  }
+  const control = await replay(true);
+  const variant = await replay(false);
+  expect(models.generate).toHaveBeenCalledTimes(200);
+  expect(models.embedding).toHaveBeenCalledTimes(2);
+  expect(model.embed).toHaveBeenCalledTimes(204);
+  expect(model.answer).toHaveBeenCalledTimes(8);
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/compare-survival-ablation.ts"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: { DATABASE_URL: "unusable" },
+      encoding: "utf8",
+      input: JSON.stringify({ control, variant }),
+      timeout: 10_000,
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({
+    flag: "retrieval_vector",
+    control: { totalModelCalls: "208" },
+    variant: { totalModelCalls: "206" },
+  });
+  expect(report.checkpoints[0]).toMatchObject({
+    checkpoint: 50,
+    jointlyGradedQuestions: 2,
+    losses: [at50!.id],
+    deltaPercentagePoints: -50,
+  });
+  expect(result.stdout).not.toMatch(/offline answer|PostgreSQL|referenceAnswer|unusable/);
+}, 30_000);
+
 it("pins the effective flags across writeback, recall, and scoring when stored flags change", async () => {
   const { models, answerModel, deps } = setup([]);
   const before = await readFeatureFlags(t.db);

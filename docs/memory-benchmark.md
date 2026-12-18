@@ -398,6 +398,37 @@ from the comparison. A checkpoint without jointly graded questions has
 null percentages. Use the full checkpoint scorer for the Survival
 acceptance thresholds.
 
+#### Compare project batches
+
+For [independent project runs](#score-survival-runs-in-project-batches),
+give each side an array of graded drafts. Use the original review files.
+The summary from `eval:survival-batch` omits some individual grades needed
+for the comparison.
+
+```sh
+jq -s '.' control/database-review.json control/package-manager-review.json > control.json
+jq -s '.' variant/database-review.json variant/package-manager-review.json > variant.json
+jq -n --slurpfile control control.json --slurpfile variant variant.json \
+  '{control: $control[0], variant: $variant[0]}' |
+  pnpm --filter @mnemic/server --silent run eval:survival-ablation > comparison.json
+```
+
+Use the same project grouping, questions and optional call cap for each
+matching batch. Order within and between batches does not matter. Replay
+both sides in fresh projects. The command rejects reuse of a database
+project, retrieval trace or belief version across sides. Each side accepts
+1–20 batches and the complete input must fit within 8 MiB. Mixing one
+draft with an array or submitting incompatible batches exits 1 with
+`INVALID_MEMORY_SURVIVAL_ABLATION` and no partial report.
+
+Every jointly graded question has equal weight within its checkpoint,
+regardless of batch size. The report keeps the same checkpoint fields
+as the single-run comparison. For arrays, `control` and `variant` each
+contain `mnemicFlags`, `batches` and `totalModelCalls` with the same
+meaning as in the batch scorer. Check each batch for its flag revision
+and call budget. Only the single-run format reports top-level flag
+snapshots and a shared call limit.
+
 ## Run Mnemic and all five baselines together
 
 Use `runMemoryBenchmarkSuite` from `apps/server/scripts/benchmark-mnemic.ts`
