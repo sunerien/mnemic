@@ -210,3 +210,46 @@ applicable check yields `insufficient-data`, and meeting all applicable
 checks yields `pass`. Valid reports exit 0 for all three outcomes. Invalid
 input exits 1 with `INVALID_MEMORY_SCALE_COMPARISON`. The report quantifies
 deviations from the thresholds. Causal attribution requires run evidence.
+
+### Investigate a quality gap
+
+Start with `quality.baselineMethod`. For a fitting run this is full context.
+For an overflow run it is the strongest eligible baseline. Inspect the
+signed differences and the Mnemic questions worth reviewing with this command.
+
+```sh
+jq '.quality | select(. != null) | {
+  baselineMethod, metricGaps,
+  review: (.methodDiagnostics[] | select(.method == "mnemic"))
+}' scale-report.json
+```
+
+Each `metricGaps` entry preserves both raw rates and their populations.
+`advantagePercentagePoints` is positive when Mnemic does better. For
+example, a Noise Rate of 10% against 40% gives a 30-point advantage.
+With all six metrics measured, this adds 5 points to the mean gap.
+The six `meanContributionPercentagePoints` values sum to the signed
+Mnemic lead before taking the absolute value for the fitting check.
+They explain the score difference. The threshold is applied separately.
+
+If either rate is unavailable, that metric's advantage is null. If a
+mean is unavailable, all mean contributions are null. In particular, the
+full-context runner records no semantic writes. Its write rates remain
+unknown even when all its answers have grades. When the strongest overflow
+baseline cannot be determined, `metricGaps` is null and each eligible
+method still has diagnostics. Mixed cohorts keep `quality: null`.
+
+Use `methodDiagnostics` to locate evidence in the private graded run.
+
+- `writeCounts` counts relevant, neutral and noise labels across the run.
+- `missedConflictIds` and `missedTemporalIds` include incorrect answers
+  and unwarranted abstentions on answerable probes.
+- `unexpectedAbstentionIds` and `unexpectedAnswerIds` distinguish refusing
+  an answerable question from guessing when evidence is insufficient.
+  A question can appear in more than one list.
+- `staleRecalls` lists only questions with stale facts and gives the
+  stale and total recalled counts for each. Use the pooled rate in
+  the comparison for scoring. These rows omit questions with zero stale facts.
+
+The lists use benchmark question IDs in dataset order. Inspect the
+original context and grades before attributing a miss to a module.

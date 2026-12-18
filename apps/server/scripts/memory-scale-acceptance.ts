@@ -1,11 +1,13 @@
-import { compareMemoryRuns } from "./memory-run-comparison.js";
+import { scoreMemoryQuestionMetrics } from "./memory-metrics.js";
+import { prepareMemoryComparison } from "./memory-run-comparison.js";
 
-type Comparison = ReturnType<typeof compareMemoryRuns>;
+type Prepared = ReturnType<typeof prepareMemoryComparison>;
+type Comparison = Prepared["comparison"];
 type Row = Comparison["rows"][number];
 type Status = "pass" | "fail" | "insufficient-data";
 type Fraction = { numerator: bigint; denominator: bigint };
 
-const names = [
+const metricNames = [
   "writePrecision",
   "noiseRate",
   "conflictResolutionAccuracy",
@@ -13,7 +15,7 @@ const names = [
   "staleRecallRate",
   "abstentionAccuracy",
 ] as const;
-type Metric = (typeof names)[number];
+type Metric = (typeof metricNames)[number];
 
 function favorable(metrics: Row["metrics"], name: Metric): Fraction {
   const rate = metrics[name];
@@ -30,7 +32,7 @@ function score(method: Row["method"], metrics: Row["metrics"]) {
   let numerator = 0n;
   let denominator = 1n;
   const missingMetrics: Metric[] = [];
-  for (const name of names) {
+  for (const name of metricNames) {
     const rate = favorable(metrics, name);
     if (rate.denominator === 0n) {
       missingMetrics.push(name);
@@ -42,7 +44,7 @@ function score(method: Row["method"], metrics: Row["metrics"]) {
 
   const mean = missingMetrics.length
     ? null
-    : { numerator, denominator: denominator * BigInt(names.length) };
+    : { numerator, denominator: denominator * BigInt(metricNames.length) };
   return { method, mean, missingMetrics, metrics };
 }
 
@@ -55,7 +57,7 @@ function difference(a: Fraction, b: Fraction) {
 }
 
 function metricGaps(mnemic: ReturnType<typeof score>, baseline: ReturnType<typeof score>) {
-  return names.map((metric) => {
+  return metricNames.map((metric) => {
     const a = favorable(mnemic.metrics, metric);
     const b = favorable(baseline.metrics, metric);
     const denominator = a.denominator * b.denominator;
@@ -67,13 +69,55 @@ function metricGaps(mnemic: ReturnType<typeof score>, baseline: ReturnType<typeo
       advantagePercentagePoints: denominator === 0n ? null : percentage(gap, denominator),
       // Keep the sign even when the fit check takes the absolute value of the mean.
       meanContributionPercentagePoints:
-        mnemic.mean && baseline.mean ? percentage(gap, denominator * BigInt(names.length)) : null,
+        mnemic.mean && baseline.mean
+          ? percentage(gap, denominator * BigInt(metricNames.length))
+          : null,
     };
   });
 }
 
-function assessQuality(report: Comparison, regime: "fits" | "overflows") {
+function methodDiagnostics(
+  method: Row["method"],
+  ids: readonly string[],
+  byMethod: Prepared["byMethod"],
+) {
+  const { writes, questions } = byMethod.get(method)!.annotations;
+  const writeCounts = { relevant: 0, neutral: 0, noise: 0 };
+  for (const write of writes) writeCounts[write.label]++;
+
+  const byId = new Map(questions.map((q) => [q.id, q]));
+  const missedConflictIds: string[] = [];
+  const missedTemporalIds: string[] = [];
+  const unexpectedAbstentionIds: string[] = [];
+  const unexpectedAnswerIds: string[] = [];
+  const staleRecalls = [];
+  for (const id of ids) {
+    const question = byId.get(id)!;
+    // A null single-question rate means this probe is outside that metric's population.
+    const metrics = scoreMemoryQuestionMetrics([question]);
+    if (metrics.conflictResolutionAccuracy.value === 0) missedConflictIds.push(id);
+    if (metrics.temporalAccuracy.value === 0) missedTemporalIds.push(id);
+    if (metrics.abstentionAccuracy.value === 0) {
+      if (question.observed === "abstain") unexpectedAbstentionIds.push(id);
+      else unexpectedAnswerIds.push(id);
+    }
+    const { numerator: stale, denominator: recalled } = metrics.staleRecallRate;
+    if (stale) staleRecalls.push({ questionId: id, stale, recalled });
+  }
+  return {
+    method,
+    writeCounts,
+    missedConflictIds,
+    missedTemporalIds,
+    unexpectedAbstentionIds,
+    unexpectedAnswerIds,
+    staleRecalls,
+  };
+}
+
+function assessQuality({ comparison: report, byMethod }: Prepared, regime: "fits" | "overflows") {
   const isFit = regime === "fits";
+  const ids = report.fullContextOverflow?.questionIds ?? report.questionIds;
   const selected = report.rows.filter(({ method }) =>
     isFit ? method === "mnemic" || method === "full-context" : method !== "full-context",
   );
@@ -94,6 +138,7 @@ function assessQuality(report: Comparison, regime: "fits" | "overflows") {
     comparison: isFit ? "absolute-gap-at-most" : "advantage-at-least",
     baselineMethod: baseline?.method ?? null,
     metricGaps: mnemic && baseline ? metricGaps(mnemic, baseline) : null,
+    methodDiagnostics: selected.map(({ method }) => methodDiagnostics(method, ids, byMethod)),
     thresholdPercentagePoints,
     scores: scores.map(({ method, mean, missingMetrics }) => ({
       method,
@@ -151,7 +196,8 @@ function assessTokens(rows: readonly Row[]) {
 }
 
 export function assessMemoryScale(input: unknown) {
-  const comparison = compareMemoryRuns(input);
+  const prepared = prepareMemoryComparison(input);
+  const { comparison } = prepared;
   const { schemaVersion, datasetId, generationModel, seed, questionIds, fullContextOverflow } =
     comparison;
   const base = {
@@ -174,7 +220,7 @@ export function assessMemoryScale(input: unknown) {
   }
 
   const regime = fullContextOverflow ? "overflows" : "fits";
-  const quality = assessQuality(comparison, regime);
+  const quality = assessQuality(prepared, regime);
   const tokens = regime === "fits" ? assessTokens(comparison.rows) : null;
   const checks = tokens ? [quality.status, tokens.status] : [quality.status];
   const status: Status = checks.includes("fail")

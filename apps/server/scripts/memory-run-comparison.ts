@@ -99,6 +99,11 @@ export function validateMemoryComparison(input: unknown) {
 }
 
 export function compareMemoryRuns(input: unknown) {
+  return prepareMemoryComparison(input).comparison;
+}
+
+// Keep the validated annotations available for scale diagnostics without serializing them.
+export function prepareMemoryComparison(input: unknown) {
   const { bundle, byMethod, overflowIds, questions } = validateMemoryComparison(input);
   const { runs: _runs, fullContextOverflowQuestionIds: _overflow, ...metadata } = bundle;
   const rows = comparisonMethods.map((method) => {
@@ -115,7 +120,7 @@ export function compareMemoryRuns(input: unknown) {
     questionIds: questions.filter(({ id }) => !overflowIds.has(id)).map(({ id }) => id),
     rows,
   };
-  return {
+  const comparison = {
     ...report,
     ...(overflowIds.size
       ? {
@@ -135,4 +140,5 @@ export function compareMemoryRuns(input: unknown) {
         }
       : {}),
   };
+  return { comparison, byMethod };
 }

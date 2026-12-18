@@ -278,14 +278,94 @@ it("returns both question sets without reusing whole-run metrics for mixed cohor
   });
 });
 
+it("separates answer misses from abstention errors and orders evidence by canonical question ID", () => {
+  const data = input();
+  const m = run(data, "mnemic").annotations;
+  m.writes = writes(8);
+  m.writes[9]!.label = "noise";
+  m.questions[0]!.observed = "incorrect";
+  m.questions[1]!.observed = "abstain";
+  m.questions[2]!.observed = "incorrect";
+  m.questions[0]!.recalledFactIds = ["database-initial", "private-context"];
+  m.questions[2]!.recalledFactIds = ["database-initial", "database-replacement", "private-context"];
+  const full = run(data, "full-context").annotations;
+  full.questions[0]!.observed = "abstain";
+  full.writes = [];
+  const report = assessMemoryScale(data);
+  expect(report.quality?.methodDiagnostics).toEqual([
+    {
+      method: "mnemic",
+      writeCounts: { relevant: 8, neutral: 1, noise: 1 },
+      missedConflictIds: ["database-after-correction"],
+      missedTemporalIds: ["database-historical"],
+      unexpectedAbstentionIds: ["database-historical"],
+      unexpectedAnswerIds: ["database-after-deletion"],
+      staleRecalls: [
+        { questionId: "database-after-correction", stale: 1, recalled: 2 },
+        { questionId: "database-after-deletion", stale: 2, recalled: 3 },
+      ],
+    },
+    {
+      method: "full-context",
+      writeCounts: { relevant: 0, neutral: 0, noise: 0 },
+      missedConflictIds: ["database-after-correction"],
+      missedTemporalIds: [],
+      unexpectedAbstentionIds: ["database-after-correction"],
+      unexpectedAnswerIds: [],
+      staleRecalls: [],
+    },
+  ]);
+  data.runs.reverse();
+  for (const entry of data.runs) entry.annotations.questions.reverse();
+  expect(assessMemoryScale(data)).toEqual(report);
+});
+
+it("keeps diagnostics for all eligible overflow methods even without a rankable baseline", () => {
+  const data = input(questions.map(({ id }) => id));
+  run(data, "no-memory").annotations.writes = [];
+  run(data, "vector-memory").annotations.questions[1]!.observed = "incorrect";
+  const { quality } = assessMemoryScale(data);
+  expect(quality?.baselineMethod).toBeNull();
+  expect(quality?.methodDiagnostics.map((d) => d.method)).toEqual(
+    methods.filter((method) => method !== "full-context"),
+  );
+  expect(quality?.methodDiagnostics.find((d) => d.method === "vector-memory")).toMatchObject({
+    missedTemporalIds: ["database-historical"],
+    unexpectedAbstentionIds: [],
+    unexpectedAnswerIds: [],
+  });
+  expect(quality?.methodDiagnostics[0]?.missedTemporalIds).toEqual([]);
+});
+
+it("emits only aggregate counts and frozen question IDs for diagnostics through the CLI", () => {
+  const data = input();
+  const m = run(data, "mnemic").annotations;
+  m.writes[0]!.id = "private-write-label";
+  m.questions[0]!.recalledFactIds = ["database-initial", "private-fact-label"];
+  const result = execute(JSON.stringify(data));
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(JSON.parse(result.stdout).quality.methodDiagnostics[0].staleRecalls).toEqual([
+    { questionId: "database-after-correction", stale: 1, recalled: 2 },
+  ]);
+  expect(result.stdout).not.toMatch(/private-|database-initial|recalledFactIds|staleFactIds/);
+  m.questions[0]!.staleFactIds = [];
+  const forged = execute(JSON.stringify(data));
+  expect(forged.status).toBe(1);
+  expect(forged.stdout).toBe("");
+  expect(forged.stderr).toBe("INVALID_MEMORY_SCALE_COMPARISON\n");
+});
+
+function execute(input: string) {
+  return spawnSync(process.execPath, ["--import", "tsx", "scripts/assess-memory-scale.ts"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    input,
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+}
+
 it("runs the acceptance CLI and emits a sanitized error for invalid input", () => {
-  const execute = (input: string) =>
-    spawnSync(process.execPath, ["--import", "tsx", "scripts/assess-memory-scale.ts"], {
-      cwd: fileURLToPath(new URL("..", import.meta.url)),
-      input,
-      encoding: "utf8",
-      timeout: 10_000,
-    });
   const good = execute(JSON.stringify(input()));
   expect(good.status).toBe(0);
   expect(JSON.parse(good.stdout)).toMatchObject({ status: "pass", datasetId: dataset.datasetId });
