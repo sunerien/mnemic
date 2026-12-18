@@ -419,7 +419,15 @@ it("pairs the same probes and records a one-sided overflow without answering it"
   expect(scored.checkpoints[0]).toMatchObject({
     mnemic: { outcomeCounts: { incorrect: 1, missing: 59 } },
     vectorMemory: { outcomeCounts: { "context-overflow": 1, missing: 59 } },
+    diagnostics: {
+      excludedIds: [at50!.id],
+      missesByGoldCoverage: {
+        mnemic: { complete: [], partial: [], none: [at50!.id], unknown: [] },
+        vectorMemory: { complete: [], partial: [], none: [], unknown: [] },
+      },
+    },
   });
+  expect(scored.checkpoints[1]!.diagnostics.missesByGoldCoverage.mnemic.none).toEqual([]);
   expect(scored.questionReviews[0]).toMatchObject({
     questionId: at50!.id,
     goldEvidenceIds: [first!.sessions[24]!.messages[0].id],

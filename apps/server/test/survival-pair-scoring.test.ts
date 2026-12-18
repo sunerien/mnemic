@@ -48,6 +48,108 @@ function input() {
   };
 }
 
+it("explains each checkpoint lead without changing the full 60-question acceptance tests", () => {
+  const data = input();
+  data.pair.rows = [];
+  data.grades = [];
+  // Correct answer ranges are half-open. Shift the vector range at 50 to get wins on both sides.
+  for (const [checkpoint, mnemicEnd, vectorStart, vectorEnd] of [
+    [50, 48, 2, 49],
+    [100, 42, 0, 42],
+    [500, 35, 0, 36],
+  ] as const) {
+    const questions = dataset.projects.flatMap((p) =>
+      p.questions.filter((q) => q.checkpoint === checkpoint),
+    );
+    for (const [index, question] of questions.entries()) {
+      const mnemic = index < mnemicEnd;
+      const vector = index >= vectorStart && index < vectorEnd;
+      data.pair.rows.unshift(row(question));
+      data.grades.push(
+        { questionId: question.id, method: "mnemic", outcome: mnemic ? "correct" : "abstain" },
+        {
+          questionId: question.id,
+          method: "vector-memory",
+          outcome: vector ? "correct" : "incorrect",
+        },
+      );
+    }
+  }
+  const report = scoreSurvivalPair(data);
+  const [early, middle, late] = report.checkpoints;
+  expect(early).toMatchObject({
+    status: "pass",
+    meetsThreshold: true,
+    leadPercentagePoints: 100 / 60,
+    diagnostics: {
+      selectedQuestions: 60,
+      jointlyGradedQuestions: 60,
+      bothCorrect: 46,
+      mnemicOnlyCorrectIds: [first!.id, second!.id],
+      vectorOnlyCorrectIds: [dataset.projects[16]!.questions[0]!.id],
+      excludedIds: [],
+    },
+  });
+  expect(early!.diagnostics.bothMissedIds).toHaveLength(11);
+  expect(middle).toMatchObject({
+    status: "fail",
+    meetsThreshold: true,
+    beatsVectorMemory: false,
+    leadPercentagePoints: 0,
+    diagnostics: { bothCorrect: 42, mnemicOnlyCorrectIds: [], vectorOnlyCorrectIds: [] },
+  });
+  expect(late).toMatchObject({
+    status: "fail",
+    shortfallPercentagePoints: 100 / 60,
+    leadPercentagePoints: -100 / 60,
+    diagnostics: {
+      bothCorrect: 35,
+      mnemicOnlyCorrectIds: [],
+      vectorOnlyCorrectIds: [dataset.projects[11]!.questions[8]!.id],
+    },
+  });
+  expect(report.questionReviews).toHaveLength(14 + 18 + 25);
+  expect(JSON.stringify(report)).not.toContain("private-answer");
+});
+
+it("excludes ungraded and overflow pairs without turning unselected probes into losses", () => {
+  const data = input();
+  const [a, b, c] = project.questions;
+  data.pair.rows = [row(c!), row(b!), row(a!)];
+  const overflow = data.pair.rows[0]!.mnemic;
+  Object.assign(overflow, { status: "context-overflow", inputTokens: 51 });
+  Reflect.deleteProperty(overflow, "answer");
+  data.grades.push(
+    { questionId: b!.id, method: "mnemic", outcome: "correct" },
+    { questionId: c!.id, method: "vector-memory", outcome: "correct" },
+  );
+  const report = scoreSurvivalPair(data);
+  expect(report.checkpoints[0]).toMatchObject({
+    status: "insufficient-data",
+    leadPercentagePoints: null,
+    diagnostics: {
+      selectedQuestions: 3,
+      jointlyGradedQuestions: 1,
+      bothCorrect: 0,
+      mnemicOnlyCorrectIds: [a!.id],
+      vectorOnlyCorrectIds: [],
+      bothMissedIds: [],
+      excludedIds: [b!.id, c!.id],
+    },
+  });
+  for (const checkpoint of report.checkpoints.slice(1)) {
+    expect(checkpoint.diagnostics).toMatchObject({
+      selectedQuestions: 0,
+      jointlyGradedQuestions: 0,
+      bothCorrect: 0,
+      mnemicOnlyCorrectIds: [],
+      vectorOnlyCorrectIds: [],
+      bothMissedIds: [],
+      excludedIds: [],
+    });
+  }
+});
+
 it("scores each method independently and treats unanswered grades and context overflow separately", () => {
   const data = input();
   data.pair.rows.reverse();
@@ -175,7 +277,17 @@ it("runs offline via the CLI and keeps failed input out of stderr", () => {
   const success = run(data);
   expect(success.status).toBe(0);
   expect(success.stderr).toBe("");
-  expect(JSON.parse(success.stdout)).toMatchObject({ status: "insufficient-data" });
+  const report = JSON.parse(success.stdout);
+  expect(report.status).toBe("insufficient-data");
+  expect(report.checkpoints[0].diagnostics).toMatchObject({
+    mnemicOnlyCorrectIds: [first!.id],
+    excludedIds: [second!.id],
+    missesByGoldCoverage: {
+      mnemic: { unknown: [] },
+      vectorMemory: { unknown: [first!.id] },
+    },
+  });
+  expect(success.stdout).not.toContain("private-answer");
   data.grades[0]!.questionId = "sensitive-value";
   const failure = run(data);
   expect(failure.status).toBe(1);
@@ -185,6 +297,68 @@ it("runs offline via the CLI and keeps failed input out of stderr", () => {
 
 const traceId = "01956fd4-265a-76f0-9afa-a64c9f575690";
 const versionId = "01956fd4-265b-76f0-9afa-a64c9f575691";
+
+it("groups only graded misses by each method's distinct selected gold evidence", () => {
+  const data = input();
+  const questions = [...project.questions.slice(0, 3), dataset.projects[1]!.questions[0]!];
+  const [a, b, c, d] = questions.map((q) => q.id);
+  data.pair.rows = questions.map(row);
+  data.grades = questions.flatMap(({ id }) => [
+    { questionId: id, method: "mnemic", outcome: "incorrect" },
+    { questionId: id, method: "vector-memory", outcome: "abstain" },
+  ]);
+  const [early, change, current] = data.pair.rows;
+  Object.assign(early!.mnemic, {
+    beliefVersionIds: [versionId],
+    sourceEvidenceIds: ["database-s7-message"],
+  });
+  Object.assign(early!.vectorMemory, { sessionIds: [] });
+  // Two versions with the same source cannot cover both session 20 and session 25.
+  Object.assign(change!.mnemic, {
+    beliefVersionIds: [versionId, "01956fd4-265b-76f0-9afa-a64c9f575692"],
+    sourceEvidenceIds: ["database-s20-message", "database-s20-message"],
+  });
+  Object.assign(change!.vectorMemory, { sessionIds: ["database-s7", "database-s25"] });
+  Object.assign(current!.mnemic, {
+    beliefVersionIds: [versionId],
+    sourceEvidenceIds: ["database-s7-message"],
+  });
+  Object.assign(current!.vectorMemory, { sessionIds: ["database-s25"] });
+  Object.assign(current!, { review: { goldEvidenceIds: ["database-s7-message"] } });
+  data.pair.rows.reverse();
+  const report = scoreSurvivalPair(data);
+  expect(report.checkpoints[0]!.diagnostics.bothMissedIds).toEqual([a, b, c, d]);
+  expect(report.checkpoints[0]!.diagnostics.missesByGoldCoverage).toEqual({
+    mnemic: { complete: [a], partial: [b], none: [c], unknown: [d] },
+    vectorMemory: { complete: [c], partial: [b], none: [a], unknown: [d] },
+  });
+  expect(report.checkpoints[1]!.diagnostics.missesByGoldCoverage.mnemic).toEqual({
+    complete: [],
+    partial: [],
+    none: [],
+    unknown: [],
+  });
+});
+
+it("keeps an independently graded miss when its counterpart is ungraded or over budget", () => {
+  const data = input();
+  data.grades = [
+    { questionId: first!.id, method: "vector-memory", outcome: "incorrect" },
+    { questionId: second!.id, method: "mnemic", outcome: "abstain" },
+  ];
+  const overflow = data.pair.rows[0]!.mnemic;
+  Object.assign(overflow, { status: "context-overflow", inputTokens: 51 });
+  Reflect.deleteProperty(overflow, "answer");
+  const report = scoreSurvivalPair(data);
+  expect(report.checkpoints[0]!.diagnostics).toMatchObject({
+    jointlyGradedQuestions: 0,
+    excludedIds: [first!.id, second!.id],
+    missesByGoldCoverage: {
+      mnemic: { unknown: [second!.id] },
+      vectorMemory: { unknown: [first!.id] },
+    },
+  });
+});
 
 it("lists the reviewable disagreement with independent gold and retrieved source references", () => {
   const data = input();

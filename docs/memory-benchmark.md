@@ -246,6 +246,53 @@ source IDs show `null` for unavailable coverage. To verify the actual
 version-to-message links or diagnose a miss, follow the trace and version
 IDs in the evaluation database and inspect the original answer.
 
+#### Explain a Survival checkpoint
+
+Use `checkpoints[].diagnostics` in the paired report to find the probes
+behind a lead or a shortfall. For example, inspect the 100-session
+checkpoint and the questions Mnemic missed despite selecting all the
+reference evidence.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival-pair < survival-review.json |
+  jq '.checkpoints[] | select(.checkpoint == 100) | {
+    status, shortfallPercentagePoints, leadPercentagePoints,
+    paired: .diagnostics.jointlyGradedQuestions,
+    wins: .diagnostics.mnemicOnlyCorrectIds,
+    losses: .diagnostics.vectorOnlyCorrectIds,
+    missedWithAllSources: .diagnostics.missesByGoldCoverage.mnemic.complete
+  }'
+```
+
+Each executed probe counts once in `selectedQuestions`. Among jointly
+graded probes, `bothCorrect` counts agreements on correct answers.
+`bothMissedIds` lists shared misses. The two one-sided lists show where
+the methods differ. For a fully graded checkpoint, subtract the number of
+losses from wins and multiply by 100/60 to recover the lead in percentage
+points. A tie fails the strict comparison even if Mnemic meets the
+accuracy threshold.
+
+`excludedIds` lists executed probes where either answer overflowed or
+lacks a grade. Unselected probes appear only in the main score's missing
+counts and unscored lists. Acceptance still requires all 60 probes per
+checkpoint.
+
+`missesByGoldCoverage` groups each method's incorrect answers and
+abstentions independently, even if the other method has no grade.
+Look up the IDs in `questionReviews` for the underlying selections.
+
+| Group      | Distinct reference evidence selected     |
+| ---------- | ---------------------------------------- |
+| `complete` | All reference messages                   |
+| `partial`  | Some but not all reference messages      |
+| `none`     | No matches, including an empty selection |
+| `unknown`  | Source IDs unavailable in the artifact   |
+
+These groups help direct manual review. A complete match alone cannot
+establish why the answer was wrong.
+
+#### Score standalone outcomes
+
 For runs graded separately, supply outcome arrays directly using the
 exported question IDs:
 

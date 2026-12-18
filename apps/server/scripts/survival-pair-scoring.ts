@@ -212,59 +212,131 @@ export function validateGradedSurvivalPair(input: unknown) {
   return { pair, probes, checkpoints, outcomes };
 }
 
+function reviewProbes({ probes, outcomes }: ReturnType<typeof validateGradedSurvivalPair>) {
+  return probes.map(({ row, question, selected }) => {
+    const sessionIds = row.vectorMemory.sessionIds;
+    const mnemicOutcome = outcomes.mnemic.get(question.id) ?? "ungraded";
+    const vectorOutcome = outcomes["vector-memory"].get(question.id) ?? "ungraded";
+    const goldEvidenceIds = question.gold.evidenceIds;
+    const { sourceEvidenceIds } = row.mnemic;
+    return {
+      questionId: question.id,
+      checkpoint: question.checkpoint,
+      kind: question.kind,
+      goldEvidenceIds,
+      mnemic: {
+        outcome: mnemicOutcome,
+        inputTokens: row.mnemic.inputTokens,
+        traceId: row.mnemic.traceId ?? null,
+        beliefVersionIds: row.mnemic.beliefVersionIds ?? null,
+        sourceEvidenceIds: sourceEvidenceIds ?? null,
+        ...goldCoverage(goldEvidenceIds, sourceEvidenceIds ? new Set(sourceEvidenceIds) : null),
+        retrievalAbstained: row.mnemic.retrievalAbstained ?? null,
+      },
+      vectorMemory: {
+        outcome: vectorOutcome,
+        inputTokens: row.vectorMemory.inputTokens,
+        sessionIds: sessionIds ?? null,
+        ...goldCoverage(goldEvidenceIds, selected),
+      },
+    } as const;
+  });
+}
+
+function isGraded(outcome: Outcome | "ungraded") {
+  return outcome !== "ungraded" && outcome !== "context-overflow";
+}
+
+type ProbeReviews = ReturnType<typeof reviewProbes>;
+
+// Count each method's graded misses even if its counterpart could not be graded.
+function missedQuestions(reviews: ProbeReviews, method: "mnemic" | "vectorMemory") {
+  const complete: string[] = [];
+  const partial: string[] = [];
+  const none: string[] = [];
+  const unknown: string[] = [];
+  for (const review of reviews) {
+    const { outcome, selectedGoldEvidenceIds } = review[method];
+    if (outcome !== "incorrect" && outcome !== "abstain") continue;
+    if (selectedGoldEvidenceIds === null) {
+      unknown.push(review.questionId);
+    } else if (selectedGoldEvidenceIds.length === 0) {
+      none.push(review.questionId);
+    } else if (selectedGoldEvidenceIds.length === review.goldEvidenceIds.length) {
+      complete.push(review.questionId);
+    } else {
+      partial.push(review.questionId);
+    }
+  }
+  return { complete, partial, none, unknown };
+}
+
+function checkpointDiagnostics(reviews: ProbeReviews) {
+  const mnemicOnlyCorrectIds: string[] = [];
+  const vectorOnlyCorrectIds: string[] = [];
+  const bothMissedIds: string[] = [];
+  const excludedIds: string[] = [];
+  let bothCorrect = 0;
+  for (const { questionId, mnemic, vectorMemory } of reviews) {
+    if (!isGraded(mnemic.outcome) || !isGraded(vectorMemory.outcome)) {
+      excludedIds.push(questionId);
+    } else if (mnemic.outcome === "correct" && vectorMemory.outcome === "correct") {
+      bothCorrect++;
+    } else if (mnemic.outcome === "correct") {
+      mnemicOnlyCorrectIds.push(questionId);
+    } else if (vectorMemory.outcome === "correct") {
+      vectorOnlyCorrectIds.push(questionId);
+    } else {
+      bothMissedIds.push(questionId);
+    }
+  }
+  return {
+    selectedQuestions: reviews.length,
+    jointlyGradedQuestions: reviews.length - excludedIds.length,
+    bothCorrect,
+    mnemicOnlyCorrectIds,
+    vectorOnlyCorrectIds,
+    bothMissedIds,
+    excludedIds,
+    missesByGoldCoverage: {
+      mnemic: missedQuestions(reviews, "mnemic"),
+      vectorMemory: missedQuestions(reviews, "vectorMemory"),
+    },
+  };
+}
+
 export function scoreSurvivalPair(input: unknown) {
-  const { pair, probes, outcomes } = validateGradedSurvivalPair(input);
+  const validated = validateGradedSurvivalPair(input);
+  const { pair, outcomes } = validated;
   const runs = methods.map((method) => ({
     method,
     outcomes: Array.from(outcomes[method], ([questionId, outcome]) => ({ questionId, outcome })),
   }));
-
-  const questionReviews = probes.flatMap(({ row, question, selected }) => {
-    const sessionIds = row.vectorMemory.sessionIds;
-    const mnemicOutcome = outcomes.mnemic.get(question.id) ?? "ungraded";
-    const vectorOutcome = outcomes["vector-memory"].get(question.id) ?? "ungraded";
-    if (mnemicOutcome === "correct" && vectorOutcome === "correct") return [];
-    const goldEvidenceIds = question.gold.evidenceIds;
-    const { sourceEvidenceIds } = row.mnemic;
-    return [
-      {
-        questionId: question.id,
-        checkpoint: question.checkpoint,
-        kind: question.kind,
-        goldEvidenceIds,
-        mnemic: {
-          outcome: mnemicOutcome,
-          inputTokens: row.mnemic.inputTokens,
-          traceId: row.mnemic.traceId ?? null,
-          beliefVersionIds: row.mnemic.beliefVersionIds ?? null,
-          sourceEvidenceIds: sourceEvidenceIds ?? null,
-          ...goldCoverage(goldEvidenceIds, sourceEvidenceIds ? new Set(sourceEvidenceIds) : null),
-          retrievalAbstained: row.mnemic.retrievalAbstained ?? null,
-        },
-        vectorMemory: {
-          outcome: vectorOutcome,
-          inputTokens: row.vectorMemory.inputTokens,
-          sessionIds: sessionIds ?? null,
-          ...goldCoverage(goldEvidenceIds, selected),
-        },
-      },
-    ];
+  const score = scoreMemorySurvival({
+    schemaVersion: pair.schemaVersion,
+    datasetId: pair.datasetId,
+    generationModel: pair.generationModel,
+    seed: pair.seed,
+    runs,
   });
-
+  const reviews = reviewProbes(validated);
   return {
-    ...scoreMemorySurvival({
-      schemaVersion: pair.schemaVersion,
-      datasetId: pair.datasetId,
-      generationModel: pair.generationModel,
-      seed: pair.seed,
-      runs,
-    }),
+    ...score,
+    checkpoints: score.checkpoints.map((entry) => ({
+      ...entry,
+      diagnostics: checkpointDiagnostics(
+        reviews.filter((review) => review.checkpoint === entry.checkpoint),
+      ),
+    })),
     embeddingModel: pair.embeddingModel,
     extractionModel: pair.extractionModel,
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
     ...(pair.modelCallBudget ? { modelCallBudget: pair.modelCallBudget } : {}),
     ...(pair.mnemicFlagsSnapshot ? { mnemicFlagsSnapshot: pair.mnemicFlagsSnapshot } : {}),
-    questionReviews,
+    questionReviews: reviews.filter(
+      ({ mnemic, vectorMemory }) =>
+        mnemic.outcome !== "correct" || vectorMemory.outcome !== "correct",
+    ),
   };
 }
