@@ -4,7 +4,11 @@ import { z } from "zod";
 import { buildMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
-import { prepareMemoryComparison } from "./memory-run-comparison.js";
+import {
+  comparisonMethods,
+  prepareMemoryComparison,
+  runUsageSchema,
+} from "./memory-run-comparison.js";
 import { assessPreparedScale } from "./memory-scale-acceptance.js";
 import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
 
@@ -237,22 +241,54 @@ export function benchmarkSettings({
   };
 }
 
+const reportInput = bundleInput.extend({
+  usage: z.record(z.enum(comparisonMethods), runUsageSchema).optional(),
+  pricingRevision: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable()
+    .optional(),
+  sdkCoverage: z.enum(["complete", "incomplete"]).optional(),
+});
+
+function reportMetering({ run, usage, pricingRevision, sdkCoverage }: z.infer<typeof reportInput>) {
+  // Standalone usage files can cover a subset of methods. The measured runner always
+  // reports every method and clears both native totals when reconciliation fails.
+  if (pricingRevision === undefined && sdkCoverage === undefined) return null;
+  const native = usage?.mnemic;
+  if (
+    pricingRevision === undefined ||
+    !sdkCoverage ||
+    !run.modelCallBudget ||
+    !native ||
+    comparisonMethods.some((method) => !usage[method]) ||
+    (sdkCoverage === "incomplete" && (native.totalTokens !== null || native.estimatedCost !== null))
+  )
+    throw Error("INCONSISTENT_BENCHMARK_METERING");
+  return { pricingRevision, sdkCoverage };
+}
+
 export function buildMemoryBenchmarkReport(input: unknown) {
-  const { draft, bundle } = validateMemoryBenchmarkSubmission(input);
+  const parsed = reportInput.parse(input);
+  const metering = reportMetering(parsed);
+  const { draft, bundle } = validateSubmission(parsed);
   const prepared = prepareMemoryComparison(bundle);
   return {
     schemaVersion: 1,
     settings: benchmarkSettings(draft),
     flagsSnapshot: draft.mnemic.mnemicFlagsSnapshot,
     callsUsed: draft.modelCallBudget?.used ?? null,
-    metering: null,
+    metering,
     comparison: prepared.comparison,
     scale: assessPreparedScale(prepared),
   };
 }
 
 export function validateMemoryBenchmarkSubmission(input: unknown) {
-  const { run, review, usage } = bundleInput.parse(input);
+  return validateSubmission(bundleInput.parse(input));
+}
+
+function validateSubmission({ run, review, usage }: z.infer<typeof bundleInput>) {
   const draft = reviewRun(run);
   const { suite, mnemic } = edits.parse(review);
   const questions = draft.mnemic.rows.map((row, index) => {

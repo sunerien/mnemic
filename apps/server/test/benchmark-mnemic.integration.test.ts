@@ -686,7 +686,10 @@ function measuredFixture(fixture = setup()) {
   const { answerModel, ...replay } = fixture.deps;
   const model = {
     countInputTokens: answerModel.countInputTokens,
-    answer: vi.fn(async () => ({ value: "answer", usage: usage("9007199254740993") })),
+    answer: vi.fn(async (_messages: readonly Message[]) => ({
+      value: "answer",
+      usage: usage("9007199254740993"),
+    })),
     embed: vi.fn(() => ({ value: [1, 0], usage: usage("2") })),
     extract: vi.fn(() => ({ value: ["a fact"], usage: usage("7") })),
     classify: vi.fn(() => ({ value: { operation: "ADD" }, usage: usage("11") })),
@@ -923,6 +926,84 @@ it("keeps all answers when the report is unavailable and never repeats a call", 
     report.mockRestore();
   }
 });
+
+it("reports a measured 100-question run with all five baselines and actual Mem0 write grades", async () => {
+  const { deps, model } = measuredFixture();
+  model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
+  const measured = await runMeasuredMemoryBenchmarkSuite(
+    { ...suiteOptions, maxModelCalls: 1300 },
+    deps,
+  );
+  expect(measured.run.modelCallBudget).toEqual({ limit: 1300, used: 1300 });
+  expect(model.answer).toHaveBeenCalledTimes(600);
+  expect(model.classify).toHaveBeenCalledTimes(80);
+  const probe = database.questions[3]!;
+  const history = database.sessions.flatMap((session) =>
+    session.messages.map((message) => message.text),
+  );
+  const prompts = model.answer.mock.calls.filter(
+    ([messages]) => messages.at(-1)?.content === probe.text,
+  );
+  expect(prompts.map(([messages]) => messages.slice(1, -1).map((m) => m.content))).toContainEqual(
+    history,
+  );
+
+  const review = prepareMemoryBenchmarkReview(measured.run);
+  Object.assign(review.mnemic, { writes: [] });
+  for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+    Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+  }
+  expect(review.suite.mem0Writes).toHaveLength(80);
+  for (const write of review.suite.mem0Writes) Object.assign(write, { label: "noise" });
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/report-memory-benchmark.ts"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      input: JSON.stringify({ ...measured, review }),
+      encoding: "utf8",
+    },
+  );
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  const report = JSON.parse(result.stdout);
+  expect(report.settings.questionIds).toHaveLength(100);
+  expect(report.callsUsed).toBe(1300);
+  expect(report.metering).toEqual({
+    sdkCoverage: "complete",
+    pricingRevision: measured.pricingRevision,
+  });
+  expect(report.comparison.rows).toHaveLength(6);
+  for (const [method, totals] of Object.entries(measured.usage)) {
+    expect(report.comparison.rows).toContainEqual(
+      expect.objectContaining({
+        method,
+        ...totals,
+        metrics: expect.objectContaining({
+          abstentionAccuracy: { numerator: 40, denominator: 100, value: 0.4 },
+        }),
+      }),
+    );
+  }
+  expect(report.comparison.rows[5]).toMatchObject({
+    method: "mem0-style",
+    metrics: { noiseRate: { numerator: 80, denominator: 80, value: 1 } },
+  });
+  expect(report.scale).toMatchObject({
+    regime: "fits",
+    status: "fail",
+    quality: { status: "insufficient-data" },
+    tokens: {
+      status: "fail",
+      mnemicTotalTokens: "1600",
+      fullContextTotalTokens: "100",
+      excessTokens: "1550",
+    },
+  });
+  expect(result.stdout).not.toMatch(
+    /Insufficient evidence|a fact|projectId|traceId|sourceEvidenceIds|PostgreSQL/,
+  );
+}, 60000);
 
 it("counts calls across all 100 probes, including cached vector writes only once", async () => {
   const { deps, model } = measuredFixture();

@@ -357,9 +357,9 @@ const { run, usage, pricingRevision, sdkCoverage } = await runMeasuredMemoryBenc
 );
 ```
 
-Save `run` as `run.json` and `usage` as `usage.json`. Keep `pricingRevision`
-and `sdkCoverage` with the experiment notes. The review and bundle formats
-are unchanged.
+Save `run` as `run.json` and `usage` as `usage.json`. Keep the complete
+return value as `measured.json` for the [combined report](#generate-one-benchmark-report).
+This preserves `pricingRevision` and `sdkCoverage` alongside the totals.
 
 - Implement `MeasuredModel` from `apps/server/scripts/benchmark-usage.ts`.
   Keep token counting local. Each `answer`, `embed`, `extract` and `classify`
@@ -427,6 +427,53 @@ Each Mnemic row carries the project and trace IDs for inspection.
 it follows the replayed observations. Sources can repeat. Inspect the
 corresponding version or observation to identify the delivered fact.
 Keep all other fields and ordering intact.
+
+### Generate one benchmark report
+
+After grading, use `eval:benchmark-report` to produce the six-method
+comparison table and the [scale assessment](metrics.md#check-scale-thresholds)
+from the same submission. For a measured run, combine the complete
+`measured.json` with the review of its `run` field.
+
+```sh
+jq -cs '.[0] + {review: .[1]}' measured.json review.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-report > report.json
+```
+
+For an ordinary run, use the same submission as the bundle command.
+If you have separate usage totals, pass `usage.json` as the third input
+and add `usage: .[2]` to the object.
+
+```sh
+jq -cs '{run: .[0], review: .[1]}' run.json review.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-report > report.json
+```
+
+- `settings` records the full question selection, model labels, seed,
+  budgets and retrieval parameters, including the resolution profile
+  when present. `flagsSnapshot` retains the effective Mnemic flags.
+  `callsUsed` covers the entire suite and is null for an uncapped run.
+- `comparison.rows` contains the six metrics, total tokens and estimated
+  cost for each method. Question metrics use the fitting cohort. See
+  `comparison.fullContextOverflow` for the other questions. Usage and
+  write counts cover the whole run.
+- `scale` includes the threshold decisions and diagnostic question IDs.
+  Inspect `scale.status` even when the command exits successfully.
+  Missing write populations can leave quality unassessed.
+- `metering` is null for standalone submissions, even with supplied
+  usage. A measured submission must include the call budget, all six
+  usage entries, `sdkCoverage` and `pricingRevision` (null if unpriced).
+  Incomplete SDK coverage requires both Mnemic totals to be null.
+  The offline report preserves these declarations but cannot verify
+  provider calls or prices.
+
+The command reads up to 8 MiB of UTF-8 JSON from stdin. It rechecks the
+review against the run without contacting a model or database. Invalid
+input exits 1 with `INVALID_MEMORY_BENCHMARK_REPORT` and no partial report.
+The report omits answers and evidence text. Keep model labels free of
+credentials and keep the original run and review private.
+
+### Export separate comparison and scale reports
 
 ```sh
 jq -cs '{run: .[0], review: .[1]}' run.json review.json |

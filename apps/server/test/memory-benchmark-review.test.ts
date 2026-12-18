@@ -8,7 +8,7 @@ import {
   compareMemoryBenchmarkAblation,
   compareMemoryBenchmarkMatrix,
 } from "../scripts/memory-benchmark-ablation.js";
-import { compareMemoryRuns } from "../scripts/memory-run-comparison.js";
+import { compareMemoryRuns, comparisonMethods } from "../scripts/memory-run-comparison.js";
 import { assessMemoryScale } from "../scripts/memory-scale-acceptance.js";
 import {
   buildMemoryBenchmarkBundle,
@@ -513,6 +513,79 @@ it("checks the original run, reviewed answers and usage before reporting", async
   ).toThrow();
   data.review.mnemic.rows[0]!.sourceMessages = [];
   expect(() => buildMemoryBenchmarkReport(data)).toThrow("BENCHMARK_REVIEW_MISMATCH");
+});
+
+async function measuredSubmission() {
+  const { run, review } = await graded();
+  const usage = Object.fromEntries(
+    comparisonMethods.map((method) => [method, { totalTokens: null, estimatedCost: null }]),
+  );
+  return { run, review, usage, pricingRevision: null, sdkCoverage: "incomplete" };
+}
+
+it("keeps reported SDK coverage distinct from missing prices or token counts", async () => {
+  const data = await measuredSubmission();
+  expect(buildMemoryBenchmarkReport(data).metering).toEqual({
+    pricingRevision: null,
+    sdkCoverage: "incomplete",
+  });
+  const priced = { ...data, sdkCoverage: "complete", pricingRevision: "a".repeat(64) };
+  const report = buildMemoryBenchmarkReport(priced);
+  expect(report.metering).toEqual({
+    pricingRevision: priced.pricingRevision,
+    sdkCoverage: "complete",
+  });
+  expect(report.comparison.rows[0]?.estimatedCost).toBeNull();
+  expect(report.scale.tokens?.status).toBe("insufficient-data");
+  expect(() => buildMemoryBenchmarkBundle(priced)).toThrow();
+});
+
+it.each<[string, (data: Awaited<ReturnType<typeof measuredSubmission>>) => void]>([
+  ["missing fingerprint field", (d) => Reflect.deleteProperty(d, "pricingRevision")],
+  ["missing coverage", (d) => Reflect.deleteProperty(d, "sdkCoverage")],
+  ["invalid coverage", (d) => (d.sdkCoverage = "other")],
+  ["invalid fingerprint", (d) => Object.assign(d, { pricingRevision: "PRIVATE" })],
+  ["no usage", (d) => Reflect.deleteProperty(d, "usage")],
+  ["partial methods", (d) => Reflect.deleteProperty(d.usage, "no-memory")],
+  [
+    "unbounded run",
+    (d) => {
+      for (const side of [d.run, d.review]) Reflect.deleteProperty(side, "modelCallBudget");
+    },
+  ],
+  ["incomplete but counted", (d) => Object.assign(d.usage.mnemic!, { totalTokens: "0" })],
+  [
+    "incomplete but priced",
+    (d) =>
+      Object.assign(d.usage.mnemic!, {
+        estimatedCost: { currency: "USD", amount: "0.000000000000" },
+      }),
+  ],
+])("rejects inconsistent measured report metadata: %s", async (_, edit) => {
+  const data = await measuredSubmission();
+  expect(buildMemoryBenchmarkReport(data).metering).not.toBeNull();
+  edit(data);
+  expect(() => buildMemoryBenchmarkReport(data)).toThrow();
+});
+
+it("emits a single report without exposing a malformed or oversized submission", async () => {
+  const data = await graded();
+  const script = "report-memory-benchmark";
+  const result = command(script, data);
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(JSON.parse(result.stdout)).toEqual(buildMemoryBenchmarkReport(data));
+  const json = JSON.stringify(data);
+  for (const bad of [
+    JSON.stringify({ ...data, pricingRevision: "PRIVATE" }),
+    " ".repeat(8 * 1024 * 1024 + 1 - Buffer.byteLength(json)) + json,
+    "{PRIVATE",
+  ]) {
+    const failure = rawCommand(script, bad);
+    expect(failure.status).toBe(1);
+    expect(failure.stdout).toBe("");
+    expect(failure.stderr).toBe("INVALID_MEMORY_BENCHMARK_REPORT\n");
+  }
 });
 
 it("reports reviewed misses even when the full-context method has no write population", async () => {
