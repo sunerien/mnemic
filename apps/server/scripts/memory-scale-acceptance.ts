@@ -196,7 +196,10 @@ function assessTokens(rows: readonly Row[]) {
 }
 
 export function assessMemoryScale(input: unknown) {
-  const prepared = prepareMemoryComparison(input);
+  return assessPreparedScale(prepareMemoryComparison(input));
+}
+
+export function assessPreparedScale(prepared: Prepared) {
   const { comparison } = prepared;
   const { schemaVersion, datasetId, generationModel, seed, questionIds, fullContextOverflow } =
     comparison;
