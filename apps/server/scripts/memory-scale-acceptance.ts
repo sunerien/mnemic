@@ -5,36 +5,45 @@ type Row = Comparison["rows"][number];
 type Status = "pass" | "fail" | "insufficient-data";
 type Fraction = { numerator: bigint; denominator: bigint };
 
+const names = [
+  "writePrecision",
+  "noiseRate",
+  "conflictResolutionAccuracy",
+  "temporalAccuracy",
+  "staleRecallRate",
+  "abstentionAccuracy",
+] as const;
+type Metric = (typeof names)[number];
+
+function favorable(metrics: Row["metrics"], name: Metric): Fraction {
+  const rate = metrics[name];
+  const denominator = BigInt(rate.denominator);
+  const numerator = BigInt(rate.numerator);
+  return {
+    denominator,
+    numerator:
+      name === "noiseRate" || name === "staleRecallRate" ? denominator - numerator : numerator,
+  };
+}
+
 function score(method: Row["method"], metrics: Row["metrics"]) {
   let numerator = 0n;
   let denominator = 1n;
-  const names = [
-    "writePrecision",
-    "noiseRate",
-    "conflictResolutionAccuracy",
-    "temporalAccuracy",
-    "staleRecallRate",
-    "abstentionAccuracy",
-  ] as const;
-  const missingMetrics: (typeof names)[number][] = [];
+  const missingMetrics: Metric[] = [];
   for (const name of names) {
-    const rate = metrics[name];
-    if (rate.denominator === 0) {
+    const rate = favorable(metrics, name);
+    if (rate.denominator === 0n) {
       missingMetrics.push(name);
       continue;
     }
-    const size = BigInt(rate.denominator);
-    const successes = BigInt(rate.numerator);
-    const favorable =
-      name === "noiseRate" || name === "staleRecallRate" ? size - successes : successes;
-    numerator = numerator * size + favorable * denominator;
-    denominator *= size;
+    numerator = numerator * rate.denominator + rate.numerator * denominator;
+    denominator *= rate.denominator;
   }
 
   const mean = missingMetrics.length
     ? null
     : { numerator, denominator: denominator * BigInt(names.length) };
-  return { method, mean, missingMetrics };
+  return { method, mean, missingMetrics, metrics };
 }
 
 function percentage(numerator: bigint, denominator: bigint) {
@@ -43,6 +52,24 @@ function percentage(numerator: bigint, denominator: bigint) {
 
 function difference(a: Fraction, b: Fraction) {
   return a.numerator * b.denominator - b.numerator * a.denominator;
+}
+
+function metricGaps(mnemic: ReturnType<typeof score>, baseline: ReturnType<typeof score>) {
+  return names.map((metric) => {
+    const a = favorable(mnemic.metrics, metric);
+    const b = favorable(baseline.metrics, metric);
+    const denominator = a.denominator * b.denominator;
+    const gap = difference(a, b);
+    return {
+      metric,
+      mnemic: mnemic.metrics[metric],
+      baseline: baseline.metrics[metric],
+      advantagePercentagePoints: denominator === 0n ? null : percentage(gap, denominator),
+      // Keep the sign even when the fit check takes the absolute value of the mean.
+      meanContributionPercentagePoints:
+        mnemic.mean && baseline.mean ? percentage(gap, denominator * BigInt(names.length)) : null,
+    };
+  });
 }
 
 function assessQuality(report: Comparison, regime: "fits" | "overflows") {
@@ -66,6 +93,7 @@ function assessQuality(report: Comparison, regime: "fits" | "overflows") {
   const base = {
     comparison: isFit ? "absolute-gap-at-most" : "advantage-at-least",
     baselineMethod: baseline?.method ?? null,
+    metricGaps: mnemic && baseline ? metricGaps(mnemic, baseline) : null,
     thresholdPercentagePoints,
     scores: scores.map(({ method, mean, missingMetrics }) => ({
       method,

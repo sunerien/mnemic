@@ -83,6 +83,103 @@ it("reports a one-token excess beyond tenable integer precision", () => {
   });
 });
 
+it("explains a fitting loss with signed contributions while keeping the absolute acceptance gap", () => {
+  const data = input();
+  const m = run(data, "mnemic").annotations;
+  m.writes = writes(7, "noise");
+  m.questions[0]!.observed = "incorrect";
+  m.questions[0]!.recalledFactIds = ["fresh-1", "fresh-2", ...m.questions[0]!.staleFactIds];
+  run(data, "full-context").annotations.questions[1]!.observed = "incorrect";
+  const { quality } = assessMemoryScale(data);
+  expect(quality).toMatchObject({
+    status: "fail",
+    baselineMethod: "full-context",
+    observedPercentagePoints: 80 / 6,
+    metricGaps: [
+      {
+        metric: "writePrecision",
+        advantagePercentagePoints: -30,
+        meanContributionPercentagePoints: -5,
+      },
+      {
+        metric: "noiseRate",
+        mnemic: { numerator: 3, denominator: 10, value: 0.3 },
+        baseline: { numerator: 0, denominator: 10, value: 0 },
+        advantagePercentagePoints: -30,
+        meanContributionPercentagePoints: -5,
+      },
+      { metric: "conflictResolutionAccuracy", advantagePercentagePoints: -100 },
+      { metric: "temporalAccuracy", advantagePercentagePoints: 100 },
+      {
+        metric: "staleRecallRate",
+        mnemic: { numerator: 1, denominator: 5 },
+        baseline: { numerator: 0, denominator: 3 },
+        advantagePercentagePoints: -20,
+      },
+      { metric: "abstentionAccuracy", advantagePercentagePoints: 0 },
+    ],
+  });
+  const signedMean = quality!.metricGaps!.reduce(
+    (sum, row) => sum + row.meanContributionPercentagePoints!,
+    0,
+  );
+  expect(signedMean).toBeCloseTo(-quality!.observedPercentagePoints!, 12);
+});
+
+it("compares pooled stale counts instead of averaging per-question rates", () => {
+  const data = input();
+  const full = run(data, "full-context").annotations;
+  full.questions[0]!.recalledFactIds = [...full.questions[0]!.staleFactIds];
+  const row = assessMemoryScale(data).quality?.metricGaps?.find(
+    (gap) => gap.metric === "staleRecallRate",
+  );
+  expect(row).toMatchObject({
+    advantagePercentagePoints: 100 / 3,
+    meanContributionPercentagePoints: 100 / 18,
+  });
+});
+
+it("retains measured differences without imputing missing rates or a partial mean", () => {
+  const data = input();
+  run(data, "full-context").annotations.writes = [];
+  run(data, "mnemic").annotations.questions[0]!.observed = "incorrect";
+  const quality = assessMemoryScale(data).quality;
+  expect(quality?.status).toBe("insufficient-data");
+  expect(quality?.metricGaps?.[0]).toEqual({
+    metric: "writePrecision",
+    mnemic: { numerator: 10, denominator: 10, value: 1 },
+    baseline: { numerator: 0, denominator: 0, value: null },
+    advantagePercentagePoints: null,
+    meanContributionPercentagePoints: null,
+  });
+  expect(quality?.metricGaps?.[2]?.advantagePercentagePoints).toBe(-100);
+  expect(quality?.metricGaps?.map((gap) => gap.meanContributionPercentagePoints)).toEqual(
+    Array(6).fill(null),
+  );
+});
+
+it("uses the strongest overflow baseline and only its overflow question metrics", () => {
+  const data = input(questions.map(({ id }) => id));
+  for (const method of methods.slice(1)) run(data, method).annotations.writes = writes(0, "noise");
+  const best = run(data, "mem0-style").annotations;
+  best.writes = writes(10);
+  best.questions[0]!.observed = "incorrect";
+  expect(assessMemoryScale(data).quality).toMatchObject({
+    baselineMethod: "mem0-style",
+    status: "pass",
+    observedPercentagePoints: 100 / 6,
+    metricGaps: expect.arrayContaining([
+      expect.objectContaining({
+        metric: "conflictResolutionAccuracy",
+        advantagePercentagePoints: 100,
+        meanContributionPercentagePoints: 100 / 6,
+      }),
+    ]),
+  });
+  run(data, "vector-memory").annotations.writes = [];
+  expect(assessMemoryScale(data).quality?.metricGaps).toBeNull();
+});
+
 it("inverts noise and stale recall and uses an absolute gap for fitting runs", () => {
   const data = input();
   const full = run(data, "full-context");
