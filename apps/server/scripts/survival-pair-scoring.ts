@@ -247,7 +247,31 @@ function isGraded(outcome: Outcome | "ungraded") {
   return outcome !== "ungraded" && outcome !== "context-overflow";
 }
 
-function checkpointDiagnostics(reviews: ReturnType<typeof reviewProbes>) {
+type ProbeReviews = ReturnType<typeof reviewProbes>;
+
+// Count each method's graded misses even if its counterpart could not be graded.
+function missedQuestions(reviews: ProbeReviews, method: "mnemic" | "vectorMemory") {
+  const complete: string[] = [];
+  const partial: string[] = [];
+  const none: string[] = [];
+  const unknown: string[] = [];
+  for (const review of reviews) {
+    const { outcome, selectedGoldEvidenceIds } = review[method];
+    if (outcome !== "incorrect" && outcome !== "abstain") continue;
+    if (selectedGoldEvidenceIds === null) {
+      unknown.push(review.questionId);
+    } else if (selectedGoldEvidenceIds.length === 0) {
+      none.push(review.questionId);
+    } else if (selectedGoldEvidenceIds.length === review.goldEvidenceIds.length) {
+      complete.push(review.questionId);
+    } else {
+      partial.push(review.questionId);
+    }
+  }
+  return { complete, partial, none, unknown };
+}
+
+function checkpointDiagnostics(reviews: ProbeReviews) {
   const mnemicOnlyCorrectIds: string[] = [];
   const vectorOnlyCorrectIds: string[] = [];
   const bothMissedIds: string[] = [];
@@ -274,6 +298,10 @@ function checkpointDiagnostics(reviews: ReturnType<typeof reviewProbes>) {
     vectorOnlyCorrectIds,
     bothMissedIds,
     excludedIds,
+    missesByGoldCoverage: {
+      mnemic: missedQuestions(reviews, "mnemic"),
+      vectorMemory: missedQuestions(reviews, "vectorMemory"),
+    },
   };
 }
 

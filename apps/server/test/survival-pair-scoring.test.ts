@@ -277,7 +277,17 @@ it("runs offline via the CLI and keeps failed input out of stderr", () => {
   const success = run(data);
   expect(success.status).toBe(0);
   expect(success.stderr).toBe("");
-  expect(JSON.parse(success.stdout)).toMatchObject({ status: "insufficient-data" });
+  const report = JSON.parse(success.stdout);
+  expect(report.status).toBe("insufficient-data");
+  expect(report.checkpoints[0].diagnostics).toMatchObject({
+    mnemicOnlyCorrectIds: [first!.id],
+    excludedIds: [second!.id],
+    missesByGoldCoverage: {
+      mnemic: { unknown: [] },
+      vectorMemory: { unknown: [first!.id] },
+    },
+  });
+  expect(success.stdout).not.toContain("private-answer");
   data.grades[0]!.questionId = "sensitive-value";
   const failure = run(data);
   expect(failure.status).toBe(1);
@@ -287,6 +297,68 @@ it("runs offline via the CLI and keeps failed input out of stderr", () => {
 
 const traceId = "01956fd4-265a-76f0-9afa-a64c9f575690";
 const versionId = "01956fd4-265b-76f0-9afa-a64c9f575691";
+
+it("groups only graded misses by each method's distinct selected gold evidence", () => {
+  const data = input();
+  const questions = [...project.questions.slice(0, 3), dataset.projects[1]!.questions[0]!];
+  const [a, b, c, d] = questions.map((q) => q.id);
+  data.pair.rows = questions.map(row);
+  data.grades = questions.flatMap(({ id }) => [
+    { questionId: id, method: "mnemic", outcome: "incorrect" },
+    { questionId: id, method: "vector-memory", outcome: "abstain" },
+  ]);
+  const [early, change, current] = data.pair.rows;
+  Object.assign(early!.mnemic, {
+    beliefVersionIds: [versionId],
+    sourceEvidenceIds: ["database-s7-message"],
+  });
+  Object.assign(early!.vectorMemory, { sessionIds: [] });
+  // Two versions with the same source cannot cover both session 20 and session 25.
+  Object.assign(change!.mnemic, {
+    beliefVersionIds: [versionId, "01956fd4-265b-76f0-9afa-a64c9f575692"],
+    sourceEvidenceIds: ["database-s20-message", "database-s20-message"],
+  });
+  Object.assign(change!.vectorMemory, { sessionIds: ["database-s7", "database-s25"] });
+  Object.assign(current!.mnemic, {
+    beliefVersionIds: [versionId],
+    sourceEvidenceIds: ["database-s7-message"],
+  });
+  Object.assign(current!.vectorMemory, { sessionIds: ["database-s25"] });
+  Object.assign(current!, { review: { goldEvidenceIds: ["database-s7-message"] } });
+  data.pair.rows.reverse();
+  const report = scoreSurvivalPair(data);
+  expect(report.checkpoints[0]!.diagnostics.bothMissedIds).toEqual([a, b, c, d]);
+  expect(report.checkpoints[0]!.diagnostics.missesByGoldCoverage).toEqual({
+    mnemic: { complete: [a], partial: [b], none: [c], unknown: [d] },
+    vectorMemory: { complete: [c], partial: [b], none: [a], unknown: [d] },
+  });
+  expect(report.checkpoints[1]!.diagnostics.missesByGoldCoverage.mnemic).toEqual({
+    complete: [],
+    partial: [],
+    none: [],
+    unknown: [],
+  });
+});
+
+it("keeps an independently graded miss when its counterpart is ungraded or over budget", () => {
+  const data = input();
+  data.grades = [
+    { questionId: first!.id, method: "vector-memory", outcome: "incorrect" },
+    { questionId: second!.id, method: "mnemic", outcome: "abstain" },
+  ];
+  const overflow = data.pair.rows[0]!.mnemic;
+  Object.assign(overflow, { status: "context-overflow", inputTokens: 51 });
+  Reflect.deleteProperty(overflow, "answer");
+  const report = scoreSurvivalPair(data);
+  expect(report.checkpoints[0]!.diagnostics).toMatchObject({
+    jointlyGradedQuestions: 0,
+    excludedIds: [first!.id, second!.id],
+    missesByGoldCoverage: {
+      mnemic: { unknown: [second!.id] },
+      vectorMemory: { unknown: [first!.id] },
+    },
+  });
+});
 
 it("lists the reviewable disagreement with independent gold and retrieved source references", () => {
   const data = input();
