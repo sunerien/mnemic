@@ -792,22 +792,20 @@ settings and optional call limit fixed. Change one effective switch in
 `retrieval_entity`, `retrieval_time` and `read_time_reinforcement`. For example, compare vector retrieval
 enabled in the control with `retrieval_vector: false` in the variant.
 
-Grade each run separately. Put the original run and completed review in
-each directory. The command below uses the optional usage files from
-[measured runs](#measure-usage-during-the-run). Omit the third file and
-the `usage` field for any run without measurements.
+Grade each run separately. For [measured runs](#measure-usage-during-the-run),
+keep the complete runner output so the comparison can check SDK coverage
+and pricing. Each side uses the same submission as
+[`eval:benchmark-report`](#generate-one-benchmark-report).
 
 ```sh
-jq -cs '{run: .[0], review: .[1], usage: .[2]}' \
-  control/run.json control/review.json control/usage.json > control.json
-jq -cs '{run: .[0], review: .[1], usage: .[2]}' \
-  variant/run.json variant/review.json variant/usage.json > variant.json
+jq -cs '.[0] + {review: .[1]}' control/measured.json control/review.json > control.json
+jq -cs '.[0] + {review: .[1]}' variant/measured.json variant/review.json > variant.json
 jq -cs '{control: .[0], variant: .[1]}' control.json variant.json |
   pnpm --filter @mnemic/server --silent run eval:benchmark-ablation > ablation.json
 ```
 
-Keep both input files private. Each side uses the same input and grade
-checks as `eval:benchmark-bundle`. The command rejects shared project or
+Standalone `{run, review, usage?}` submissions still work on either side.
+Keep both input files private. The command rejects shared project or
 trace IDs, different settings and zero or multiple switch changes. The
 combined input limit is 8 MiB of UTF-8 JSON. Invalid input exits 1 with
 `INVALID_MEMORY_BENCHMARK_ABLATION`.
@@ -824,9 +822,19 @@ and ratios. The two differences are in percentage points.
   is zero, both differences are null.
 
 Each side includes its effective flags, the whole suite's `callsUsed` when
-a limit was set, and Mnemic's own `usage`. Keep provider, pricing and runtime
-settings fixed separately. This offline comparison cannot verify those
-settings or establish causality from a single pair.
+a limit was set, and Mnemic's own `usage`. Measured sides also retain
+`metering.sdkCoverage` and `metering.pricingRevision`.
+
+When both sides provide measured submissions, `usageDelta` reports Mnemic's
+variant usage minus control usage. A negative value means the variant used
+fewer tokens or cost less. For example, 1,300 tokens versus 1,600 gives
+`totalTokens: "-300"` regardless of which way the switch changed.
+Amounts retain twelve decimal places. Missing values and inputs with more
+than 128 integer digits leave the corresponding difference null. Cost
+also requires the same currency and a shared, non-null pricing revision.
+Standalone usage alone cannot establish this comparison. Keep provider,
+adapter prices and runtime settings fixed separately. The offline command
+cannot verify those settings or establish causality from a single pair.
 
 #### Compare write-time and read-time resolution
 
@@ -892,10 +900,11 @@ alone cannot establish a feedback effect or a gain in answer quality.
 ### Build a module contribution matrix
 
 Use `eval:benchmark-matrix` to compare several switches against a shared
-control. It reads one compact, graded submission per line, in the same
-`{run, review, usage?}` format as `control.json` above. Keep these files
-private. The command checks each review against its run and recomputes
-the scores offline. It does not accept previously computed scores.
+control. It reads one compact, graded submission per line, accepting both
+measured and standalone inputs from the [single-switch comparison](#compare-a-single-benchmark-switch).
+Keep these files private. The command checks each review against its run
+and recomputes the scores offline. It does not accept previously computed
+scores.
 
 For example, prepare five independent runs with the same questions, models,
 seed, budgets, baseline settings and control flags. For the first three runs,
@@ -926,9 +935,10 @@ appear only once across the report. To cover all eight supported switches,
 use seven default variants, one read-time variant and the two controls.
 
 Each group lists its control once. Each variant retains the six paired
-metrics and signed effects from the single-switch report. Compare effects
-within their profile. Do not add effects or count the shared control's
-usage once per variant. `missingFlags` lists supported switches absent from
+metrics, signed effects and, for measured pairs, the `usageDelta` against
+that profile's control. Compare effects within their profile. Do not add
+effects or count the shared control's usage once per variant.
+`missingFlags` lists supported switches absent from
 the input. `unsupportedFlags` lists switches this runner cannot evaluate
 (`decay` and `reranker`). Neither list implies a zero effect.
 

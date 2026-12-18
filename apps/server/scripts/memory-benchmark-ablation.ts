@@ -3,6 +3,7 @@ import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { benchmarkSettings, validateMemoryBenchmarkSubmission } from "./memory-benchmark-review.js";
 import { scoreMemoryMetricRun } from "./memory-metrics.js";
+import { usageDifference } from "./memory-run-comparison.js";
 import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
 
 const pair = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
@@ -17,7 +18,7 @@ function replayRegistry() {
 }
 
 function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
-  const { draft, bundle } = validateMemoryBenchmarkSubmission(input);
+  const { draft, bundle, metering } = validateMemoryBenchmarkSubmission(input);
   const { mnemic, modelCallBudget } = draft;
   // Repeated questions within an arm can share a project. Different arms cannot.
   for (const row of mnemic.rows) {
@@ -40,6 +41,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
       flagsSnapshot: mnemic.mnemicFlagsSnapshot,
       callsUsed: modelCallBudget?.used ?? null,
       usage: { totalTokens, estimatedCost },
+      ...(metering ? { metering } : {}),
     },
     exposure: selectionExposure(mnemic.rows),
     // The full-context baseline's overflow does not remove a graded Mnemic answer.
@@ -106,9 +108,21 @@ function compareArms(control: Arm, variant: Arm) {
         delta === null || delta === 0 ? delta : delta * direction * orientation,
     };
   }
+  const base = control.summary;
+  const next = variant.summary;
+  const usageDelta =
+    base.metering && next.metering
+      ? usageDifference(
+          base.usage,
+          next.usage,
+          base.metering.pricingRevision !== null &&
+            base.metering.pricingRevision === next.metering.pricingRevision,
+        )
+      : undefined;
   return {
     flag,
     variant: variant.summary,
+    ...(usageDelta ? { usageDelta } : {}),
     ...(flag === "read_time_reinforcement"
       ? {
           selectionExposure: {

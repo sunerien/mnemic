@@ -214,7 +214,7 @@ const edits = z.object({
 });
 
 export function buildMemoryBenchmarkBundle(input: unknown) {
-  return validateMemoryBenchmarkSubmission(input).bundle;
+  return validateSubmission(bundleInput.parse(input)).bundle;
 }
 
 export function benchmarkSettings({
@@ -268,10 +268,14 @@ function reportMetering({ run, usage, pricingRevision, sdkCoverage }: z.infer<ty
   return { pricingRevision, sdkCoverage };
 }
 
-export function buildMemoryBenchmarkReport(input: unknown) {
+export function validateMemoryBenchmarkSubmission(input: unknown) {
   const parsed = reportInput.parse(input);
   const metering = reportMetering(parsed);
-  const { draft, bundle } = validateSubmission(parsed);
+  return { ...validateSubmission(parsed), metering };
+}
+
+export function buildMemoryBenchmarkReport(input: unknown) {
+  const { draft, bundle, metering } = validateMemoryBenchmarkSubmission(input);
   const prepared = prepareMemoryComparison(bundle);
   return {
     schemaVersion: 1,
@@ -282,10 +286,6 @@ export function buildMemoryBenchmarkReport(input: unknown) {
     comparison: prepared.comparison,
     scale: assessPreparedScale(prepared),
   };
-}
-
-export function validateMemoryBenchmarkSubmission(input: unknown) {
-  return validateSubmission(bundleInput.parse(input));
 }
 
 function validateSubmission({ run, review, usage }: z.infer<typeof bundleInput>) {
