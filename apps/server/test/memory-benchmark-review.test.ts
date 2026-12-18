@@ -68,9 +68,13 @@ async function fixture(budget = 5, questionIds = [before, after]) {
 }
 
 function command(script: string, input: unknown) {
-  return spawnSync(process.execPath, ["--import", "tsx", "scripts/" + script + ".ts"], {
+  return rawCommand(script, JSON.stringify(input));
+}
+
+function rawCommand(script: string, input: string | Buffer, args: string[] = []) {
+  return spawnSync(process.execPath, ["--import", "tsx", "scripts/" + script + ".ts", ...args], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
-    input: JSON.stringify(input),
+    input,
     encoding: "utf8",
   });
 }
@@ -732,6 +736,56 @@ it("emits the ablation report from stdin and suppresses invalid payloads", async
   expect(bad.stdout).toBe("");
   expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_ABLATION\n");
 });
+
+const matrixCli = "compare-memory-benchmark-matrix";
+const lineLimit = 8 * 1024 * 1024;
+
+it("reads UTF-8 JSONL with an inclusive per-submission byte limit and an optional final newline", async () => {
+  const { control, variant } = await ablation();
+  for (const side of [control.run, control.review])
+    Object.assign(side.mnemic.rows[0]!, { answer: "PRIVATE 内容" });
+  const json = JSON.stringify(control);
+  const line = json + " ".repeat(lineLimit - Buffer.byteLength(json));
+  const input = line + "\n" + JSON.stringify(variant);
+  const result = rawCommand(matrixCli, input);
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe(
+    JSON.stringify(await compareMemoryBenchmarkMatrix([control, variant])) + "\n",
+  );
+  expect(result.stdout).not.toContain("PRIVATE");
+  const over = rawCommand(matrixCli, " " + input);
+  expect(over.status).toBe(1);
+  expect(over.stdout).toBe("");
+  expect(over.stderr).toBe("INVALID_MEMORY_BENCHMARK_MATRIX\n");
+});
+
+it("discards the whole report on a bad final line, malformed UTF-8, blank record or extra argument", async () => {
+  const { control, variant } = await ablation();
+  const valid = JSON.stringify(control) + "\r\n" + JSON.stringify(variant) + "\r\n";
+  const extra = await graded();
+  toggle(extra, "retrieval_keyword");
+  const malformed = Buffer.from(JSON.stringify(extra));
+  // Corrupt identical bytes in the run and the review. Lossy decoding would still match.
+  for (
+    let pos = malformed.indexOf("PRIVATE");
+    pos >= 0;
+    pos = malformed.indexOf("PRIVATE", pos + 1)
+  )
+    malformed[pos] = 0xff;
+  expect(rawCommand(matrixCli, valid + malformed.toString("utf8")).status).toBe(0);
+  for (const suffix of ["{PRIVATE", "\n", JSON.stringify(variant), malformed]) {
+    const result = rawCommand(matrixCli, Buffer.concat([Buffer.from(valid), Buffer.from(suffix)]));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("INVALID_MEMORY_BENCHMARK_MATRIX\n");
+  }
+  expect(rawCommand(matrixCli, valid).status).toBe(0);
+  const bad = rawCommand(matrixCli, valid, ["PRIVATE"]);
+  expect(bad.status).toBe(1);
+  expect(bad.stdout).toBe("");
+  expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_MATRIX\n");
+}, 15000);
 
 async function matrixArms() {
   const { control, variant: gate } = await ablation();

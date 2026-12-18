@@ -1,4 +1,4 @@
-const MAX_INPUT_BYTES = 8 * 1024 * 1024;
+export const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 
 export async function runEvaluation(score: (input: unknown) => object, errorCode: string) {
   try {
