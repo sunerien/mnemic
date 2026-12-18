@@ -1,26 +1,19 @@
-import { z } from "zod";
+import type { z } from "zod";
 import { parseUsagePricing } from "../src/usage/pricing.js";
 import {
   createModelCallBudget,
   guardBenchmarkAnswers,
   type ModelCallBudget,
 } from "./benchmark-call-budget.js";
+import { benchmarkOptions, suiteOptions } from "./benchmark-options.js";
 import { createBenchmarkMeter, type MeasuredModel } from "./benchmark-usage.js";
 import {
-  memoryBaselineSuiteOptions,
   runMemoryBaselineSuiteByMethod,
   type BaselineMethod,
   type BaselineModel,
 } from "./context-baselines.js";
 import { runMnemicReplay, type ReplayDependencies } from "./mnemic-replay.js";
-import { benchmarkFlagOverridesSchema, survivalPairOptions } from "./survival-pair-options.js";
 
-const benchmarkOptions = survivalPairOptions.omit({ topK: true }).extend({
-  mnemicFlagOverrides: benchmarkFlagOverridesSchema.optional(),
-  resolutionExperiment: z.enum(["write", "read"]).optional(),
-});
-
-const suiteOptions = memoryBaselineSuiteOptions.merge(benchmarkOptions);
 type SuiteDependencies = Omit<ReplayDependencies, "answerModel" | "callBudget">;
 
 async function replayBenchmark(

@@ -19,6 +19,7 @@ import type { ProviderFactory } from "../src/providers/factory.js";
 import { retrieve, type RetrievalCandidate } from "../src/retrieval/search.js";
 import { answerWithBudget, type ContextModel } from "./benchmark-answer.js";
 import type { ModelCallBudget } from "./benchmark-call-budget.js";
+import { checkResolutionFlags } from "./benchmark-options.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { benchmarkResolutionProfile } from "./survival-pair-options.js";
@@ -148,7 +149,7 @@ export async function runMnemicReplay(
   const reinforce = scope === "BENCHMARK" && overrides.read_time_reinforcement === true;
   const experiment = scope === "BENCHMARK" ? options.resolutionExperiment : undefined;
   const readTime = experiment === "read";
-  if (experiment && reinforce) throw Error("INVALID_BENCHMARK_RESOLUTION_FLAGS");
+  checkResolutionFlags(experiment, reinforce);
   const stored = await readFeatureFlags(db);
   const mnemicFlagsSnapshot = await captureFeatureFlags(
     db,
