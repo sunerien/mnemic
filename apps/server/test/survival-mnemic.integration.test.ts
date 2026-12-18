@@ -370,6 +370,31 @@ it("compares independently replayed projects with and without vector retrieval",
     deltaPercentagePoints: -50,
   });
   expect(result.stdout).not.toMatch(/offline answer|PostgreSQL|referenceAnswer|unusable/);
+
+  const matrix = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/compare-survival-matrix.ts"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: { DATABASE_URL: "unusable" },
+      encoding: "utf8",
+      input: [control, variant].map((record) => JSON.stringify(record)).join("\n"),
+      timeout: 10_000,
+    },
+  );
+  expect(matrix.status, matrix.stderr).toBe(0);
+  const comparison = JSON.parse(matrix.stdout);
+  expect(comparison.control).toEqual(report.control);
+  expect(comparison.variants).toEqual([{ flag: "retrieval_vector", ...report.variant }]);
+  expect(comparison.checkpoints[0].variants).toMatchObject([
+    {
+      flag: "retrieval_vector",
+      losses: [at50!.id],
+      deltaPercentagePoints: -50,
+      contributionPercentagePoints: 50,
+    },
+  ]);
+  expect(matrix.stdout).not.toMatch(/offline answer|PostgreSQL|referenceAnswer|unusable/);
 }, 30_000);
 
 it("pins the effective flags across writeback, recall, and scoring when stored flags change", async () => {

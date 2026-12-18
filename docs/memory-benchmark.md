@@ -476,6 +476,44 @@ meaning as in the batch scorer. Check each batch for its flag revision
 and call budget. Only the single-run format reports top-level flag
 snapshots and a shared call limit.
 
+### Compare Survival module contributions
+
+Use one shared control to compare up to five switches on the same questions.
+Supply one graded review or an array of graded reviews per JSONL line.
+Start with the control, then provide one to five variants. For example,
+with the gate enabled and entity retrieval disabled in the control, run
+
+```sh
+jq -c '.' control.json gate-off.json entity-on.json |
+  pnpm --filter @mnemic/server --silent run eval:survival-matrix > matrix.json
+jq -r '.checkpoints[] | .checkpoint as $at | .variants[] |
+  [$at, .flag, .contributionPercentagePoints] | @tsv' matrix.json
+```
+
+Each variant must flip exactly one supported flag relative to the control.
+Use each flag once. Match the run settings, questions, project grouping and
+call limits across all runs. Use fresh database projects, retrieval traces
+and belief versions for every run, including between variants. The report
+lists missing and unsupported flags separately and preserves batch budgets
+and available metering once per run.
+
+At each checkpoint, a question counts only if every Mnemic run has a grade
+and fits the context budget. Check `excluded` for missing grades and context
+overflows by run. Abstentions count as misses. Vector-memory grades are
+validated separately and do not affect this denominator. Percentages are
+`null` when no questions qualify.
+
+`gains`, `losses` and `deltaPercentagePoints` compare the variant to the
+control. `contributionPercentagePoints` always measures accuracy with the
+flag enabled minus accuracy with it disabled. For example, if turning off
+the gate loses one correct answer in ten, the delta is −10 points and the
+gate contributes +10 points. Effects depend on the other flag settings.
+Do not add them together or infer a Survival threshold verdict.
+
+This offline command reads only stdin. Each line may contain up to 8 MiB
+of UTF-8 JSON. Invalid input, blank lines or extra arguments cause exit 1
+with `INVALID_MEMORY_SURVIVAL_MATRIX` and no partial report.
+
 ## Run Mnemic and all five baselines together
 
 Use `runMemoryBenchmarkSuite` from `apps/server/scripts/benchmark-mnemic.ts`

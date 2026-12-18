@@ -1,6 +1,6 @@
-import { FeatureFlagsSchema } from "@mnemic/shared/flags";
+import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
-import { prepareSurvivalAblationBatches } from "./survival-batch.js";
+import { createMatchedBatchReader } from "./survival-batch.js";
 import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
 import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
 
@@ -16,11 +16,28 @@ const matchedFields = [
   "topK",
 ] as const;
 
+export function survivalAblationFlag(controlFlags: FeatureFlags, variantFlags: FeatureFlags) {
+  const changed = FeatureFlagsSchema.keyof().options.filter(
+    (key) => controlFlags[key] !== variantFlags[key],
+  );
+  const [flag] = changed;
+  if (
+    changed.length !== 1 ||
+    !flag ||
+    !survivalFlagOverridesSchema.keyof().safeParse(flag).success
+  ) {
+    throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
+  }
+
+  return flag;
+}
+
 export function compareSurvivalAblation(input: unknown) {
   const parsed = inputSchema.parse(input);
+  const read = createMatchedBatchReader();
   const batches =
     Array.isArray(parsed.control) || Array.isArray(parsed.variant)
-      ? prepareSurvivalAblationBatches(parsed.control, parsed.variant)
+      ? { control: read(parsed.control), variant: read(parsed.variant) }
       : null;
   const control = validateGradedSurvivalPair(batches?.control.submission ?? parsed.control);
   const variant = validateGradedSurvivalPair(batches?.variant.submission ?? parsed.variant);
@@ -42,17 +59,7 @@ export function compareSurvivalAblation(input: unknown) {
     throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
   }
 
-  const changed = FeatureFlagsSchema.keyof().options.filter(
-    (key) => controlFlags[key] !== variantFlags[key],
-  );
-  const [flag] = changed;
-  if (
-    changed.length !== 1 ||
-    !flag ||
-    !survivalFlagOverridesSchema.keyof().safeParse(flag).success
-  ) {
-    throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
-  }
+  const flag = survivalAblationFlag(controlFlags, variantFlags);
 
   const checkpoints = control.checkpoints.map((checkpoint) => {
     const questions = probes.filter(({ question }) => question.checkpoint === checkpoint);
