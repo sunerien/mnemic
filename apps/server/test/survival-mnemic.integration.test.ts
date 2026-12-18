@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readFeatureFlags, updateFeatureFlags } from "../src/flags/repository.js";
 import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
@@ -259,6 +261,56 @@ const pairOptions = {
   extractionModel: "offline-extraction@1",
   seed: 42,
 };
+
+it("scores two independent project runs through the offline batch CLI", async () => {
+  const { models, answerModel, deps } = setup([]);
+  const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
+  const drafts = [];
+  for (const probe of [secondAt50, at50!]) {
+    const pair = await runSurvivalPair(
+      { ...pairOptions, questionIds: [probe.id], maxModelCalls: 104 },
+      { ...deps, model },
+    );
+    const draft = prepareSurvivalReview(pair);
+    drafts.push({
+      ...draft,
+      grades: draft.grades.map((grade) => ({
+        ...grade,
+        outcome: grade.method === "mnemic" ? "correct" : "abstain",
+      })),
+    });
+  }
+  expect(models.generate).toHaveBeenCalledTimes(100);
+  expect(models.embedding).toHaveBeenCalledTimes(2);
+  expect(model.embed).toHaveBeenCalledTimes(102);
+  expect(model.answer).toHaveBeenCalledTimes(4);
+
+  const result = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/evaluate-survival-batch.ts"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: { DATABASE_URL: "unusable" },
+      encoding: "utf8",
+      input: JSON.stringify(drafts),
+      timeout: 10_000,
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  const report = JSON.parse(result.stdout);
+  expect(report.status).toBe("insufficient-data");
+  expect(report.totalModelCalls).toBe("208");
+  expect(report.batches.map((part: { projectIds: string[] }) => part.projectIds)).toEqual([
+    [first!.id],
+    [second!.id],
+  ]);
+  expect(report.checkpoints[0].diagnostics).toMatchObject({
+    jointlyGradedQuestions: 2,
+    mnemicOnlyCorrectIds: [at50!.id, secondAt50.id],
+  });
+  expect(result.stdout).not.toMatch(/offline answer|PostgreSQL|referenceAnswer|unusable/);
+}, 30_000);
 
 it("pins the effective flags across writeback, recall, and scoring when stored flags change", async () => {
   const { models, answerModel, deps } = setup([]);

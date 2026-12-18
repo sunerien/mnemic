@@ -28,6 +28,7 @@
     "eval:survival-plan": "node --import tsx scripts/plan-survival-run.ts",
     "eval:survival-review": "node --import tsx scripts/prepare-survival-review.ts",
     "eval:survival-pair": "node --import tsx scripts/evaluate-survival-pair.ts",
+    "eval:survival-batch": "node --import tsx scripts/evaluate-survival-batch.ts",
     "eval:survival-ablation": "node --import tsx scripts/compare-survival-ablation.ts",
     "test": "vitest run",
     "lint": "eslint .",
