@@ -2,7 +2,11 @@ import type { z } from "zod";
 import type { UsagePricing } from "../src/usage/pricing.js";
 import { readUsageReport } from "../src/usage/read.js";
 import type { BaselineModel } from "./context-baselines.js";
-import { comparisonMethods, runUsageSchema } from "./memory-run-comparison.js";
+import {
+  comparisonMethods,
+  createUsageAccumulator,
+  runUsageSchema,
+} from "./memory-run-comparison.js";
 import type { ReplayDependencies } from "./mnemic-replay.js";
 
 type Method = (typeof comparisonMethods)[number];
@@ -14,38 +18,6 @@ export type MeasuredModel = Pick<BaselineModel, "countInputTokens"> & {
     ...args: Parameters<BaselineModel[K]>
   ) => MeasuredCall<Awaited<ReturnType<BaselineModel[K]>>>;
 };
-
-function accumulator() {
-  let observed = false;
-  let tokens: bigint | null = 0n;
-  let cost: bigint | null = 0n;
-  let currency: string | undefined;
-
-  function add(row: Usage | null) {
-    observed = true;
-    const price = row?.estimatedCost;
-    if (tokens === null || row?.totalTokens == null) tokens = null;
-    else tokens += BigInt(row.totalTokens);
-    if (cost === null || !price || (currency && currency !== price.currency)) cost = null;
-    else {
-      currency = price.currency;
-      // Both sources use exactly twelve fractional places.
-      cost += BigInt(price.amount.replace(".", ""));
-    }
-  }
-  function summary(): Usage {
-    if (!observed) return { totalTokens: null, estimatedCost: null };
-    const digits = cost?.toString().padStart(13, "0");
-    return {
-      totalTokens: tokens?.toString() ?? null,
-      estimatedCost:
-        digits && currency
-          ? { currency, amount: digits.slice(0, -12) + "." + digits.slice(-12) }
-          : null,
-    };
-  }
-  return { add, summary };
-}
 
 export type MeasuredVectorModel = Pick<MeasuredModel, "countInputTokens" | "answer" | "embed">;
 
@@ -63,7 +35,7 @@ export function createBenchmarkMeter(model: MeasuredModel) {
 }
 
 export function createReplayMeter(model: MeasuredVectorModel) {
-  const totals = new Map(comparisonMethods.map((method) => [method, accumulator()]));
+  const totals = new Map(comparisonMethods.map((method) => [method, createUsageAccumulator()]));
   let externalCalls = 0;
 
   function record<T>(method: Method, { value, usage }: Measurement<T>) {

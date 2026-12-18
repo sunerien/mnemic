@@ -839,6 +839,28 @@ it("round trips measured pairs through the review and score commands without exp
     status: "insufficient-data",
   });
   expect(score.stdout).not.toMatch(/private answer|referenceAnswer|survival-offline/);
+  const other = await runMeasuredSurvivalPair(
+    { ...measuredOptions, questionIds: [secondAt50.id] },
+    deps,
+  );
+  const batch = offline("evaluate-survival-batch", [review, prepareSurvivalReview(other)]);
+  expect(batch.status, batch.stderr).toBe(0);
+  expect(JSON.parse(batch.stdout)).toMatchObject({
+    totalModelCalls: "208",
+    usageTotals: {
+      measuredBatches: 2,
+      sdkCompleteBatches: 2,
+      mnemic: {
+        totalTokens: "18014398509483492",
+        estimatedCost: { currency: "USD", amount: "0.002006000002" },
+      },
+      "vector-memory": {
+        totalTokens: "18014398509482190",
+        estimatedCost: { currency: "USD", amount: "0.000000000308" },
+      },
+    },
+  });
+  expect(batch.stdout).not.toMatch(/private answer|referenceAnswer|survival-offline/);
   review.pair.metering.usage.mnemic.api_key = "private";
   const rejected = offline("evaluate-survival-pair", review);
   expect(rejected.status).toBe(1);

@@ -27,6 +27,7 @@ it("scores 20 independently reviewed projects exactly like one 180-probe run", (
     totalModelCalls: "22190",
   });
   expect(result).not.toHaveProperty("modelCallBudget");
+  expect(result).not.toHaveProperty("usageTotals");
   expect(result).not.toHaveProperty("mnemicFlagsSnapshot");
   expect(result.batches).toHaveLength(20);
   expect(result.batches[1]).toEqual({
@@ -377,6 +378,130 @@ function metering(tokens: string) {
   };
 }
 
+it("sums each measured batch once regardless of projects, probes and grading coverage", () => {
+  const a = submission(0);
+  const b = submission(1, 0, 1);
+  a.pair.rows.push(...submission(2).pair.rows);
+  b.grades = [];
+  const first = metering("9007199254740993");
+  const second = metering("9");
+  first.usage.mnemic.estimatedCost.amount = "1234567890123456789.999999999999";
+  second.usage.mnemic.estimatedCost.amount = "0.000000000002";
+  Object.assign(a.pair, { metering: first });
+  Object.assign(b.pair, { metering: second });
+  const result = scoreSurvivalBatch([b, a]);
+  expect(result).toMatchObject({
+    usageTotals: {
+      measuredBatches: 2,
+      sdkCompleteBatches: 2,
+      mnemic: {
+        totalTokens: "9007199254741002",
+        estimatedCost: { currency: "USD", amount: "1234567890123456790.000000000001" },
+      },
+      "vector-memory": { totalTokens: "0", estimatedCost: null },
+    },
+  });
+  expect(scoreSurvivalBatch([a, b])).toEqual(result);
+});
+
+it("bounds integer digits independently for offline sums without rewriting receipts", () => {
+  const draft = submission(0);
+  const digits = "9".repeat(128);
+  const receipt = metering(digits);
+  receipt.usage.mnemic.estimatedCost.amount = digits + "9.000000000000";
+  const price = { currency: "EUR", amount: digits + ".000000000001" };
+  Object.assign(receipt.usage["vector-memory"], {
+    totalTokens: digits + "9",
+    estimatedCost: price,
+  });
+  Object.assign(draft.pair, { metering: receipt });
+  expect(scoreSurvivalBatch([draft])).toMatchObject({
+    batches: [{ metering: receipt }],
+    usageTotals: {
+      mnemic: { totalTokens: digits, estimatedCost: null },
+      "vector-memory": { totalTokens: null, estimatedCost: price },
+    },
+  });
+});
+
+it("isolates incomplete SDK coverage from vector receipts and preserves zero prices", () => {
+  const parts = [submission(0), submission(1)];
+  for (const [i, part] of parts.entries()) {
+    const receipt = metering("99");
+    Object.assign(receipt.usage["vector-memory"], {
+      totalTokens: "12",
+      estimatedCost: { currency: "EUR", amount: "0.000000000000" },
+    });
+    if (i === 0) {
+      receipt.sdkCoverage = "incomplete";
+      Object.assign(receipt.usage.mnemic, { totalTokens: null, estimatedCost: null });
+    }
+    Object.assign(part.pair, { metering: receipt });
+  }
+  expect(scoreSurvivalBatch(parts)).toMatchObject({
+    usageTotals: {
+      measuredBatches: 2,
+      sdkCompleteBatches: 1,
+      mnemic: { totalTokens: null, estimatedCost: null },
+      "vector-memory": {
+        totalTokens: "24",
+        estimatedCost: { currency: "EUR", amount: "0.000000000000" },
+      },
+    },
+  });
+});
+
+it.each(["currency", "missing price", "revision", "unpriced SDK"])(
+  "withholds only the affected cost for %s",
+  (reason) => {
+    const parts = [submission(0), submission(1)];
+    for (const [i, part] of parts.entries()) {
+      const receipt = metering("11");
+      Object.assign(receipt.usage["vector-memory"], {
+        estimatedCost: { currency: "USD", amount: "1.000000000000" },
+      });
+      if (reason === "unpriced SDK") Object.assign(receipt, { pricingRevision: null });
+      if (i === 1) {
+        if (reason === "currency") receipt.usage.mnemic.estimatedCost.currency = "EUR";
+        if (reason === "missing price")
+          Object.assign(receipt.usage.mnemic, { estimatedCost: null });
+        if (reason === "revision") receipt.pricingRevision = "b".repeat(64);
+      }
+      Object.assign(part.pair, { metering: receipt });
+    }
+    expect(scoreSurvivalBatch(parts)).toMatchObject({
+      usageTotals: {
+        mnemic: { totalTokens: "22", estimatedCost: null },
+        "vector-memory": {
+          totalTokens: "0",
+          estimatedCost: { currency: "USD", amount: "2.000000000000" },
+        },
+      },
+    });
+  },
+);
+
+it("keeps ablation totals separate and preserves prices when tokens are unknown", () => {
+  const { control, variant } = ablationParts(2);
+  for (const row of control) Object.assign(row.pair, { metering: metering("41") });
+  for (const row of variant) {
+    const receipt = metering("15");
+    Object.assign(receipt.usage.mnemic, { totalTokens: null });
+    Object.assign(row.pair, { metering: receipt });
+  }
+  expect(compareSurvivalAblation({ control, variant })).toMatchObject({
+    control: { usageTotals: { mnemic: { totalTokens: "82" } } },
+    variant: {
+      usageTotals: {
+        mnemic: {
+          totalTokens: null,
+          estimatedCost: { currency: "USD", amount: "0.000000000000" },
+        },
+      },
+    },
+  });
+});
+
 it("keeps measured and legacy runs separate when sorting and comparing Survival batches", () => {
   const { control, variant } = ablationParts(2);
   const before = metering("9007199254740993");
@@ -385,6 +510,14 @@ it("keeps measured and legacy runs separate when sorting and comparing Survival 
   Object.assign(variant[0]!.pair, { metering: after });
   const batch = scoreSurvivalBatch([...control].reverse());
   expect(batch).not.toHaveProperty("metering");
+  expect(batch).toMatchObject({
+    usageTotals: {
+      measuredBatches: 1,
+      sdkCompleteBatches: 1,
+      mnemic: { totalTokens: null, estimatedCost: null },
+      "vector-memory": { totalTokens: null, estimatedCost: null },
+    },
+  });
   expect(batch.batches[0]).toMatchObject({ metering: before });
   expect(batch.batches[1]).not.toHaveProperty("metering");
   const diff = compareSurvivalAblation({ control, variant });

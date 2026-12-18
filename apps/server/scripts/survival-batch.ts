@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
+import type { z } from "zod";
+import { createUsageAccumulator } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreSurvivalPair, survivalSubmissionSchema } from "./survival-pair-scoring.js";
 
@@ -24,6 +26,42 @@ function replayScope() {
         versions.set(version, physical);
       }
     }
+  };
+}
+
+type Metering = z.infer<typeof survivalSubmissionSchema>["pair"]["metering"];
+
+// Limit conversion of untrusted decimal strings without changing saved receipts.
+const maxIntegerDigits = 128;
+
+function summarizeUsage(receipts: Metering[]) {
+  const measured = receipts.filter((receipt) => receipt !== undefined);
+  if (!measured.length) return undefined;
+  const revision = measured[0]!.pricingRevision;
+  const samePrices = revision !== null && measured.every((r) => r.pricingRevision === revision);
+
+  function sum(method: "mnemic" | "vector-memory") {
+    if (measured.length !== receipts.length) return { totalTokens: null, estimatedCost: null };
+    // SDK pricing only applies to Mnemic. Vector prices come from adapter receipts.
+    const priced = method === "vector-memory" || samePrices;
+    const total = createUsageAccumulator();
+    for (const receipt of measured) {
+      const { totalTokens, estimatedCost } = receipt.usage[method];
+      total.add({
+        totalTokens: totalTokens && totalTokens.length <= maxIntegerDigits ? totalTokens : null,
+        estimatedCost:
+          priced && estimatedCost && estimatedCost.amount.indexOf(".") <= maxIntegerDigits
+            ? estimatedCost
+            : null,
+      });
+    }
+    return total.summary();
+  }
+  return {
+    measuredBatches: measured.length,
+    sdkCompleteBatches: measured.filter((r) => r.sdkCoverage === "complete").length,
+    mnemic: sum("mnemic"),
+    "vector-memory": sum("vector-memory"),
   };
 }
 
@@ -79,6 +117,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
   )
     throw Error("MISMATCHED_SURVIVAL_BATCH_SETTINGS");
   const batches = parts.map(({ summary }) => summary);
+  const usageTotals = summarizeUsage(batches.map((batch) => batch.metering));
   const totalModelCalls = batches.every(({ modelCallBudget }) => modelCallBudget)
     ? batches.reduce((sum, batch) => sum + BigInt(batch.modelCallBudget!.used), 0n).toString()
     : null;
@@ -88,7 +127,12 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
       pair: { ...settings, rows: parts.flatMap(({ rows }) => rows) },
       grades: parts.flatMap(({ grades }) => grades),
     },
-    metadata: { mnemicFlags: flags, batches, totalModelCalls },
+    metadata: {
+      mnemicFlags: flags,
+      batches,
+      totalModelCalls,
+      ...(usageTotals ? { usageTotals } : {}),
+    },
   };
 }
 
