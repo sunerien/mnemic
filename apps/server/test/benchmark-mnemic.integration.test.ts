@@ -798,11 +798,7 @@ it("compares metered write and read resolution on identical probes and grades de
   async function arm(resolutionExperiment: "read" | "write") {
     const { deps, model } = measuredFixture(decisions());
     model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
-    const {
-      run,
-      usage: totals,
-      sdkCoverage,
-    } = await runMeasuredMemoryBenchmarkSuite(
+    const measured = await runMeasuredMemoryBenchmarkSuite(
       {
         ...measuredOptions,
         questionIds: [ids[0], ids[1], ids[3]],
@@ -811,6 +807,7 @@ it("compares metered write and read resolution on identical probes and grades de
       },
       deps,
     );
+    const { run, sdkCoverage } = measured;
     expect(sdkCoverage).toBe("complete");
     const review = prepareMemoryBenchmarkReview(run);
     expect(review.mnemic.rows.map((row) => row.sourceMessages.map((m) => m.id))).toEqual([
@@ -826,7 +823,7 @@ it("compares metered write and read resolution on identical probes and grades de
       Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
     }
     for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
-    return { run, review, usage: totals };
+    return { ...measured, review };
   }
   const control = await arm("write");
   const variant = await arm("read");
@@ -834,6 +831,10 @@ it("compares metered write and read resolution on identical probes and grades de
   expect(report).toMatchObject({
     flag: "read_time_resolution",
     settings: { resolutionProfile: "rrf-v1" },
+    usageDelta: {
+      totalTokens: "-3",
+      estimatedCost: { currency: "USD", amount: "-0.000003000000" },
+    },
     control: { flagsSnapshot: { flags: { read_time_resolution: false } } },
     variant: { flagsSnapshot: { flags: { read_time_resolution: true } } },
     metrics: { conflictResolutionAccuracy: { deltaPercentagePoints: 0 } },
@@ -1054,7 +1055,7 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
     const { deps, model } = measuredFixture();
     model.extract.mockReturnValue({ value: [], usage: usage("7") });
     model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
-    const { run, usage: totals } = await runMeasuredMemoryBenchmarkSuite(
+    const measured = await runMeasuredMemoryBenchmarkSuite(
       {
         ...suiteOptions,
         mnemicFlagOverrides: { retrieval_vector: vector, retrieval_keyword: keyword },
@@ -1062,12 +1063,12 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
       },
       deps,
     );
-    const review = prepareMemoryBenchmarkReview(run);
+    const review = prepareMemoryBenchmarkReview(measured.run);
     Object.assign(review.mnemic, { writes: [] });
     for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
       Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
     }
-    return { run, review, usage: totals };
+    return { ...measured, review };
   }
   const control = await submission(true);
   const variant = await submission(false);
@@ -1085,8 +1086,13 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
   expect(report.settings.questionIds).toHaveLength(100);
   expect(report).toMatchObject({
     flag: "retrieval_vector",
-    control: { callsUsed: 1040, usage: usage("1600", "0.001900000100") },
+    control: {
+      callsUsed: 1040,
+      usage: usage("1600", "0.001900000100"),
+      metering: { sdkCoverage: "complete", pricingRevision: control.pricingRevision },
+    },
     variant: { callsUsed: 940, usage: usage("1300", "0.001600000100") },
+    usageDelta: usage("-300", "-0.000300000000"),
     metrics: {
       temporalAccuracy: { control: { numerator: 0, denominator: 20 }, deltaPercentagePoints: 0 },
       abstentionAccuracy: {
@@ -1115,10 +1121,16 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
         profile: "default",
         control: report.control,
         variants: [
-          { flag: "retrieval_vector", variant: report.variant, metrics: report.metrics },
+          {
+            flag: "retrieval_vector",
+            variant: report.variant,
+            metrics: report.metrics,
+            usageDelta: report.usageDelta,
+          },
           {
             flag: "retrieval_keyword",
             variant: { callsUsed: 1040, usage: report.control.usage },
+            usageDelta: usage("0", "0.000000000000"),
             metrics: report.metrics,
           },
         ],

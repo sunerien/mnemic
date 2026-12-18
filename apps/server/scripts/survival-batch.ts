@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
-import { createUsageAccumulator } from "./memory-run-comparison.js";
+import { boundedUsage, createUsageAccumulator } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreSurvivalPair, survivalSubmissionSchema } from "./survival-pair-scoring.js";
 
@@ -31,9 +31,6 @@ function replayScope() {
 
 type Metering = z.infer<typeof survivalSubmissionSchema>["pair"]["metering"];
 
-// Limit conversion of untrusted decimal strings without changing saved receipts.
-const maxIntegerDigits = 128;
-
 function summarizeUsage(receipts: Metering[]) {
   const measured = receipts.filter((receipt) => receipt !== undefined);
   if (!measured.length) return undefined;
@@ -45,16 +42,7 @@ function summarizeUsage(receipts: Metering[]) {
     // SDK pricing only applies to Mnemic. Vector prices come from adapter receipts.
     const priced = method === "vector-memory" || samePrices;
     const total = createUsageAccumulator();
-    for (const receipt of measured) {
-      const { totalTokens, estimatedCost } = receipt.usage[method];
-      total.add({
-        totalTokens: totalTokens && totalTokens.length <= maxIntegerDigits ? totalTokens : null,
-        estimatedCost:
-          priced && estimatedCost && estimatedCost.amount.indexOf(".") <= maxIntegerDigits
-            ? estimatedCost
-            : null,
-      });
-    }
+    for (const receipt of measured) total.add(boundedUsage(receipt.usage[method], priced));
     return total.summary();
   }
   return {

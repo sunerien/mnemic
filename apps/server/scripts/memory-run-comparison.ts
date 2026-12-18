@@ -29,6 +29,44 @@ export const runUsageSchema = z
 
 type Usage = z.infer<typeof runUsageSchema>;
 
+// Bound BigInt conversions on offline inputs without modifying the source receipts.
+const maxIntegerDigits = 128;
+export function boundedUsage({ totalTokens, estimatedCost }: Usage, priced: boolean): Usage {
+  return {
+    totalTokens: totalTokens && totalTokens.length <= maxIntegerDigits ? totalTokens : null,
+    estimatedCost:
+      priced && estimatedCost && estimatedCost.amount.indexOf(".") <= maxIntegerDigits
+        ? estimatedCost
+        : null,
+  };
+}
+
+function costUnits(amount: string) {
+  return BigInt(amount.replace(".", ""));
+}
+
+function formatCost(units: bigint) {
+  const digits = (units < 0n ? -units : units).toString().padStart(13, "0");
+  return (units < 0n ? "-" : "") + digits.slice(0, -12) + "." + digits.slice(-12);
+}
+
+export function usageDifference(control: Usage, variant: Usage, samePrices: boolean) {
+  const before = boundedUsage(control, samePrices);
+  const after = boundedUsage(variant, samePrices);
+  const a = before.estimatedCost;
+  const b = after.estimatedCost;
+  return {
+    totalTokens:
+      before.totalTokens !== null && after.totalTokens !== null
+        ? (BigInt(after.totalTokens) - BigInt(before.totalTokens)).toString()
+        : null,
+    estimatedCost:
+      a && b && a.currency === b.currency
+        ? { currency: a.currency, amount: formatCost(costUnits(b.amount) - costUnits(a.amount)) }
+        : null,
+  };
+}
+
 export function createUsageAccumulator() {
   let observed = false;
   let tokens: bigint | null = 0n;
@@ -44,18 +82,14 @@ export function createUsageAccumulator() {
     else {
       currency = price.currency;
       // All receipts use exactly twelve fractional places.
-      cost += BigInt(price.amount.replace(".", ""));
+      cost += costUnits(price.amount);
     }
   }
   function summary(): Usage {
     if (!observed) return { totalTokens: null, estimatedCost: null };
-    const digits = cost?.toString().padStart(13, "0");
     return {
       totalTokens: tokens?.toString() ?? null,
-      estimatedCost:
-        digits && currency
-          ? { currency, amount: digits.slice(0, -12) + "." + digits.slice(-12) }
-          : null,
+      estimatedCost: cost !== null && currency ? { currency, amount: formatCost(cost) } : null,
     };
   }
   return { add, summary };

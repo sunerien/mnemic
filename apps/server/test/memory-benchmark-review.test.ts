@@ -765,6 +765,11 @@ it("accepts complete measured submissions in both CLIs and refuses a corrupt las
   }
   const full = JSON.parse(result.stdout);
   const group = JSON.parse(table.stdout).groups[0];
+  expect(full.usageDelta).toEqual({
+    totalTokens: "0",
+    estimatedCost: { currency: "USD", amount: "0.000000000000" },
+  });
+  expect(group.variants[0].usageDelta).toEqual(full.usageDelta);
   expect(group.control).toEqual(full.control);
   expect(group.variants[0].variant.metering).toEqual({
     pricingRevision: "a".repeat(64),
@@ -779,6 +784,100 @@ it("accepts complete measured submissions in both CLIs and refuses a corrupt las
     expect(bad.stderr).toBe("INVALID_MEMORY_BENCHMARK_" + code + "\n");
     expect(bad.stdout).toBe("");
   }
+});
+
+it("computes signed Mnemic usage as variant minus control without rounding across zero", async () => {
+  const pair = await ablation();
+  const control = measuredArm(pair.control);
+  const variant = measuredArm(pair.variant);
+  control.usage.mnemic.estimatedCost.amount = "1234567890123456789.000000000000";
+  variant.usage.mnemic.estimatedCost.amount = "1234567890123456788.999999999999";
+  variant.usage.mnemic.totalTokens = "1";
+  expect(compareMemoryBenchmarkAblation({ control, variant })).toMatchObject({
+    usageDelta: {
+      totalTokens: "-9007199254740992",
+      estimatedCost: { currency: "USD", amount: "-0.000000000001" },
+    },
+  });
+  expect(compareMemoryBenchmarkAblation({ control: variant, variant: control })).toMatchObject({
+    usageDelta: {
+      totalTokens: "9007199254740992",
+      estimatedCost: { currency: "USD", amount: "0.000000000001" },
+    },
+  });
+});
+
+it.each(["currency", "different revision", "no revision", "missing price"])(
+  "keeps token differences independent from unavailable estimates (%s)",
+  async (reason) => {
+    const pair = await ablation();
+    const control = measuredArm(pair.control);
+    const variant = measuredArm(pair.variant);
+    variant.usage.mnemic.totalTokens = "9007199254740994";
+    if (reason === "currency") variant.usage.mnemic.estimatedCost.currency = "EUR";
+    if (reason === "different revision") variant.pricingRevision = "b".repeat(64);
+    if (reason === "no revision")
+      for (const arm of [control, variant]) Object.assign(arm, { pricingRevision: null });
+    if (reason === "missing price") Object.assign(control.usage.mnemic, { estimatedCost: null });
+    const report = compareMemoryBenchmarkAblation({ control, variant });
+    expect(report).toMatchObject({ usageDelta: { totalTokens: "1", estimatedCost: null } });
+    expect(report.variant.usage).toEqual(variant.usage.mnemic);
+  },
+);
+
+it("leaves missing tokens unknown and limits the work on each numeric field independently", async () => {
+  const pair = await ablation();
+  const control = measuredArm(pair.control);
+  const variant = measuredArm(pair.variant);
+  const digits = "9".repeat(128);
+  const compare = () => compareMemoryBenchmarkAblation({ control, variant });
+  Object.assign(control.usage.mnemic, { totalTokens: null });
+  variant.usage.mnemic.estimatedCost.amount = digits + ".000000000124";
+  expect(compare()).toMatchObject({
+    usageDelta: {
+      totalTokens: null,
+      estimatedCost: { currency: "USD", amount: digits + ".000000000001" },
+    },
+  });
+  control.usage.mnemic.totalTokens = "0";
+  variant.usage.mnemic.totalTokens = digits;
+  variant.usage.mnemic.estimatedCost.amount = digits + "9.000000000000";
+  expect(compare()).toMatchObject({ usageDelta: { totalTokens: digits, estimatedCost: null } });
+  variant.usage.mnemic.totalTokens += "9";
+  expect(compare()).toMatchObject({ usageDelta: { totalTokens: null, estimatedCost: null } });
+});
+
+it("tracks each matrix variant against its own profile, including incomplete SDK coverage", async () => {
+  const { control, gate, reinforce, write, read } = await matrixArms();
+  const base = measuredArm(control);
+  const incomplete = measuredArm(gate);
+  incomplete.sdkCoverage = "incomplete";
+  Object.assign(incomplete.usage.mnemic, { totalTokens: null, estimatedCost: null });
+  const otherBase = measuredArm(write);
+  otherBase.usage.mnemic.totalTokens = "42";
+  const replay = {
+    ...read,
+    usage: base.usage,
+    pricingRevision: base.pricingRevision,
+    sdkCoverage: "complete",
+  };
+  const table = await compareMemoryBenchmarkMatrix([
+    otherBase,
+    base,
+    incomplete,
+    reinforce,
+    replay,
+  ]);
+  expect(table.groups[0]!.variants[0]).toMatchObject({
+    flag: "memory_gate",
+    variant: { metering: { sdkCoverage: "incomplete" } },
+    usageDelta: { totalTokens: null, estimatedCost: null },
+  });
+  expect(table.groups[0]!.variants[1]).not.toHaveProperty("usageDelta");
+  expect(table.groups[1]!.variants[0]).toMatchObject({
+    flag: "read_time_resolution",
+    usageDelta: { totalTokens: "9007199254740951" },
+  });
 });
 
 it("scores all Mnemic questions even when full context overflows and orients effect by enabled state", async () => {
