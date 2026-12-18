@@ -408,6 +408,31 @@ it("scores only reviewed fields with exact measured usage and no answer or evide
   expect(() => assessMemoryScale(bundle)).not.toThrow();
 });
 
+it("reports reviewed misses even when the full-context method has no write population", async () => {
+  const bundle = buildMemoryBenchmarkBundle(await graded());
+  const scale = assessMemoryScale(bundle);
+  expect(scale.quality).toMatchObject({
+    status: "insufficient-data",
+    baselineMethod: "full-context",
+    methodDiagnostics: [
+      {
+        method: "mnemic",
+        writeCounts: { relevant: 1, noise: 1, neutral: 0 },
+        missedConflictIds: [after],
+        staleRecalls: [{ questionId: after, stale: 1, recalled: 1 }],
+      },
+      {
+        method: "full-context",
+        writeCounts: { relevant: 0, noise: 0, neutral: 0 },
+        unexpectedAbstentionIds: [before, after],
+      },
+    ],
+  });
+  expect(JSON.stringify(scale)).not.toMatch(
+    /PRIVATE|PostgreSQL|SQLite|write-1|traceId|sourceEvidenceIds/,
+  );
+});
+
 it("keeps only full-context overflow in the comparison and accepts explicitly reviewed zero writes", async () => {
   const { run, review } = await graded(4);
   review.mnemic.writes = [];
