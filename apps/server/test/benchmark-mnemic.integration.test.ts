@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
+import { planMemoryBenchmark } from "../scripts/benchmark-preflight.js";
 import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
 import {
   runBenchmarkMnemic,
@@ -639,6 +640,28 @@ it("rejects a late adapter failure without returning a partial suite or retrying
   expect(model.answer).toHaveBeenCalledTimes(5);
 });
 
+it("reaches the planned minimum with all prompts overflowing, no facts and native vector off", async () => {
+  const { deps, model, models } = suiteFixture();
+  model.countInputTokens.mockReturnValue(26);
+  model.extract.mockReturnValue([]);
+  const request = {
+    ...suiteOptions,
+    questionIds: [ids[4], ids[3]],
+    mnemicFlagOverrides: { retrieval_vector: false },
+    maxModelCalls: 14,
+  };
+  const plan = planMemoryBenchmark({ options: request });
+  const result = await runMemoryBenchmarkSuite(request, deps);
+  expect(result.modelCallBudget).toEqual({ limit: 14, used: 14 });
+  expect(result.modelCallBudget?.used).toBe(plan.budget.minimum.calls);
+  expect(models.generate).toHaveBeenCalledTimes(4);
+  expect(models.embedding).not.toHaveBeenCalled();
+  expect(model.extract).toHaveBeenCalledTimes(4);
+  expect(model.embed).toHaveBeenCalledTimes(6);
+  expect(model.answer).not.toHaveBeenCalled();
+  expect(model.classify).not.toHaveBeenCalled();
+});
+
 it("runs all 100 probes through all six methods with no extra calls for token counting", async () => {
   const { deps, model, models } = suiteFixture();
   model.extract.mockReturnValue([]);
@@ -663,6 +686,8 @@ it("runs all 100 probes through all six methods with no extra calls for token co
   expect(model.extract).toHaveBeenCalledTimes(80);
   expect(model.classify).not.toHaveBeenCalled();
   expect(result.modelCallBudget).toEqual({ limit: 1040, used: 1040 });
+  const plan = planMemoryBenchmark({ options: suiteOptions });
+  expect(plan.budget.allFitNoFacts.calls).toBe(result.modelCallBudget?.used);
 }, 60_000);
 
 const measuredOptions = { ...suiteOptions, questionIds: [ids[0]], maxModelCalls: 20 };
@@ -935,6 +960,8 @@ it("reports a measured 100-question run with all five baselines and actual Mem0 
     deps,
   );
   expect(measured.run.modelCallBudget).toEqual({ limit: 1300, used: 1300 });
+  const plan = planMemoryBenchmark({ options: suiteOptions });
+  expect(plan.budget.allFitOneAddPerSession.calls).toBe(measured.run.modelCallBudget?.used);
   expect(model.answer).toHaveBeenCalledTimes(600);
   expect(model.classify).toHaveBeenCalledTimes(80);
   const probe = database.questions[3]!;
