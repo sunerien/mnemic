@@ -178,14 +178,66 @@ it("attaches costs once per matrix arm even when all its questions are excluded"
   expect(result.control).toMatchObject({ usageTotals: { mnemic: { totalTokens: "20" } } });
   expect(result.variants[0]).toMatchObject({
     flag: "retrieval_keyword",
+    usageDelta: {
+      totalTokens: "30",
+      estimatedCost: { currency: "USD", amount: "30.000000000000" },
+    },
     usageTotals: {
       mnemic: { totalTokens: "50", estimatedCost: { currency: "USD", amount: "50.000000000000" } },
       "vector-memory": { totalTokens: "4" },
     },
   });
   expect(result.variants[1]).not.toHaveProperty("usageTotals");
+  expect(result.variants[1]).not.toHaveProperty("usageDelta");
+  expect(JSON.stringify(result).match(/"usageDelta"/g)).toHaveLength(1);
   expect(result.checkpoints.every((c) => c.jointlyGradedQuestions === 0)).toBe(true);
   expect(JSON.stringify(result).match(/"usageTotals"/g)).toHaveLength(2);
+});
+
+it("compares every measured variant with the control using its own pricing and coverage", async () => {
+  function measured(n: number, flag?: keyof FeatureFlags) {
+    const draft = arm(n, flag, 1)[0]!;
+    const complete = n !== 3;
+    Object.assign(draft.pair, {
+      metering: {
+        pricingRevision: (n === 1 ? "b" : "a").repeat(64),
+        sdkCoverage: complete ? "complete" : "incomplete",
+        usage: {
+          mnemic: {
+            totalTokens: complete ? String(10 - n) : null,
+            estimatedCost: complete ? { currency: "USD", amount: n + ".000000000000" } : null,
+          },
+          "vector-memory": { totalTokens: "0", estimatedCost: null },
+        },
+      },
+    });
+    return draft;
+  }
+  const report = await compareSurvivalMatrix([
+    measured(0),
+    measured(3, "retrieval_keyword"),
+    measured(1, "memory_gate"),
+    measured(2, "retrieval_entity"),
+  ]);
+  expect(report.variants).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        flag: "memory_gate",
+        usageDelta: { totalTokens: "-1", estimatedCost: null },
+      }),
+      expect.objectContaining({
+        flag: "retrieval_entity",
+        usageDelta: {
+          totalTokens: "-2",
+          estimatedCost: { currency: "USD", amount: "2.000000000000" },
+        },
+      }),
+      expect.objectContaining({
+        flag: "retrieval_keyword",
+        usageDelta: { totalTokens: null, estimatedCost: null },
+      }),
+    ]),
+  );
 });
 
 it("requires a control and at least one variant", async () => {

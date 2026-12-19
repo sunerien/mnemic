@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
-import { boundedUsage, createUsageAccumulator } from "./memory-run-comparison.js";
+import {
+  boundedUsage,
+  createUsageAccumulator,
+  usageTotalsDifference,
+} from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreSurvivalPair, survivalSubmissionSchema } from "./survival-pair-scoring.js";
 
@@ -31,7 +35,7 @@ function replayScope() {
 
 type Metering = z.infer<typeof survivalSubmissionSchema>["pair"]["metering"];
 
-function summarizeUsage(receipts: Metering[]) {
+export function summarizeUsage(receipts: Metering[]) {
   const measured = receipts.filter((receipt) => receipt !== undefined);
   if (!measured.length) return undefined;
   const revision = measured[0]!.pricingRevision;
@@ -46,10 +50,26 @@ function summarizeUsage(receipts: Metering[]) {
     return total.summary();
   }
   return {
-    measuredBatches: measured.length,
-    sdkCompleteBatches: measured.filter((r) => r.sdkCoverage === "complete").length,
-    mnemic: sum("mnemic"),
-    "vector-memory": sum("vector-memory"),
+    pricingRevision: samePrices ? revision : null,
+    usage: {
+      measuredBatches: measured.length,
+      sdkCompleteBatches: measured.filter((r) => r.sdkCoverage === "complete").length,
+      mnemic: sum("mnemic"),
+      "vector-memory": sum("vector-memory"),
+    },
+  };
+}
+
+type ArmUsage = ReturnType<typeof summarizeUsage>;
+
+export function survivalUsageDelta(control: ArmUsage, variant: ArmUsage) {
+  if (!control || !variant) return {};
+  return {
+    usageDelta: usageTotalsDifference(
+      control.usage.mnemic,
+      variant.usage.mnemic,
+      control.pricingRevision !== null && control.pricingRevision === variant.pricingRevision,
+    ),
   };
 }
 
@@ -105,12 +125,13 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
   )
     throw Error("MISMATCHED_SURVIVAL_BATCH_SETTINGS");
   const batches = parts.map(({ summary }) => summary);
-  const usageTotals = summarizeUsage(batches.map((batch) => batch.metering));
+  const metering = summarizeUsage(batches.map((batch) => batch.metering));
   const totalModelCalls = batches.every(({ modelCallBudget }) => modelCallBudget)
     ? batches.reduce((sum, batch) => sum + BigInt(batch.modelCallBudget!.used), 0n).toString()
     : null;
   return {
     settings,
+    metering,
     submission: {
       pair: { ...settings, rows: parts.flatMap(({ rows }) => rows) },
       grades: parts.flatMap(({ grades }) => grades),
@@ -119,7 +140,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
       mnemicFlags: flags,
       batches,
       totalModelCalls,
-      ...(usageTotals ? { usageTotals } : {}),
+      ...(metering ? { usageTotals: metering.usage } : {}),
     },
   };
 }

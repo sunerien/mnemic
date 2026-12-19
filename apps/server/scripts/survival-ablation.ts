@@ -1,6 +1,6 @@
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
-import { createMatchedBatchReader } from "./survival-batch.js";
+import { createMatchedBatchReader, summarizeUsage, survivalUsageDelta } from "./survival-batch.js";
 import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
 import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
 
@@ -124,6 +124,10 @@ export function compareSurvivalAblation(input: unknown) {
           ...(pair.metering ? { controlMetering: pair.metering } : {}),
           ...(variant.pair.metering ? { variantMetering: variant.pair.metering } : {}),
         }),
+    ...survivalUsageDelta(
+      batches ? batches.control.metering : summarizeUsage([pair.metering]),
+      batches ? batches.variant.metering : summarizeUsage([variant.pair.metering]),
+    ),
     flag,
     checkpoints,
   };

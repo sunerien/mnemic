@@ -481,6 +481,52 @@ it.each(["currency", "missing price", "revision", "unpriced SDK"])(
   },
 );
 
+it("subtracts complete Mnemic totals once across reordered batches, including carries", () => {
+  const { control, variant } = ablationParts(2);
+  for (const row of [...control, ...variant]) {
+    const receipt = metering("9".repeat(128));
+    receipt.usage.mnemic.estimatedCost.amount = "9".repeat(128) + ".999999999999";
+    Object.assign(row.pair, { metering: receipt });
+  }
+  const cheaper = metering("9".repeat(127) + "8");
+  cheaper.usage.mnemic.estimatedCost.amount = "9".repeat(128) + ".999999999998";
+  cheaper.usage["vector-memory"].totalTokens = "1000";
+  Object.assign(variant[1]!.pair, { metering: cheaper });
+  const result = runAblation({ control, variant: variant.reverse() });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).usageDelta).toEqual({
+    totalTokens: "-1",
+    estimatedCost: { currency: "USD", amount: "-0.000000000001" },
+  });
+  expect(result.stdout.match(/"usageDelta"/g)).toHaveLength(1);
+});
+
+it.each(["revision", "unpriced", "currency", "oversized cost"] as const)(
+  "keeps token changes independent of incompatible prices (%s)",
+  (reason) => {
+    const { control, variant } = ablationParts(1);
+    const before = metering("9007199254740992");
+    const after = metering("9007199254740993");
+    if (reason === "revision") after.pricingRevision = "b".repeat(64);
+    if (reason === "unpriced") {
+      for (const receipt of [before, after]) Object.assign(receipt, { pricingRevision: null });
+    }
+    if (reason === "currency") after.usage.mnemic.estimatedCost.currency = "EUR";
+    if (reason === "oversized cost")
+      after.usage.mnemic.estimatedCost.amount = "1".repeat(129) + ".000000000000";
+    Object.assign(control[0]!.pair, { metering: before });
+    Object.assign(variant[0]!.pair, { metering: after });
+    for (const input of [
+      { control, variant },
+      { control: control[0], variant: variant[0] },
+    ]) {
+      expect(compareSurvivalAblation(input)).toMatchObject({
+        usageDelta: { totalTokens: "1", estimatedCost: null },
+      });
+    }
+  },
+);
+
 it("keeps ablation totals separate and preserves prices when tokens are unknown", () => {
   const { control, variant } = ablationParts(2);
   for (const row of control) Object.assign(row.pair, { metering: metering("41") });
@@ -491,6 +537,7 @@ it("keeps ablation totals separate and preserves prices when tokens are unknown"
   }
   expect(compareSurvivalAblation({ control, variant })).toMatchObject({
     control: { usageTotals: { mnemic: { totalTokens: "82" } } },
+    usageDelta: { totalTokens: null, estimatedCost: { currency: "USD", amount: "0.000000000000" } },
     variant: {
       usageTotals: {
         mnemic: {
@@ -524,6 +571,7 @@ it("keeps measured and legacy runs separate when sorting and comparing Survival 
   expect(diff).toMatchObject({
     control: { batches: [{ metering: before }, { flagRevision: 1 }] },
     variant: { batches: [{ metering: after }, { flagRevision: 11 }] },
+    usageDelta: { totalTokens: null, estimatedCost: null },
   });
   expect(diff.checkpoints[0]?.deltaPercentagePoints).toBe(0);
 });
@@ -532,13 +580,19 @@ it("preserves per-side metering in single-run ablations without inventing legacy
   const { control, variant } = ablationParts(1);
   const compare = () => compareSurvivalAblation({ control: control[0], variant: variant[0] });
   expect(compare()).not.toHaveProperty("controlMetering");
+  expect(compare()).not.toHaveProperty("usageDelta");
   Object.assign(control[0]!.pair, { metering: metering("123") });
   expect(compare()).toMatchObject({ controlMetering: metering("123") });
   expect(compare()).not.toHaveProperty("variantMetering");
+  expect(compare()).not.toHaveProperty("usageDelta");
   Object.assign(variant[0]!.pair, { metering: metering("456") });
   expect(compare()).toMatchObject({
     controlMetering: metering("123"),
     variantMetering: metering("456"),
+    usageDelta: {
+      totalTokens: "333",
+      estimatedCost: { currency: "USD", amount: "0.000000000000" },
+    },
   });
 });
 

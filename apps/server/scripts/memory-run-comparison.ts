@@ -51,8 +51,15 @@ function formatCost(units: bigint) {
 }
 
 export function usageDifference(control: Usage, variant: Usage, samePrices: boolean) {
-  const before = boundedUsage(control, samePrices);
-  const after = boundedUsage(variant, samePrices);
+  return usageTotalsDifference(
+    boundedUsage(control, true),
+    boundedUsage(variant, true),
+    samePrices,
+  );
+}
+
+// Batch totals can carry into extra digits. Bound each input receipt before summing.
+export function usageTotalsDifference(before: Usage, after: Usage, samePrices: boolean) {
   const a = before.estimatedCost;
   const b = after.estimatedCost;
   return {
@@ -61,7 +68,7 @@ export function usageDifference(control: Usage, variant: Usage, samePrices: bool
         ? (BigInt(after.totalTokens) - BigInt(before.totalTokens)).toString()
         : null,
     estimatedCost:
-      a && b && a.currency === b.currency
+      samePrices && a && b && a.currency === b.currency
         ? { currency: a.currency, amount: formatCost(costUnits(b.amount) - costUnits(a.amount)) }
         : null,
   };
