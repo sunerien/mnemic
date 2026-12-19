@@ -118,6 +118,7 @@ it("compares the same graded probes and exposes omissions at each checkpoint", (
       },
     ],
   });
+  expect(report).not.toHaveProperty("selectionExposure");
   expect(report.checkpoints[0].controlAccuracyPercent).toBeCloseTo(100 / 3);
   expect(report.checkpoints[0].variantAccuracyPercent).toBeCloseTo(200 / 3);
   expect(report.checkpoints[0].deltaPercentagePoints).toBeCloseTo(100 / 3);
@@ -149,7 +150,7 @@ it.each([
     "an unsupported ablation",
     ({ variant }) => {
       variant.pair.mnemicFlagsSnapshot.flags.memory_gate = true;
-      variant.pair.mnemicFlagsSnapshot.flags.read_time_reinforcement = true;
+      variant.pair.mnemicFlagsSnapshot.flags.read_time_resolution = true;
     },
   ],
   ["a different seed", ({ variant }) => (variant.pair.seed = 99)],

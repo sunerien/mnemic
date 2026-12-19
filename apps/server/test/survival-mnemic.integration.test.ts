@@ -585,21 +585,23 @@ it("pairs the same probes and records a one-sided overflow without answering it"
   });
 });
 
-it.each([{ seed: 1.5 }, { maxModelCalls: 1.5 }])(
-  "rejects invalid pair metadata before database writes or model calls (%j)",
-  async (invalid) => {
-    const { models, answerModel, deps } = setup([]);
-    const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
-    const before = await t.sql`select id from projects order by id`;
-    await expect(
-      runSurvivalPair({ ...pairOptions, ...invalid, questionIds: [at50!.id] }, { ...deps, model }),
-    ).rejects.toThrow();
-    expect(await t.sql`select id from projects order by id`).toEqual(before);
-    expect(models.generate).not.toHaveBeenCalled();
-    expect(model.embed).not.toHaveBeenCalled();
-    expect(model.answer).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  { seed: 1.5 },
+  { maxModelCalls: 1.5 },
+  { mnemicFlagOverrides: { read_time_reinforcement: 1 } },
+  { mnemicFlagOverrides: { read_time_resolution: true } },
+])("rejects invalid pair metadata before database writes or model calls (%j)", async (invalid) => {
+  const { models, answerModel, deps } = setup([]);
+  const model = { ...answerModel, embed: vi.fn(() => [1, 0]) };
+  const before = await t.sql`select id from projects order by id`;
+  await expect(
+    runSurvivalPair({ ...pairOptions, ...invalid, questionIds: [at50!.id] }, { ...deps, model }),
+  ).rejects.toThrow();
+  expect(await t.sql`select id from projects order by id`).toEqual(before);
+  expect(models.generate).not.toHaveBeenCalled();
+  expect(model.embed).not.toHaveBeenCalled();
+  expect(model.answer).not.toHaveBeenCalled();
+});
 
 it.each([
   { phase: "extraction retry", limit: 1, output: "invalid-extraction", calls: [1, 0, 0, 0] },
@@ -814,6 +816,118 @@ it("enforces the same shared ceiling before the measured vector answer", async (
   ).rejects.toThrow("SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED");
   expect(model.answer).toHaveBeenCalledTimes(1);
   expect(model.embed).toHaveBeenCalledTimes(51);
+});
+
+function oneDecision(models: ReturnType<typeof setup>["models"]) {
+  const generate = models.generate.getMockImplementation()!;
+  let session = 0;
+  models.generate.mockImplementation(async () => {
+    models.output(++session === 7 ? [candidate()] : []);
+    return generate();
+  });
+}
+
+it("compares measured reinforcement across checkpoints without changing confidence, evidence or calls", async () => {
+  const stored = await readFeatureFlags(t.db);
+  async function run(enabled: boolean) {
+    const { models, deps } = measuredFixture();
+    oneDecision(models);
+    const overrides = { read_time_reinforcement: enabled };
+    const pending = runMeasuredSurvivalPair(
+      {
+        ...measuredOptions,
+        questionIds: [at100!.id, at50!.id],
+        maxModelCalls: 209,
+        mnemicFlagOverrides: overrides,
+      },
+      deps,
+    );
+    overrides.read_time_reinforcement = !enabled;
+    const pair = await pending;
+    const id = pair.rows[0]!.mnemic.projectId;
+    expect(pair.modelCallBudget?.used).toBe(209);
+    expect(pair.mnemicFlagsSnapshot.flags.read_time_reinforcement).toBe(enabled);
+    expect(
+      await t.sql`select reinforce_enabled, flags_snapshot from retrieval_traces where project_id=${id}`,
+    ).toEqual(
+      Array(2).fill({ reinforce_enabled: enabled, flags_snapshot: pair.mnemicFlagsSnapshot }),
+    );
+    expect(
+      await t.sql`select salience::float8, confidence::float8, importance::float8, evidence_count
+      from beliefs where project_id=${id}`,
+    ).toEqual([
+      { salience: enabled ? 1 : 0.9, confidence: 0.9, importance: 0.9, evidence_count: 1 },
+    ]);
+    return prepareSurvivalReview(pair);
+  }
+  const control = await run(false);
+  const variant = await run(true);
+  const counts = { questionsWithSelections: 2, versionSelections: 2, repeatVersionSelections: 1 };
+  expect(compareSurvivalAblation({ control, variant })).toMatchObject({
+    flag: "read_time_reinforcement",
+    selectionExposure: { control: counts, variant: counts },
+    usageDelta: { totalTokens: "0", estimatedCost: { currency: "USD", amount: "0.000000000000" } },
+  });
+  expect(await readFeatureFlags(t.db)).toEqual(stored);
+});
+
+it("keeps reinforcement off despite stored and environment flags, and applies opt-in before overflow", async () => {
+  const before = await readFeatureFlags(t.db);
+  vi.stubEnv("MNEMIC_READ_REINFORCE", "1");
+  try {
+    await t.sql`update feature_flags set flags=jsonb_set(flags,'{read_time_reinforcement}','true')`;
+    const stored = await readFeatureFlags(t.db);
+    expect(stored.flags.read_time_reinforcement).toBe(true);
+    for (const enabled of [undefined, false, true]) {
+      const { models, deps, answerModel } = setup([]);
+      oneDecision(models);
+      const pair = await runSurvivalPair(
+        {
+          ...measuredOptions,
+          inputTokenBudget: 24,
+          ...(enabled === undefined
+            ? {}
+            : { mnemicFlagOverrides: { read_time_reinforcement: enabled } }),
+        },
+        { ...deps, model: { ...answerModel, embed: () => [1, 0] } },
+      );
+      const { mnemic } = pair.rows[0]!;
+      expect(mnemic.status).toBe("context-overflow");
+      expect(answerModel.answer).not.toHaveBeenCalled();
+      expect(pair.mnemicFlagsSnapshot.flags.read_time_reinforcement).toBe(enabled === true);
+      expect(
+        await t.sql`select salience::float8 from beliefs where project_id=${mnemic.projectId}`,
+      ).toEqual([{ salience: enabled ? 0.95 : 0.9 }]);
+    }
+    expect(await readFeatureFlags(t.db)).toEqual(stored);
+  } finally {
+    vi.unstubAllEnvs();
+    await t.sql`update feature_flags set flags=${JSON.stringify(before.flags)}::jsonb`;
+  }
+});
+
+it("does not reinforce a stored belief when standalone Survival retrieval abstains", async () => {
+  const { models, deps } = setup([]);
+  oneDecision(models);
+  const report = await runSurvivalMnemic(
+    {
+      inputTokenBudget: 25,
+      questionIds: [at50!.id],
+      mnemicFlagOverrides: {
+        retrieval_keyword: false,
+        retrieval_vector: false,
+        retrieval_entity: false,
+        read_time_reinforcement: true,
+      },
+    },
+    deps,
+  );
+  const row = report.rows[0]!;
+  expect(report.mnemicFlagsSnapshot.flags.read_time_reinforcement).toBe(true);
+  expect(row).toMatchObject({ retrievalAbstained: true, beliefVersionIds: [] });
+  expect(
+    await t.sql`select salience::float8 from beliefs where project_id=${row.projectId}`,
+  ).toEqual([{ salience: 0.9 }]);
 });
 
 it("measures the saved query embedding across two ungraded Survival runs", async () => {
