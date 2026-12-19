@@ -106,7 +106,7 @@ The runner creates fresh projects, admits the original user messages in
 session order, and waits for writeback before querying each cutoff. It uses
 normal admission timestamps and synchronous writeback, so the experiment
 measures survival across session count. Each probe uses hybrid retrieval and
-the normal memory prompt with read-time reinforcement disabled. Probe text
+the normal memory prompt with read-time reinforcement off by default. Probe text
 is recorded in the retrieval trace. Probes and answers never become conversation
 messages or extraction inputs.
 
@@ -161,10 +161,11 @@ run, or omit it to run all 180 probes.
 
 For an ablation, pass `mnemicFlagOverrides` to the paired or standalone Mnemic
 runner. It accepts boolean overrides for `retrieval_vector`, `retrieval_keyword`,
-`retrieval_entity`, `memory_gate` and `authority_resolution`. For example,
+`retrieval_entity`, `memory_gate`, `authority_resolution` and `read_time_reinforcement`. For example,
 `{ "mnemicFlagOverrides": { "memory_gate": false } }` disables Gate scoring for
-that run. Redaction still applies. Overrides apply in memory, and read-time
-reinforcement stays off. The runner rejects enabled flags that require
+that run. Redaction still applies. Overrides leave the stored flags unchanged.
+Only an explicit `read_time_reinforcement: true` enables [reinforcement](#survival-reinforcement).
+The runner rejects enabled flags that require
 unsupported capabilities before replay starts.
 
 `mnemicFlagsSnapshot` records the effective flags and the source database
@@ -495,6 +496,32 @@ from the comparison. A checkpoint without jointly graded questions has
 null percentages. Use the full checkpoint scorer for the Survival
 acceptance thresholds.
 
+#### Survival reinforcement
+
+Run the same probes twice in fresh evaluation projects. Omit the override
+for the control and set `mnemicFlagOverrides: { read_time_reinforcement: true }`
+for the variant. Neither the stored flag nor `MNEMIC_READ_REINFORCE` enables
+this experiment. The switch adds no model calls. It changes the salience of
+selected beliefs in the evaluation database, including when the answer later
+overflows. See [read-time reinforcement](#read-time-reinforcement) for the
+update rule and the limits of interpreting selection counts.
+
+Use the paired comparison above or include the variant in the matrix.
+
+```sh
+jq '.selectionExposure' survival-ablation.json
+jq '.variants[] | select(.flag == "read_time_reinforcement") | .selectionExposure' matrix.json
+```
+
+Only a reinforcement comparison reports these counts. Each side counts
+all executed probes across checkpoints, regardless of grades. Selecting
+the same version at sessions 50 and 100 and a replacement at 500 gives
+three selections and one repeat. Use review drafts with project and trace
+IDs and aligned version and source arrays, including empty arrays for
+abstentions. Both commands reject shared project, trace or version IDs
+between runs, conflicting sources for one version and inconsistent
+abstention markers. Survival does not support read-time resolution.
+
 #### Compare project batches
 
 For [independent project runs](#score-survival-runs-in-project-batches),
@@ -528,9 +555,9 @@ snapshots and a shared call limit.
 
 ### Compare Survival module contributions
 
-Use one shared control to compare up to five switches on the same questions.
+Use one shared control to compare up to six switches on the same questions.
 Supply one graded review or an array of graded reviews per JSONL line.
-Start with the control, then provide one to five variants. For example,
+Start with the control, then provide one to six variants. For example,
 with the gate enabled and entity retrieval disabled in the control, run
 
 ```sh
@@ -902,8 +929,8 @@ Compare usage separately since the read arm can save indexing calls.
 Run the control with `mnemicFlagOverrides: { read_time_reinforcement: false }`
 and the variant with `mnemicFlagOverrides: { read_time_reinforcement: true }`.
 Keep any other overrides identical. Use fresh evaluation projects for both runs.
-The synthetic runner defaults to off even if the stored flag or
-`MNEMIC_READ_REINFORCE` enables reinforcement. Survival always keeps it off.
+Both the synthetic benchmark and [Survival](#survival-reinforcement) default
+to off even if the stored flag or `MNEMIC_READ_REINFORCE` enables reinforcement.
 
 With the switch on, each selected belief gains 0.05 salience up to 1.
 This happens before the answer budget check, so a context overflow can
@@ -1014,7 +1041,7 @@ historical probe can receive no memory after a correction. Keep that
 outcome when grading. The runner never substitutes a gold fact.
 
 The run inherits stored flags and accepts the [Survival overrides](#run-both-methods-together)
-plus `retrieval_time` and the explicit [reinforcement experiment](#read-time-reinforcement).
+plus `retrieval_time`.
 It pins one effective snapshot. The optional `maxModelCalls` covers extraction,
 indexing, query embeddings and answer calls. It excludes work inside
 the answer adapter and tokenizer. Exhaustion stops the run with

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import type { FeatureFlags } from "@mnemic/shared/flags";
+import { compareSurvivalAblation } from "../scripts/survival-ablation.js";
 import { compareSurvivalMatrix } from "../scripts/survival-matrix.js";
 import { datasetId, projects, submission, uuid } from "./fixtures/survival-submission.js";
 
@@ -46,13 +47,13 @@ it("measures enabled minus disabled on the same questions for every switch", asy
     "retrieval_vector",
     "retrieval_keyword",
     "authority_resolution",
+    "read_time_reinforcement",
   ]);
   expect(report.unsupportedFlags).toEqual([
     "retrieval_time",
     "decay",
     "reranker",
     "read_time_resolution",
-    "read_time_reinforcement",
   ]);
   const early = report.checkpoints[0]!;
   expect(early).toMatchObject({
@@ -112,13 +113,14 @@ it("returns null without common grades and keeps negative and zero effects disti
   expect(report.checkpoints[2]!.variants[0]!.contributionPercentagePoints).toBe(0);
 });
 
-it("reports all five supported switches for 180 probes without counting the control five times", async () => {
+it("reports all six supported switches for 180 probes with one shared control", async () => {
   const flags = [
     "retrieval_vector",
     "retrieval_keyword",
     "retrieval_entity",
     "memory_gate",
     "authority_resolution",
+    "read_time_reinforcement",
   ] as const;
   const control = arm(0, undefined, 20);
   const metering = {
@@ -152,6 +154,91 @@ it("rejects a repeated comparison even with fresh projects and traces", async ()
   await expect(
     compareSurvivalMatrix([arm(0), arm(1, "memory_gate"), arm(2, "memory_gate")]),
   ).rejects.toThrow("DUPLICATE_SURVIVAL_FLAG");
+});
+
+function reinforcementPair() {
+  const control = arm(0, undefined, 1)[0]!;
+  const variant = arm(1, "read_time_reinforcement", 1)[0]!;
+  const selected = "abcdef12-265a-76f0-9afa-000000000123";
+  function select(draft: typeof control, index: number, id: string) {
+    const row = draft.pair.rows[index]!.mnemic;
+    row.beliefVersionIds = [id];
+    row.sourceEvidenceIds = ["database-s7-message"];
+  }
+  select(control, 0, uuid(500));
+  select(variant, 0, selected);
+  select(variant, 3, selected.toUpperCase());
+  select(variant, 6, uuid(501));
+  variant.grades = [];
+  return { control, variant };
+}
+
+it("counts repeated versions across checkpoints even when ungraded, without reporting IDs", async () => {
+  const { control, variant } = reinforcementPair();
+  const selectionExposure = {
+    control: { questionsWithSelections: 1, versionSelections: 1, repeatVersionSelections: 0 },
+    variant: { questionsWithSelections: 3, versionSelections: 3, repeatVersionSelections: 1 },
+  };
+  const pair = compareSurvivalAblation({ control, variant });
+  const batch = compareSurvivalAblation({ control: [control], variant: [variant] });
+  const matrix = await compareSurvivalMatrix([control, variant, arm(2, "memory_gate", 1)]);
+  const comparison = { flag: "read_time_reinforcement", selectionExposure };
+  expect(pair).toMatchObject(comparison);
+  expect(batch).toMatchObject(comparison);
+  expect(matrix.variants[1]).toMatchObject(comparison);
+  expect(matrix.variants[0]).not.toHaveProperty("selectionExposure");
+  expect(matrix.checkpoints.every((c) => c.jointlyGradedQuestions === 0)).toBe(true);
+  expect(JSON.stringify([pair, batch, matrix])).not.toMatch(
+    /abcdef12|private-answer|database-s7-message/i,
+  );
+  expect(compareSurvivalAblation({ control: variant, variant: control })).toMatchObject({
+    selectionExposure: { control: selectionExposure.variant, variant: selectionExposure.control },
+  });
+});
+
+it.each([
+  "missing versions",
+  "missing sources",
+  "changed source",
+  "abstained",
+  "shared project",
+  "shared version",
+  "shared trace",
+])(
+  "rejects unreliable reinforcement exposure in single and matrix comparisons (%s)",
+  async (reason) => {
+    const { control, variant } = reinforcementPair();
+    const before = control.pair.rows[0]!.mnemic;
+    const after = variant.pair.rows[0]!.mnemic;
+    if (reason === "missing versions") {
+      Reflect.deleteProperty(before, "beliefVersionIds");
+      Reflect.deleteProperty(before, "sourceEvidenceIds");
+    }
+    if (reason === "missing sources") Reflect.deleteProperty(after, "sourceEvidenceIds");
+    if (reason === "changed source") after.sourceEvidenceIds = ["database-s20-message"];
+    if (reason === "abstained") Object.assign(after, { retrievalAbstained: true });
+    if (reason === "shared project")
+      for (const row of variant.pair.rows) row.mnemic.projectId = before.projectId;
+    if (reason === "shared version") before.beliefVersionIds = after.beliefVersionIds;
+    if (reason === "shared trace") after.traceId = before.traceId;
+    const error = reason.startsWith("shared")
+      ? /INVALID_SURVIVAL_BATCH_/
+      : /INVALID_SURVIVAL_EXPOSURE/;
+    expect(() => compareSurvivalAblation({ control, variant })).toThrow(error);
+    await expect(compareSurvivalMatrix([control, variant])).rejects.toThrow(error);
+  },
+);
+
+it("rejects reinforcement results that also claim read-time resolution", async () => {
+  const { control, variant } = reinforcementPair();
+  for (const draft of [control, variant])
+    draft.pair.mnemicFlagsSnapshot.flags.read_time_resolution = true;
+  expect(() => compareSurvivalAblation({ control, variant })).toThrow(
+    "INVALID_SURVIVAL_ABLATION_FLAG",
+  );
+  await expect(compareSurvivalMatrix([control, variant])).rejects.toThrow(
+    "INVALID_SURVIVAL_ABLATION_FLAG",
+  );
 });
 
 it("attaches costs once per matrix arm even when all its questions are excluded", async () => {

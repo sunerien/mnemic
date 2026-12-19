@@ -3,7 +3,7 @@ import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { benchmarkSettings, validateMemoryBenchmarkSubmission } from "./memory-benchmark-review.js";
 import { scoreMemoryMetricRun } from "./memory-metrics.js";
-import { usageDifference } from "./memory-run-comparison.js";
+import { selectionExposure, usageDifference } from "./memory-run-comparison.js";
 import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
 
 const pair = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
@@ -50,16 +50,6 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
 }
 
 type Metric = Exclude<keyof ReturnType<typeof scoreMemoryMetricRun>, "schemaVersion">;
-
-// A correction can replace the version of the same belief. Count repeats by version.
-function selectionExposure(rows: { beliefVersionIds: string[] }[]) {
-  const versions = rows.flatMap((row) => row.beliefVersionIds.map((id) => id.toLowerCase()));
-  return {
-    questionsWithSelections: rows.filter((row) => row.beliefVersionIds.length > 0).length,
-    versionSelections: versions.length,
-    repeatVersionSelections: versions.length - new Set(versions).size,
-  };
-}
 
 export function compareMemoryBenchmarkAblation(input: unknown) {
   const parsed = pair.parse(input);

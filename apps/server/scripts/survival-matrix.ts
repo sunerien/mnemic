@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
-import { survivalAblationFlag } from "./survival-ablation.js";
+import { compareExposure, survivalAblationFlag, survivalExposure } from "./survival-ablation.js";
 import { createMatchedBatchReader, survivalUsageDelta } from "./survival-batch.js";
 import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
 import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
@@ -10,13 +10,20 @@ const supported = survivalFlagOverridesSchema.keyof().options;
 
 function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unknown) {
   const { settings, metadata, submission, metering } = read(Array.isArray(input) ? input : [input]);
-  const { outcomes, checkpoints, probes } = validateGradedSurvivalPair(submission);
+  const { outcomes, checkpoints, probes, pair } = validateGradedSurvivalPair(submission);
   // Do not keep answers, evidence or the parsed submission while reading the next line.
   const groups = checkpoints.map((checkpoint) => ({
     checkpoint,
     ids: probes.filter((p) => p.question.checkpoint === checkpoint).map((p) => p.question.id),
   }));
-  return { settings, metadata, metering, groups, grades: outcomes.mnemic };
+  return {
+    settings,
+    metadata,
+    metering,
+    groups,
+    grades: outcomes.mnemic,
+    exposure: survivalExposure(pair.rows),
+  };
 }
 type Arm = ReturnType<typeof readArm>;
 type Variant = Arm & { flag: keyof FeatureFlags };
@@ -96,9 +103,10 @@ export async function compareSurvivalMatrix(inputs: AsyncIterable<unknown> | Ite
     schemaVersion: 1,
     settings: baseline.settings,
     control: baseline.metadata,
-    variants: variants.map(({ flag, metadata, metering }) => ({
+    variants: variants.map(({ flag, metadata, metering, exposure }) => ({
       flag,
       ...metadata,
+      ...(flag === "read_time_reinforcement" ? compareExposure(baseline.exposure, exposure) : {}),
       ...survivalUsageDelta(baseline.metering, metering),
     })),
     missingFlags: supported.filter((flag) => !variants.some((v) => v.flag === flag)),

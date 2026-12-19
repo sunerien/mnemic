@@ -10,10 +10,10 @@ export const survivalFlagOverridesSchema = FeatureFlagsSchema.pick({
   retrieval_entity: true,
   memory_gate: true,
   authority_resolution: true,
+  read_time_reinforcement: true,
 }).partial();
 export const benchmarkFlagOverridesSchema = survivalFlagOverridesSchema.extend({
   retrieval_time: FeatureFlagsSchema.shape.retrieval_time.optional(),
-  read_time_reinforcement: FeatureFlagsSchema.shape.read_time_reinforcement.optional(),
 });
 // Both resolution arms use exactly the same anchor scoring path, including the control.
 export const benchmarkResolutionProfile = Object.freeze({

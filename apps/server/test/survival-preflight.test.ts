@@ -77,12 +77,24 @@ it("uses each project's longest selected prefix and estimates the counted calls 
   ).toBe("0.000000");
 });
 
+it("plans explicit Survival reinforcement without adding calls or changing prices", () => {
+  const unitCostMicroUsd = { extraction: 2, embedding: 3, answer: 5 };
+  const control = planSurvivalRun({ options, unitCostMicroUsd });
+  const overrides = { read_time_reinforcement: true };
+  const variant = planSurvivalRun({
+    options: { ...options, mnemicFlagOverrides: overrides },
+    unitCostMicroUsd,
+  });
+  expect(variant).toEqual({ ...control, options: { ...options, mnemicFlagOverrides: overrides } });
+});
+
 it.each([
   { ...options, questionIds: ["unknown"] },
   { ...options, questionIds: ["database-at-50-current-choice", "database-at-50-current-choice"] },
   { ...options, questionIds: [] },
   { ...options, topK: 0 },
-  { ...options, mnemicFlagOverrides: { read_time_reinforcement: true } },
+  { ...options, mnemicFlagOverrides: { read_time_reinforcement: "true" } },
+  { ...options, mnemicFlagOverrides: { read_time_resolution: true } },
   { ...options, mnemicFlagOverrides: { reranker: true } },
   { ...options, mnemicFlagOverrides: { retrieval_keyword: "false" } },
 ])("rejects a run plan the paired runner cannot execute (%j)", (invalid) => {

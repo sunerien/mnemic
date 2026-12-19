@@ -1,5 +1,6 @@
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
+import { selectionExposure } from "./memory-run-comparison.js";
 import { createMatchedBatchReader, summarizeUsage, survivalUsageDelta } from "./survival-batch.js";
 import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
 import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
@@ -24,12 +25,45 @@ export function survivalAblationFlag(controlFlags: FeatureFlags, variantFlags: F
   if (
     changed.length !== 1 ||
     !flag ||
-    !survivalFlagOverridesSchema.keyof().safeParse(flag).success
+    !survivalFlagOverridesSchema.keyof().safeParse(flag).success ||
+    (flag === "read_time_reinforcement" && controlFlags.read_time_resolution)
   ) {
     throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
   }
 
   return flag;
+}
+
+// Only reinforcement comparisons require complete selection evidence. Older
+// drafts can still participate in comparisons of other switches.
+export function survivalExposure(
+  rows: ReturnType<typeof validateGradedSurvivalPair>["pair"]["rows"],
+) {
+  const sources = new Map<string, string>();
+  const selections = [];
+  for (const { mnemic } of rows) {
+    const { beliefVersionIds, sourceEvidenceIds, retrievalAbstained } = mnemic;
+    if (!beliefVersionIds || !sourceEvidenceIds) return null;
+    if (retrievalAbstained !== undefined && retrievalAbstained !== (beliefVersionIds.length === 0))
+      return null;
+    // Pair validation already checks alignment, uniqueness and cutoff per probe.
+    for (const [index, id] of beliefVersionIds.entries()) {
+      const key = id.toLowerCase();
+      const source = sourceEvidenceIds[index]!;
+      if (sources.has(key) && sources.get(key) !== source) return null;
+      sources.set(key, source);
+    }
+    selections.push({ beliefVersionIds });
+  }
+  return selectionExposure(selections);
+}
+
+export function compareExposure(
+  control: ReturnType<typeof survivalExposure>,
+  variant: ReturnType<typeof survivalExposure>,
+) {
+  if (!control || !variant) throw Error("INVALID_SURVIVAL_EXPOSURE");
+  return { selectionExposure: { control, variant } };
 }
 
 export function compareSurvivalAblation(input: unknown) {
@@ -60,6 +94,12 @@ export function compareSurvivalAblation(input: unknown) {
   }
 
   const flag = survivalAblationFlag(controlFlags, variantFlags);
+  if (flag === "read_time_reinforcement" && !batches) {
+    // A single draft can cover several projects. Enforce the same independent
+    // project, trace and version identities as the batched and matrix paths.
+    read([parsed.control]);
+    read([parsed.variant]);
+  }
 
   const checkpoints = control.checkpoints.map((checkpoint) => {
     const questions = probes.filter(({ question }) => question.checkpoint === checkpoint);
@@ -129,6 +169,9 @@ export function compareSurvivalAblation(input: unknown) {
       batches ? batches.variant.metering : summarizeUsage([variant.pair.metering]),
     ),
     flag,
+    ...(flag === "read_time_reinforcement"
+      ? compareExposure(survivalExposure(pair.rows), survivalExposure(variant.pair.rows))
+      : {}),
     checkpoints,
   };
 }

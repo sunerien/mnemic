@@ -146,7 +146,7 @@ export async function runMnemicReplay(
     Object.entries(mnemicFlagOverrides ?? {}).filter(([, enabled]) => enabled !== undefined),
   );
   // Only an explicit synthetic experiment may mutate salience during retrieval.
-  const reinforce = scope === "BENCHMARK" && overrides.read_time_reinforcement === true;
+  const reinforce = overrides.read_time_reinforcement === true;
   const experiment = scope === "BENCHMARK" ? options.resolutionExperiment : undefined;
   const readTime = experiment === "read";
   checkResolutionFlags(experiment, reinforce);

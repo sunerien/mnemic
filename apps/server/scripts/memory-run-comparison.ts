@@ -29,6 +29,16 @@ export const runUsageSchema = z
 
 type Usage = z.infer<typeof runUsageSchema>;
 
+// A correction can replace the version of the same belief. Count repeats by version.
+export function selectionExposure(rows: { beliefVersionIds: string[] }[]) {
+  const versions = rows.flatMap((row) => row.beliefVersionIds.map((id) => id.toLowerCase()));
+  return {
+    questionsWithSelections: rows.filter((row) => row.beliefVersionIds.length > 0).length,
+    versionSelections: versions.length,
+    repeatVersionSelections: versions.length - new Set(versions).size,
+  };
+}
+
 // Bound BigInt conversions on offline inputs without modifying the source receipts.
 const maxIntegerDigits = 128;
 export function boundedUsage({ totalTokens, estimatedCost }: Usage, priced: boolean): Usage {
