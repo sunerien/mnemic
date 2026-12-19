@@ -264,6 +264,29 @@ no metering omits `usageTotals` altogether.
   The offline sum treats inputs with more than 128 integer digits as
   unknown for that field. The original receipts stay in `batches`.
 
+#### Compare Survival usage
+
+`eval:survival-ablation` reports `usageDelta` at the top level for either
+single runs or batches. In `eval:survival-matrix`, each measured variant
+compares with the same control. Inspect the differences with
+
+```sh
+jq '{flag, usageDelta}' comparison.json
+jq '.variants[] | {flag, usageDelta}' matrix.json
+```
+
+Both commands subtract the control's Mnemic totals from the variant's.
+For example, disabling vector retrieval and saving 300 tokens gives
+`totalTokens: "-300"`. This sign is independent of the switch direction.
+Usage covers the whole run once, including work on excluded questions.
+It excludes the vector baseline and is never split among checkpoints.
+
+If either side has no measured batches, the report omits `usageDelta`.
+Partial batch coverage or incomplete SDK coverage leaves both differences
+null. Otherwise each difference requires two known totals. Estimated cost
+also requires one currency and the same known SDK pricing revision across
+both runs. Keep adapter prices fixed separately.
+
 ### Prepare a manual grading draft
 
 Save the paired output to `survival-pair.json` and generate a draft:

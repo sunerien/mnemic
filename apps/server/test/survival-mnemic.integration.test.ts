@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readFeatureFlags, updateFeatureFlags } from "../src/flags/repository.js";
 import type { MeasuredVectorModel } from "../scripts/benchmark-usage.js";
+import { compareSurvivalAblation } from "../scripts/survival-ablation.js";
 import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 import { planSurvivalRun } from "../scripts/survival-preflight.js";
 import { runMeasuredSurvivalPair, runSurvivalPair } from "../scripts/survival-pair.js";
@@ -813,6 +814,27 @@ it("enforces the same shared ceiling before the measured vector answer", async (
   ).rejects.toThrow("SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED");
   expect(model.answer).toHaveBeenCalledTimes(1);
   expect(model.embed).toHaveBeenCalledTimes(51);
+});
+
+it("measures the saved query embedding across two ungraded Survival runs", async () => {
+  const { deps } = measuredFixture();
+  const control = await runMeasuredSurvivalPair(measuredOptions, deps);
+  const variant = await runMeasuredSurvivalPair(
+    { ...measuredOptions, mnemicFlagOverrides: { retrieval_vector: false } },
+    deps,
+  );
+  const report = compareSurvivalAblation({
+    control: prepareSurvivalReview(control),
+    variant: prepareSurvivalReview(variant),
+  });
+  expect(report.checkpoints[0]?.jointlyGradedQuestions).toBe(0);
+  expect(report).toMatchObject({
+    flag: "retrieval_vector",
+    usageDelta: {
+      totalTokens: "-3",
+      estimatedCost: { currency: "USD", amount: "-0.000003000000" },
+    },
+  });
 });
 
 it("round trips measured pairs through the review and score commands without exposing answers", async () => {
