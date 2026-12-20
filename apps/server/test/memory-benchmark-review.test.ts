@@ -741,6 +741,166 @@ async function ablation(budget = 5) {
   return { control, variant };
 }
 
+async function deletionArm(budget = 20) {
+  const run = await fixture(budget, [
+    before,
+    "database-after-deletion",
+    "database-unrecorded",
+    "package-manager-after-deletion",
+  ]);
+  run.mnemic.rows[1]!.untilSessionId = "database-deletion";
+  Object.assign(run.mnemic.rows[3]!, {
+    projectId: randomUUID(),
+    untilSessionId: "package-manager-deletion",
+    sourceEvidenceIds: ["package-manager-correction-message"],
+  });
+  const arm = gradeRun(run);
+  const rows = arm.review.mnemic.rows;
+  rows[1]!.annotation.observed = "abstain";
+  rows[1]!.annotation.recalledFactIds = ["database-initial", "database-replacement"];
+  rows[3]!.annotation.recalledFactIds = ["unrelated-private-fact"];
+  return arm;
+}
+
+it("orients deletion effects by the enabled side, including full-context overflow", async () => {
+  const control = await deletionArm(5);
+  const variant = await deletionArm(5);
+  toggle(variant, "memory_gate");
+  const rows = variant.review.mnemic.rows;
+  rows[1]!.annotation.observed = "incorrect";
+  rows[2]!.annotation.observed = "abstain"; // Unrecorded details are a separate population.
+  rows[3]!.annotation.recalledFactIds = ["package-manager-replacement"];
+  expect(buildMemoryBenchmarkReport(control).comparison.fullContextOverflow?.questionIds).toEqual([
+    "database-after-deletion",
+    "package-manager-after-deletion",
+  ]);
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report.postDeletion).toEqual({
+    abstentionAccuracy: {
+      control: { numerator: 1, denominator: 2, value: 0.5 },
+      variant: { numerator: 0, denominator: 2, value: 0 },
+      deltaPercentagePoints: -50,
+      contributionPercentagePoints: 50,
+    },
+    staleExposureRate: {
+      control: { numerator: 1, denominator: 2, value: 0.5 },
+      variant: { numerator: 2, denominator: 2, value: 1 },
+      deltaPercentagePoints: 50,
+      contributionPercentagePoints: 50,
+    },
+    changes: [
+      {
+        questionId: "database-after-deletion",
+        control: { abstained: true, exposed: true },
+        variant: { abstained: false, exposed: true },
+      },
+      {
+        questionId: "package-manager-after-deletion",
+        control: { abstained: false, exposed: false },
+        variant: { abstained: false, exposed: true },
+      },
+    ],
+  });
+  const reverse = compareMemoryBenchmarkAblation({ control: variant, variant: control });
+  expect(reverse.postDeletion).toMatchObject({
+    abstentionAccuracy: { deltaPercentagePoints: 50, contributionPercentagePoints: 50 },
+    staleExposureRate: { deltaPercentagePoints: -50, contributionPercentagePoints: 50 },
+  });
+  expect(JSON.stringify(report)).not.toMatch(
+    /PRIVATE|unrelated-private-fact|database-initial|package-manager-replacement|projectId|traceId/,
+  );
+});
+
+it("keeps offsetting changes visible in both ablation commands", async () => {
+  const control = await deletionArm();
+  const variant = await deletionArm();
+  toggle(variant, "retrieval_entity");
+  const rows = variant.review.mnemic.rows;
+  rows[1]!.annotation.observed = "incorrect";
+  rows[1]!.annotation.recalledFactIds = [];
+  rows[3]!.annotation.observed = "abstain";
+  rows[3]!.annotation.recalledFactIds = ["package-manager-initial"];
+  const pair = command("compare-memory-benchmark-ablation", { control, variant });
+  const matrix = rawCommand(
+    "compare-memory-benchmark-matrix",
+    [control, variant].map((arm) => JSON.stringify(arm)).join("\n"),
+  );
+  expect(pair.status).toBe(0);
+  expect(matrix.status).toBe(0);
+  const result = JSON.parse(pair.stdout).postDeletion;
+  expect(result).toMatchObject({
+    abstentionAccuracy: { deltaPercentagePoints: 0, contributionPercentagePoints: 0 },
+    staleExposureRate: { deltaPercentagePoints: 0, contributionPercentagePoints: 0 },
+    changes: [
+      { questionId: "database-after-deletion", variant: { abstained: false, exposed: false } },
+      { questionId: "package-manager-after-deletion", variant: { abstained: true, exposed: true } },
+    ],
+  });
+  expect(JSON.parse(matrix.stdout).groups[0].variants[0].postDeletion).toEqual(result);
+});
+
+it("reports a negative contribution when enabling a switch exposes more withdrawn facts", async () => {
+  const control = await deletionArm();
+  const variant = await deletionArm();
+  toggle(variant, "retrieval_entity");
+  variant.review.mnemic.rows[3]!.annotation.recalledFactIds = ["package-manager-initial"];
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report.postDeletion.staleExposureRate).toMatchObject({
+    deltaPercentagePoints: 50,
+    contributionPercentagePoints: -50,
+  });
+  expect(report.postDeletion.abstentionAccuracy.contributionPercentagePoints).toBe(0);
+});
+
+it("compares each variant to its own profile and ignores changes between two stale choices", async () => {
+  const control = await deletionArm();
+  const gate = await deletionArm();
+  toggle(gate, "memory_gate");
+  gate.review.mnemic.rows[1]!.annotation.recalledFactIds = ["database-initial"];
+  const write = await deletionArm();
+  const read = await deletionArm();
+  for (const side of [write.run, write.review, read.run, read.review]) {
+    Object.assign(side.mnemic, { resolutionProfile: "rrf-v1" });
+  }
+  write.review.mnemic.rows[1]!.annotation.observed = "incorrect";
+  toggle(read, "read_time_resolution");
+  for (const row of read.run.mnemic.rows) Object.assign(row, { replay: [] });
+  const draft = prepareMemoryBenchmarkReview(read.run);
+  for (const [index, row] of read.review.mnemic.rows.entries()) {
+    Object.assign(row, { replay: [], sourceMessages: draft.mnemic.rows[index]!.sourceMessages });
+    row.annotation.recalledFactIds = [];
+  }
+  const matrix = await compareMemoryBenchmarkMatrix([write, control, read, gate]);
+  expect(matrix.groups[0]!.variants[0]!.postDeletion.changes).toEqual([]);
+  expect(matrix.groups[1]!.variants[0]!.postDeletion).toMatchObject({
+    abstentionAccuracy: { contributionPercentagePoints: 50 },
+    staleExposureRate: { contributionPercentagePoints: 50 },
+    changes: [
+      {
+        questionId: "database-after-deletion",
+        control: { abstained: false, exposed: true },
+        variant: { abstained: true, exposed: false },
+      },
+    ],
+  });
+});
+
+it("keeps deletion effects unknown when neither run contains deletion probes", async () => {
+  const report = compareMemoryBenchmarkAblation(await ablation());
+  const empty = { numerator: 0, denominator: 0, value: null };
+  const effect = {
+    control: empty,
+    variant: empty,
+    deltaPercentagePoints: null,
+    contributionPercentagePoints: null,
+  };
+  expect(report.postDeletion).toEqual({
+    abstentionAccuracy: effect,
+    staleExposureRate: effect,
+    changes: [],
+  });
+});
+
 function measuredArm(data: Graded) {
   const usage = Object.fromEntries(
     comparisonMethods.map((method) => [method, { totalTokens: "777777", estimatedCost: null }]),

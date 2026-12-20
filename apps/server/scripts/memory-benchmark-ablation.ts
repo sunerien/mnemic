@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { benchmarkSettings, validateMemoryBenchmarkSubmission } from "./memory-benchmark-review.js";
-import { scoreMemoryMetricRun } from "./memory-metrics.js";
+import { analyzePostDeletion, scoreMemoryMetricRun } from "./memory-metrics.js";
 import { selectionExposure, usageDifference } from "./memory-run-comparison.js";
 import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
 
@@ -46,6 +46,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
     exposure: selectionExposure(mnemic.rows),
     // The full-context baseline's overflow does not remove a graded Mnemic answer.
     scores: scoreMemoryMetricRun(annotations),
+    deletion: analyzePostDeletion(annotations.questions),
   };
 }
 
@@ -66,6 +67,19 @@ export function compareMemoryBenchmarkAblation(input: unknown) {
 }
 
 type Arm = ReturnType<typeof readArm>;
+type Rate = Arm["scores"][Metric];
+
+function deletionChanges(control: Arm, variant: Arm) {
+  // Both submissions have identical question IDs and independently validated gold.
+  const changes = [];
+  for (const [questionId, before] of control.deletion.outcomes) {
+    const after = variant.deletion.outcomes.get(questionId)!;
+    if (before.abstained !== after.abstained || before.exposed !== after.exposed) {
+      changes.push({ questionId, control: before, variant: after });
+    }
+  }
+  return changes;
+}
 
 function compareArms(control: Arm, variant: Arm) {
   if (!isDeepStrictEqual(control.settings, variant.settings)) {
@@ -81,15 +95,12 @@ function compareArms(control: Arm, variant: Arm) {
 
   // Normalize the effect to enabled vs disabled, with positive always favorable.
   const orientation = after[flag] ? 1 : -1;
-  function effect(key: Metric) {
-    const a = control.scores[key];
-    const b = variant.scores[key];
+  function rateEffect(a: Rate, b: Rate, direction: 1 | -1) {
     const delta =
       a.denominator && b.denominator
         ? (100 * (b.numerator * a.denominator - a.numerator * b.denominator)) /
           (a.denominator * b.denominator)
         : null;
-    const direction = key === "noiseRate" || key === "staleRecallRate" ? -1 : 1;
     return {
       control: a,
       variant: b,
@@ -98,6 +109,12 @@ function compareArms(control: Arm, variant: Arm) {
         delta === null || delta === 0 ? delta : delta * direction * orientation,
     };
   }
+  function effect(key: Metric) {
+    const direction = key === "noiseRate" || key === "staleRecallRate" ? -1 : 1;
+    return rateEffect(control.scores[key], variant.scores[key], direction);
+  }
+  const from = control.deletion.summary;
+  const to = variant.deletion.summary;
   const base = control.summary;
   const next = variant.summary;
   const usageDelta =
@@ -113,6 +130,11 @@ function compareArms(control: Arm, variant: Arm) {
     flag,
     variant: variant.summary,
     ...(usageDelta ? { usageDelta } : {}),
+    postDeletion: {
+      abstentionAccuracy: rateEffect(from.abstentionAccuracy, to.abstentionAccuracy, 1),
+      staleExposureRate: rateEffect(from.staleExposureRate, to.staleExposureRate, -1),
+      changes: deletionChanges(control, variant),
+    },
     ...(flag === "read_time_reinforcement"
       ? {
           selectionExposure: {

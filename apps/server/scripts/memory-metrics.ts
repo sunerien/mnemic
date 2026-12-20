@@ -85,32 +85,38 @@ export function scoreMemoryQuestionMetrics(questions: readonly z.infer<typeof qu
   };
 }
 
-// Each withdrawal probe counts once, even if both withdrawn choices were delivered.
-export function scorePostDeletion(probes: readonly z.infer<typeof question>[]) {
+// Synthetic v1 grades are checked against frozen gold before either report calls this.
+export function analyzePostDeletion(questions: readonly z.infer<typeof question>[]) {
+  const outcomes = new Map<string, { abstained: boolean; exposed: boolean }>();
   const abstainedWithStaleIds: string[] = [];
   const abstainedWithoutStaleIds: string[] = [];
   const answeredWithStaleIds: string[] = [];
   const answeredWithoutStaleIds: string[] = [];
-  for (const probe of probes) {
+  for (const probe of questions) {
+    // Exclude answerable corrections and unrecorded details with no withdrawn choices.
+    if (probe.expected !== "abstain" || !probe.staleFactIds.length) continue;
+    const abstained = probe.observed === "abstain";
     const exposed = probe.staleFactIds.some((id) => probe.recalledFactIds.includes(id));
-    if (probe.observed === "abstain") {
+    outcomes.set(probe.id, { abstained, exposed });
+    if (abstained) {
       (exposed ? abstainedWithStaleIds : abstainedWithoutStaleIds).push(probe.id);
     } else {
       (exposed ? answeredWithStaleIds : answeredWithoutStaleIds).push(probe.id);
     }
   }
-  return {
+  const summary = {
     abstentionAccuracy: rate(
       abstainedWithStaleIds.length + abstainedWithoutStaleIds.length,
-      probes.length,
+      outcomes.size,
     ),
     staleExposureRate: rate(
       abstainedWithStaleIds.length + answeredWithStaleIds.length,
-      probes.length,
+      outcomes.size,
     ),
     abstainedWithStaleIds,
     abstainedWithoutStaleIds,
     answeredWithStaleIds,
     answeredWithoutStaleIds,
   };
+  return { outcomes, summary };
 }

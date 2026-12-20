@@ -1013,6 +1013,38 @@ Standalone usage alone cannot establish this comparison. Keep provider,
 adapter prices and runtime settings fixed separately. The offline command
 cannot verify those settings or establish causality from a single pair.
 
+#### Compare behavior after deletion
+
+Inspect `postDeletion` in `eval:benchmark-ablation` or
+`groups[].variants[].postDeletion` in `eval:benchmark-matrix`. Each variant
+uses its own profile's control. Both arms use all selected Mnemic deletion
+questions, including those where only full context overflowed.
+
+- For [abstention accuracy and stale exposure](metrics.md#check-responses-after-deletion),
+  `deltaPercentagePoints` measures variant minus control. A positive
+  `contributionPercentagePoints` means enabling the flag increased correct
+  abstention or reduced exposure to withdrawn facts. For example, if
+  disabling Gate raises exposure from 50% to 100%, Gate contributes +50
+  percentage points. With no deletion questions, rates and differences are null.
+- `changes` lists only questions where the answer switched between answering
+  and abstaining (`abstained`) or the context switched between containing
+  withdrawn facts and containing none (`exposed`). Each entry includes both
+  outcomes. Two questions can change in opposite directions and leave a
+  rate unchanged. Replacing one withdrawn choice with another still counts
+  as exposure.
+
+To find questions where the variant introduced exposure despite abstaining,
+run
+
+```sh
+jq '.postDeletion.changes[] |
+  select(.variant.abstained and .variant.exposed and (.control.exposed | not)) |
+  .questionId' ablation.json
+```
+
+These diagnostics use the graded facts in the delivered context. They do
+not change the six primary metrics or the scale decision.
+
 #### Compare write-time and read-time resolution
 
 Pass a top-level `resolutionExperiment` option to the synthetic runner.
