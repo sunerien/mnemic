@@ -1017,6 +1017,36 @@ Standalone usage alone cannot establish this comparison. Keep provider,
 adapter prices and runtime settings fixed separately. The offline command
 cannot verify those settings or establish causality from a single pair.
 
+#### Compare answers across corrections
+
+Inspect `correctionPairs` in `eval:benchmark-ablation` or
+`groups[].variants[].correctionPairs` in `eval:benchmark-matrix`.
+Each comparison uses the [complete correction pairs](metrics.md#compare-answers-before-and-after-a-correction)
+graded for Mnemic in both runs. A full-context budget overflow in another
+method does not exclude a pair. With no complete pairs, the rates and
+differences are null and the change list is empty.
+
+- A positive contribution to `bothCorrectRate` means enabling the switch
+  increased the share of pairs answered correctly at both cutoffs.
+- A positive contribution to `staleExposureRate` means enabling the switch
+  reduced exposure to superseded facts in the second context. For example,
+  a drop from 50% to 25% contributes +25 percentage points.
+
+The `changes` list identifies each pair by its after-correction question ID.
+It compares `correctBefore`, `correctAfter` and `exposed` in the control and
+variant. Switching from an incorrect answer to abstention still counts as
+a miss. A change from getting only the first answer right to getting only
+the second right appears even when both rates stay the same.
+
+To find cases where the variant lost the correct answer after a correction,
+run
+
+```sh
+jq '.correctionPairs.changes[] |
+  select(.control.correctAfter and (.variant.correctAfter | not)) |
+  .questionId' ablation.json
+```
+
 #### Compare behavior after deletion
 
 Inspect `postDeletion` in `eval:benchmark-ablation` or

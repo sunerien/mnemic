@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
-import { buildMemoryBaselineBundle } from "./memory-baseline-bundle.js";
+import { prepareMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import {
@@ -262,11 +262,11 @@ function validateSubmission({ run, review, usage }: z.infer<typeof bundleInput>)
     throw Error("BENCHMARK_REVIEW_MISMATCH");
   }
   const { datasetId, generationModel, seed, schemaVersion } = draft.mnemic;
-  const bundle = buildMemoryBaselineBundle({
+  const { bundle, pairs } = prepareMemoryBaselineBundle({
     suite: run.suite,
     review: suite,
     mnemic: { datasetId, generationModel, seed, annotations: { schemaVersion, writes, questions } },
     usage,
   });
-  return { bundle, draft };
+  return { bundle, draft, pairs };
 }

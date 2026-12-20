@@ -2,7 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { benchmarkSettings, validateMemoryBenchmarkSubmission } from "./memory-benchmark-review.js";
-import { analyzePostDeletion, scoreMemoryMetricRun } from "./memory-metrics.js";
+import {
+  analyzeCorrectionPairs,
+  analyzePostDeletion,
+  scoreMemoryMetricRun,
+} from "./memory-metrics.js";
 import { selectionExposure, usageDifference } from "./memory-run-comparison.js";
 import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
 
@@ -18,7 +22,7 @@ function replayRegistry() {
 }
 
 function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
-  const { draft, bundle, metering } = validateMemoryBenchmarkSubmission(input);
+  const { draft, bundle, metering, pairs } = validateMemoryBenchmarkSubmission(input);
   const { mnemic, modelCallBudget } = draft;
   // Repeated questions within an arm can share a project. Different arms cannot.
   for (const row of mnemic.rows) {
@@ -46,6 +50,10 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
     exposure: selectionExposure(mnemic.rows),
     // The full-context baseline's overflow does not remove a graded Mnemic answer.
     scores: scoreMemoryMetricRun(annotations),
+    corrections: analyzeCorrectionPairs(
+      pairs,
+      new Map(annotations.questions.map((q) => [q.id, q])),
+    ),
     deletion: analyzePostDeletion(annotations.questions),
   };
 }
@@ -69,12 +77,12 @@ export function compareMemoryBenchmarkAblation(input: unknown) {
 type Arm = ReturnType<typeof readArm>;
 type Rate = Arm["scores"][Metric];
 
-function deletionChanges(control: Arm, variant: Arm) {
+function changedOutcomes<T>(control: ReadonlyMap<string, T>, variant: ReadonlyMap<string, T>) {
   // Both submissions have identical question IDs and independently validated gold.
   const changes = [];
-  for (const [questionId, before] of control.deletion.outcomes) {
-    const after = variant.deletion.outcomes.get(questionId)!;
-    if (before.abstained !== after.abstained || before.exposed !== after.exposed) {
+  for (const [questionId, before] of control) {
+    const after = variant.get(questionId)!;
+    if (!isDeepStrictEqual(before, after)) {
       changes.push({ questionId, control: before, variant: after });
     }
   }
@@ -115,6 +123,8 @@ function compareArms(control: Arm, variant: Arm) {
   }
   const from = control.deletion.summary;
   const to = variant.deletion.summary;
+  const original = control.corrections.summary;
+  const revised = variant.corrections.summary;
   const base = control.summary;
   const next = variant.summary;
   const usageDelta =
@@ -130,10 +140,15 @@ function compareArms(control: Arm, variant: Arm) {
     flag,
     variant: variant.summary,
     ...(usageDelta ? { usageDelta } : {}),
+    correctionPairs: {
+      bothCorrectRate: rateEffect(original.bothCorrectRate, revised.bothCorrectRate, 1),
+      staleExposureRate: rateEffect(original.staleExposureRate, revised.staleExposureRate, -1),
+      changes: changedOutcomes(control.corrections.outcomes, variant.corrections.outcomes),
+    },
     postDeletion: {
       abstentionAccuracy: rateEffect(from.abstentionAccuracy, to.abstentionAccuracy, 1),
       staleExposureRate: rateEffect(from.staleExposureRate, to.staleExposureRate, -1),
-      changes: deletionChanges(control, variant),
+      changes: changedOutcomes(control.deletion.outcomes, variant.deletion.outcomes),
     },
     ...(flag === "read_time_reinforcement"
       ? {

@@ -222,13 +222,7 @@ export function prepareMemoryComparison(input: unknown) {
       const grades = new Map(annotations.questions.map((q) => [q.id, q]));
       const { summary } = analyzePostDeletion(cohort.map(({ id }) => grades.get(id)!));
       postDeletion.push({ method, ...summary });
-      const outcomes = analyzeCorrectionPairs(
-        selected.map(({ before, after }) => ({
-          before: grades.get(before)!,
-          after: grades.get(after)!,
-        })),
-      );
-      correctionPairs.push({ method, ...outcomes });
+      correctionPairs.push({ method, ...analyzeCorrectionPairs(selected, grades).summary });
     }
     return { postDeletion, correctionPairs };
   }

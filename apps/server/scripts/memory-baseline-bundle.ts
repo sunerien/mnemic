@@ -38,6 +38,11 @@ const editsSchema = z.object({
 });
 
 export function buildMemoryBaselineBundle(input: unknown) {
+  return prepareMemoryBaselineBundle(input).bundle;
+}
+
+// Keep the validated question pairs available to diagnostics without changing the export.
+export function prepareMemoryBaselineBundle(input: unknown) {
   const { suite, review, mnemic, usage } = inputSchema.parse(input);
   const draft = prepareMemoryBaselineReview(suite);
   const { schemaVersion, datasetId, generationModel, seed, fullContextOverflowQuestionIds } = draft;
@@ -94,5 +99,5 @@ export function buildMemoryBaselineBundle(input: unknown) {
     seed,
     fullContextOverflowQuestionIds,
     runs,
-  }).bundle;
+  });
 }

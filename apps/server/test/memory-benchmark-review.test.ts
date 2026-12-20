@@ -754,6 +754,156 @@ async function ablation(budget = 5) {
   return { control, variant };
 }
 
+it("measures both correction cutoffs together even when full context overflows on the second", async () => {
+  const { control, variant } = await ablation(4);
+  const revised = control.review.mnemic.rows[1]!.annotation;
+  revised.observed = "correct";
+  revised.recalledFactIds = ["database-replacement", "private-label"];
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report.correctionPairs).toEqual({
+    bothCorrectRate: {
+      control: { numerator: 1, denominator: 1, value: 1 },
+      variant: { numerator: 0, denominator: 1, value: 0 },
+      deltaPercentagePoints: -100,
+      contributionPercentagePoints: 100,
+    },
+    staleExposureRate: {
+      control: { numerator: 0, denominator: 1, value: 0 },
+      variant: { numerator: 1, denominator: 1, value: 1 },
+      deltaPercentagePoints: 100,
+      contributionPercentagePoints: 100,
+    },
+    changes: [
+      {
+        questionId: after,
+        control: { correctBefore: true, correctAfter: true, exposed: false },
+        variant: { correctBefore: true, correctAfter: false, exposed: true },
+      },
+    ],
+  });
+  const reverse = compareMemoryBenchmarkAblation({ control: variant, variant: control });
+  expect(reverse.correctionPairs).toMatchObject({
+    bothCorrectRate: { deltaPercentagePoints: 100, contributionPercentagePoints: 100 },
+    staleExposureRate: { deltaPercentagePoints: -100, contributionPercentagePoints: 100 },
+  });
+  expect(JSON.stringify(report)).not.toMatch(
+    /PRIVATE|private-label|database-initial|database-replacement|traceId|projectId/,
+  );
+});
+
+it("retains changes to individual cutoffs and exposure when the paired rates are unchanged", async () => {
+  async function twoProjects() {
+    const run = await fixture(10, [
+      before,
+      after,
+      "package-manager-before-correction",
+      "package-manager-after-correction",
+    ]);
+    const projectId = randomUUID();
+    Object.assign(run.mnemic.rows[2]!, {
+      projectId,
+      untilSessionId: "package-manager-proposal",
+      sourceEvidenceIds: ["package-manager-decision-message"],
+    });
+    Object.assign(run.mnemic.rows[3]!, {
+      projectId,
+      untilSessionId: "package-manager-correction",
+      sourceEvidenceIds: ["package-manager-correction-message"],
+    });
+    const data = gradeRun(run);
+    data.review.mnemic.rows[2]!.annotation.recalledFactIds = ["package-manager-initial"];
+    data.review.mnemic.rows[3]!.annotation.recalledFactIds = ["package-manager-replacement"];
+    return data;
+  }
+  const control = await twoProjects();
+  const variant = await twoProjects();
+  toggle(variant, "memory_gate");
+  const rows = variant.review.mnemic.rows;
+  rows[0]!.annotation.observed = "abstain";
+  rows[1]!.annotation.observed = "correct";
+  rows[1]!.annotation.recalledFactIds = [];
+  rows[3]!.annotation.recalledFactIds = ["package-manager-initial", "package-manager-replacement"];
+  const pair = command("compare-memory-benchmark-ablation", { control, variant });
+  const matrix = rawCommand(
+    "compare-memory-benchmark-matrix",
+    [control, variant].map((arm) => JSON.stringify(arm)).join("\n"),
+  );
+  expect(pair.status).toBe(0);
+  expect(matrix.status).toBe(0);
+  const result = JSON.parse(pair.stdout).correctionPairs;
+  expect(result).toMatchObject({
+    bothCorrectRate: {
+      control: { denominator: 2 },
+      deltaPercentagePoints: 0,
+      contributionPercentagePoints: 0,
+    },
+    staleExposureRate: {
+      control: { value: 0.5 },
+      deltaPercentagePoints: 0,
+      contributionPercentagePoints: 0,
+    },
+    changes: [
+      {
+        questionId: after,
+        control: { correctBefore: true, correctAfter: false, exposed: true },
+        variant: { correctBefore: false, correctAfter: true, exposed: false },
+      },
+      {
+        questionId: "package-manager-after-correction",
+        control: { correctBefore: false, correctAfter: false, exposed: false },
+        variant: { correctBefore: false, correctAfter: false, exposed: true },
+      },
+    ],
+  });
+  expect(JSON.parse(matrix.stdout).groups[0].variants[0].correctionPairs).toEqual(result);
+});
+
+it("keeps a change from before-only to after-only even without any exposure change", async () => {
+  const { control, variant } = await ablation();
+  variant.review.mnemic.rows[0]!.annotation.observed = "incorrect";
+  variant.review.mnemic.rows[1]!.annotation.observed = "correct";
+  const { correctionPairs } = compareMemoryBenchmarkAblation({ control, variant });
+  expect(correctionPairs.changes).toEqual([
+    {
+      questionId: after,
+      control: { correctBefore: true, correctAfter: false, exposed: true },
+      variant: { correctBefore: false, correctAfter: true, exposed: true },
+    },
+  ]);
+});
+
+it("reports harm from enabling a switch and ignores differences between two misses", async () => {
+  const { control, variant } = await ablation();
+  const revised = variant.review.mnemic.rows[1]!.annotation;
+  revised.observed = "abstain";
+  revised.recalledFactIds.push("private-label");
+  expect(compareMemoryBenchmarkAblation({ control, variant }).correctionPairs.changes).toEqual([]);
+
+  revised.observed = "correct";
+  revised.recalledFactIds = [];
+  expect(compareMemoryBenchmarkAblation({ control, variant }).correctionPairs).toMatchObject({
+    bothCorrectRate: { deltaPercentagePoints: 100, contributionPercentagePoints: -100 },
+    staleExposureRate: { deltaPercentagePoints: -100, contributionPercentagePoints: -100 },
+  });
+});
+
+it("compares correction outcomes against the control for each retrieval profile", async () => {
+  const { control, gate, write, read } = await matrixArms();
+  read.review.mnemic.rows[1]!.annotation = {
+    ...read.review.mnemic.rows[1]!.annotation,
+    observed: "correct",
+    recalledFactIds: [],
+  };
+  control.review.mnemic.rows[1]!.annotation.observed = "correct";
+  const matrix = await compareMemoryBenchmarkMatrix([write, control, read, gate]);
+  const [standard, rrf] = matrix.groups;
+  expect(standard!.variants[0]!.correctionPairs.bothCorrectRate.deltaPercentagePoints).toBe(-100);
+  expect(rrf!.variants[0]!.correctionPairs).toMatchObject({
+    bothCorrectRate: { deltaPercentagePoints: 100, contributionPercentagePoints: 100 },
+    staleExposureRate: { deltaPercentagePoints: -100, contributionPercentagePoints: 100 },
+  });
+});
+
 async function deletionArm(budget = 20) {
   const run = await fixture(budget, [
     before,
@@ -774,6 +924,24 @@ async function deletionArm(budget = 20) {
   rows[3]!.annotation.recalledFactIds = ["unrelated-private-fact"];
   return arm;
 }
+
+it("leaves correction effects unmeasured with only the before probe and deletion questions", async () => {
+  const control = await deletionArm();
+  const variant = await deletionArm();
+  toggle(variant, "memory_gate");
+  const empty = { numerator: 0, denominator: 0, value: null };
+  const effect = {
+    control: empty,
+    variant: empty,
+    deltaPercentagePoints: null,
+    contributionPercentagePoints: null,
+  };
+  expect(compareMemoryBenchmarkAblation({ control, variant }).correctionPairs).toEqual({
+    bothCorrectRate: effect,
+    staleExposureRate: effect,
+    changes: [],
+  });
+});
 
 it("orients deletion effects by the enabled side, including full-context overflow", async () => {
   const control = await deletionArm(5);
