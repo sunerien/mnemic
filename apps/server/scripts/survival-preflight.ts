@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
+import { checkResolutionFlags } from "./benchmark-options.js";
 import { survivalPairOptions } from "./survival-pair-options.js";
 
 const unitCost = z.number().int().nonnegative().safe();
@@ -20,6 +21,10 @@ function formatUsd(microUsd: bigint) {
 
 export function planSurvivalRun(input: unknown) {
   const { options, unitCostMicroUsd } = inputSchema.parse(input);
+  checkResolutionFlags(
+    options.resolutionExperiment,
+    options.mnemicFlagOverrides?.read_time_reinforcement === true,
+  );
   const dataset = buildMemorySurvivalDataset();
   const requested = new Set(options.questionIds);
   const selected = dataset.projects.flatMap((project) => {

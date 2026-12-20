@@ -15,9 +15,23 @@ const matchedFields = [
   "seed",
   "inputTokenBudget",
   "topK",
+  "resolutionProfile",
 ] as const;
 
-export function survivalAblationFlag(controlFlags: FeatureFlags, variantFlags: FeatureFlags) {
+type Profile = ReturnType<typeof validateGradedSurvivalPair>["pair"]["resolutionProfile"];
+export function supportedSurvivalFlags(profile: Profile) {
+  return FeatureFlagsSchema.keyof().options.filter((flag) => {
+    if (flag === "read_time_resolution") return !!profile;
+    if (flag === "read_time_reinforcement") return !profile;
+    return survivalFlagOverridesSchema.keyof().safeParse(flag).success;
+  });
+}
+
+export function survivalAblationFlag(
+  controlFlags: FeatureFlags,
+  variantFlags: FeatureFlags,
+  profile?: Profile,
+) {
   const changed = FeatureFlagsSchema.keyof().options.filter(
     (key) => controlFlags[key] !== variantFlags[key],
   );
@@ -25,7 +39,7 @@ export function survivalAblationFlag(controlFlags: FeatureFlags, variantFlags: F
   if (
     changed.length !== 1 ||
     !flag ||
-    !survivalFlagOverridesSchema.keyof().safeParse(flag).success ||
+    !supportedSurvivalFlags(profile).includes(flag) ||
     (flag === "read_time_reinforcement" && controlFlags.read_time_resolution)
   ) {
     throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
@@ -34,8 +48,7 @@ export function survivalAblationFlag(controlFlags: FeatureFlags, variantFlags: F
   return flag;
 }
 
-// Only reinforcement comparisons require complete selection evidence. Older
-// drafts can still participate in comparisons of other switches.
+// Selection exposure applies only to reinforcement. Legacy drafts may omit sources.
 export function survivalExposure(
   rows: ReturnType<typeof validateGradedSurvivalPair>["pair"]["rows"],
 ) {
@@ -93,8 +106,8 @@ export function compareSurvivalAblation(input: unknown) {
     throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
   }
 
-  const flag = survivalAblationFlag(controlFlags, variantFlags);
-  if (flag === "read_time_reinforcement" && !batches) {
+  const flag = survivalAblationFlag(controlFlags, variantFlags, pair.resolutionProfile);
+  if ((pair.resolutionProfile || flag === "read_time_reinforcement") && !batches) {
     // A single draft can cover several projects. Enforce the same independent
     // project, trace and version identities as the batched and matrix paths.
     read([parsed.control]);
@@ -155,6 +168,7 @@ export function compareSurvivalAblation(input: unknown) {
     seed: pair.seed,
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
+    ...(pair.resolutionProfile ? { resolutionProfile: pair.resolutionProfile } : {}),
     ...(batches
       ? { control: batches.control.metadata, variant: batches.variant.metadata }
       : {

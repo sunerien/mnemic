@@ -28,6 +28,7 @@ export const benchmarkResolutionProfile = Object.freeze({
   }),
 } as const);
 export const survivalMnemicOptions = baselineOptions.extend({
+  resolutionExperiment: z.enum(["write", "read"]).optional(),
   mnemicFlagOverrides: survivalFlagOverridesSchema.optional(),
 });
 export const survivalPairOptions = survivalMnemicOptions.extend({

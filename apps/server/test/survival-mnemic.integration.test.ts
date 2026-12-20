@@ -588,6 +588,9 @@ it("pairs the same probes and records a one-sided overflow without answering it"
 it.each([
   { seed: 1.5 },
   { maxModelCalls: 1.5 },
+  { resolutionExperiment: "other" },
+  { resolutionExperiment: "read", mnemicFlagOverrides: { read_time_reinforcement: true } },
+  { resolutionExperiment: "write", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { mnemicFlagOverrides: { read_time_reinforcement: 1 } },
   { mnemicFlagOverrides: { read_time_resolution: true } },
 ])("rejects invalid pair metadata before database writes or model calls (%j)", async (invalid) => {
@@ -928,6 +931,105 @@ it("does not reinforce a stored belief when standalone Survival retrieval abstai
   expect(
     await t.sql`select salience::float8 from beliefs where project_id=${row.projectId}`,
   ).toEqual([{ salience: 0.9 }]);
+});
+
+it("compares measured read and write resolution on the same probes without persisting replayed values", async () => {
+  const stored = await readFeatureFlags(t.db);
+  async function execute(mode: "write" | "read") {
+    const { models, deps, model } = measuredFixture();
+    const generate = models.generate.getMockImplementation()!;
+    const facts = new Map([
+      [7, candidate({ valid_time: "2026-01-07" })],
+      [25, candidate({ valid_time: "2026-01-25", value: "MySQL", assertion_intent: "CORRECT" })],
+      [75, candidate({ valid_time: "2026-03-16", value: "MySQL", assertion_intent: "RETRACT" })],
+    ]);
+    let session = 0;
+    models.generate.mockImplementation(async () => {
+      const fact = facts.get(++session);
+      models.output(fact ? [fact] : []);
+      return generate();
+    });
+    const prompts: string[] = [];
+    const input = {
+      ...measuredOptions,
+      questionIds: [at100!.id, at50!.id],
+      maxModelCalls: 210,
+      resolutionExperiment: mode,
+    };
+    const pending = runMeasuredSurvivalPair(input, {
+      ...deps,
+      model: {
+        ...model,
+        answer(messages) {
+          if (messages[0]?.role === "system") prompts.push(messages[0].content);
+          return model.answer();
+        },
+      },
+    });
+    input.resolutionExperiment = mode === "read" ? "write" : "read";
+    const pair = await pending;
+    const read = mode === "read";
+    expect(pair).toMatchObject({
+      resolutionProfile: "rrf-v1",
+      topK: 1,
+      modelCallBudget: { used: read ? 209 : 210 },
+      metering: { sdkCoverage: "complete" },
+      mnemicFlagsSnapshot: {
+        flags: { read_time_resolution: read, read_time_reinforcement: false },
+      },
+    });
+    expect(prompts[0]).toContain("MySQL");
+    expect(prompts[0]).not.toContain("PostgreSQL");
+    expect(prompts[1]).not.toMatch(/PostgreSQL|MySQL/);
+    const id = pair.rows[0]!.mnemic.projectId;
+    const observations =
+      await t.sql`select id from observations where project_id=${id} order by recorded_at,id`;
+    expect(observations).toHaveLength(3);
+    const versions =
+      await t.sql`select v.id,v.source_observation_id,b.current_version_id from belief_versions v join beliefs b on b.id=v.belief_id where b.project_id=${id}`;
+    expect(versions).toHaveLength(read ? 1 : 2);
+    const traces =
+      await t.sql`select flags_snapshot,reinforce_enabled,candidates from retrieval_traces where project_id=${id} order by created_at,id`;
+    expect(traces).toHaveLength(2);
+    expect(traces[0]!.candidates[0].rankFusion).toMatchObject({ mode: "rrf", k: 60 });
+    for (const trace of traces)
+      expect(trace).toMatchObject({
+        flags_snapshot: pair.mnemicFlagsSnapshot,
+        reinforce_enabled: false,
+      });
+    if (read) {
+      const anchor = versions[0]!.id;
+      expect(versions[0]).toMatchObject({
+        source_observation_id: observations[0]!.id,
+        current_version_id: anchor,
+      });
+      expect(await t.sql`select id from resolution_traces where project_id=${id}`).toHaveLength(0);
+      expect(pair.rows[0]!.mnemic).toMatchObject({
+        beliefVersionIds: [anchor],
+        sourceEvidenceIds: ["database-s7-message"],
+        replay: [
+          {
+            anchorVersionId: anchor,
+            observationId: observations[1]!.id,
+            sourceEvidenceId: "database-s25-message",
+          },
+        ],
+      });
+      expect(pair.rows[1]!.mnemic).toMatchObject({ beliefVersionIds: [anchor], replay: [] });
+    } else {
+      expect(pair.rows[0]!.mnemic).not.toHaveProperty("replay");
+      expect(pair.rows[0]!.mnemic.sourceEvidenceIds).toEqual(["database-s25-message"]);
+    }
+    return prepareSurvivalReview(pair);
+  }
+  const control = await execute("write");
+  const variant = await execute("read");
+  expect(compareSurvivalAblation({ control, variant })).toMatchObject({
+    flag: "read_time_resolution",
+    resolutionProfile: "rrf-v1",
+    usageDelta: { totalTokens: "-3" },
+  });
+  expect(await readFeatureFlags(t.db)).toEqual(stored);
 });
 
 it("measures the saved query embedding across two ungraded Survival runs", async () => {

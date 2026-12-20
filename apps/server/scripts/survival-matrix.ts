@@ -1,12 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
-import { compareExposure, survivalAblationFlag, survivalExposure } from "./survival-ablation.js";
+import {
+  compareExposure,
+  supportedSurvivalFlags,
+  survivalAblationFlag,
+  survivalExposure,
+} from "./survival-ablation.js";
 import { createMatchedBatchReader, survivalUsageDelta } from "./survival-batch.js";
-import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
 import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
 
 const flags = FeatureFlagsSchema.keyof().options;
-const supported = survivalFlagOverridesSchema.keyof().options;
 
 function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unknown) {
   const { settings, metadata, submission, metering } = read(Array.isArray(input) ? input : [input]);
@@ -92,13 +95,18 @@ export async function compareSurvivalMatrix(inputs: AsyncIterable<unknown> | Ite
     }
     if (!isDeepStrictEqual(control.settings, arm.settings))
       throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
-    const flag = survivalAblationFlag(control.metadata.mnemicFlags, arm.metadata.mnemicFlags);
+    const flag = survivalAblationFlag(
+      control.metadata.mnemicFlags,
+      arm.metadata.mnemicFlags,
+      arm.settings.resolutionProfile,
+    );
     if (variants.some((row) => row.flag === flag)) throw Error("DUPLICATE_SURVIVAL_FLAG");
     variants.push({ ...arm, flag });
   }
   if (!control || variants.length === 0) throw Error("INCOMPLETE_SURVIVAL_MATRIX");
   variants.sort((a, b) => flags.indexOf(a.flag) - flags.indexOf(b.flag));
   const baseline = control;
+  const supported = supportedSurvivalFlags(baseline.settings.resolutionProfile);
   return {
     schemaVersion: 1,
     settings: baseline.settings,
@@ -110,9 +118,7 @@ export async function compareSurvivalMatrix(inputs: AsyncIterable<unknown> | Ite
       ...survivalUsageDelta(baseline.metering, metering),
     })),
     missingFlags: supported.filter((flag) => !variants.some((v) => v.flag === flag)),
-    unsupportedFlags: flags.filter(
-      (flag) => !survivalFlagOverridesSchema.keyof().safeParse(flag).success,
-    ),
+    unsupportedFlags: flags.filter((flag) => !supported.includes(flag)),
     checkpoints: baseline.groups.map((group) => compareCheckpoint(group, baseline, variants)),
   };
 }

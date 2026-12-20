@@ -147,7 +147,7 @@ export async function runMnemicReplay(
   );
   // Only an explicit synthetic experiment may mutate salience during retrieval.
   const reinforce = overrides.read_time_reinforcement === true;
-  const experiment = scope === "BENCHMARK" ? options.resolutionExperiment : undefined;
+  const experiment = options.resolutionExperiment;
   const readTime = experiment === "read";
   checkResolutionFlags(experiment, reinforce);
   const stored = await readFeatureFlags(db);
