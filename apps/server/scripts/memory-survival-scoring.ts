@@ -79,6 +79,82 @@ function statusOf(...criteria: (boolean | null)[]): Status {
   return "pass";
 }
 
+type ProbePair = { fromQuestionId: string; toQuestionId: string };
+
+// Each project repeats the same three kinds of probe at every checkpoint.
+function repeatedProbes(
+  dataset: Dataset,
+  fromCheckpoint: Question["checkpoint"],
+  toCheckpoint: Question["checkpoint"],
+) {
+  const pairs: ProbePair[] = [];
+  for (const { questions } of dataset.projects) {
+    for (const from of questions) {
+      if (from.checkpoint !== fromCheckpoint) continue;
+      const to = questions.find((q) => q.checkpoint === toCheckpoint && q.kind === from.kind);
+      if (!to) throw Error("Missing survival checkpoint probe");
+      pairs.push({ fromQuestionId: from.id, toQuestionId: to.id });
+    }
+  }
+  return pairs;
+}
+
+function summarizeChanges(pairs: ProbePair[], outcomes: ReadonlyMap<string, Outcome>) {
+  const gains: ProbePair[] = [];
+  const losses: ProbePair[] = [];
+  let retainedCorrect = 0;
+  let bothMissed = 0;
+  for (const pair of pairs) {
+    const before = outcomes.get(pair.fromQuestionId) === "correct";
+    const after = outcomes.get(pair.toQuestionId) === "correct";
+    if (before && after) retainedCorrect++;
+    else if (before) losses.push(pair);
+    else if (after) gains.push(pair);
+    else bothMissed++;
+  }
+  const initiallyCorrect = retainedCorrect + losses.length;
+  return {
+    retainedCorrect,
+    bothMissed,
+    gains,
+    losses,
+    retentionPercent: initiallyCorrect ? (100 * retainedCorrect) / initiallyCorrect : null,
+    deltaPercentagePoints: pairs.length
+      ? (100 * (gains.length - losses.length)) / pairs.length
+      : null,
+  };
+}
+
+function compareCheckpoints(
+  dataset: Dataset,
+  mnemic: ReadonlyMap<string, Outcome>,
+  vector: ReadonlyMap<string, Outcome>,
+) {
+  function graded(outcome: Outcome | undefined) {
+    return outcome === "correct" || outcome === "incorrect" || outcome === "abstain";
+  }
+  const comparable = (id: string) => graded(mnemic.get(id)) && graded(vector.get(id));
+
+  // Compare endpoints directly so a missing middle grade does not erase a long interval.
+  return dataset.checkpoints.flatMap((fromCheckpoint, index) =>
+    dataset.checkpoints.slice(index + 1).map((toCheckpoint) => {
+      const probes = repeatedProbes(dataset, fromCheckpoint, toCheckpoint);
+      const matched = probes.filter(
+        ({ fromQuestionId, toQuestionId }) =>
+          comparable(fromQuestionId) && comparable(toQuestionId),
+      );
+      return {
+        fromCheckpoint,
+        toCheckpoint,
+        expectedProbes: probes.length,
+        jointlyGradedProbes: matched.length,
+        mnemic: summarizeChanges(matched, mnemic),
+        vectorMemory: summarizeChanges(matched, vector),
+      };
+    }),
+  );
+}
+
 export function scoreMemorySurvival(input: unknown) {
   const { runs, ...metadata } = inputSchema.parse(input);
   const dataset = buildMemorySurvivalDataset();
@@ -131,5 +207,10 @@ export function scoreMemorySurvival(input: unknown) {
       ),
     ),
     checkpoints,
+    transitions: compareCheckpoints(
+      dataset,
+      byMethod.get("mnemic")!,
+      byMethod.get("vector-memory")!,
+    ),
   };
 }

@@ -92,6 +92,20 @@ it("uses delivered evidence for gold coverage and never restores an anchor after
   expect(JSON.stringify(report)).not.toContain("private-answer");
 });
 
+it("uses replayed evidence for both endpoints of a lost current-choice answer", () => {
+  const draft = arm(true);
+  draft.grades[4]!.outcome = "correct";
+  const report = scoreSurvivalPair(draft);
+  expect(report.transitions[1]!.mnemic.losses).toEqual([
+    {
+      fromQuestionId: draft.pair.rows[2]!.questionId,
+      toQuestionId: draft.pair.rows[8]!.questionId,
+      fromCoverage: "complete",
+      toCoverage: "none",
+    },
+  ]);
+});
+
 it("compares single and batched experiments and scopes the matrix to a common ranking profile", async () => {
   const control = [arm(false), arm(false, 1)];
   const variant = [arm(true), arm(true, 1)];

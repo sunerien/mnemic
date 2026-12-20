@@ -336,27 +336,54 @@ function isGraded(outcome: Outcome | "ungraded") {
 }
 
 type ProbeReviews = ReturnType<typeof reviewProbes>;
+type ReviewMethod = "mnemic" | "vectorMemory";
+
+function coverageOf(review: ProbeReviews[number], method: ReviewMethod) {
+  const { selectedGoldEvidenceIds } = review[method];
+  if (selectedGoldEvidenceIds === null) return "unknown";
+  if (selectedGoldEvidenceIds.length === 0) return "none";
+  return selectedGoldEvidenceIds.length === review.goldEvidenceIds.length ? "complete" : "partial";
+}
 
 // Count each method's graded misses even if its counterpart could not be graded.
-function missedQuestions(reviews: ProbeReviews, method: "mnemic" | "vectorMemory") {
-  const complete: string[] = [];
-  const partial: string[] = [];
-  const none: string[] = [];
-  const unknown: string[] = [];
+function missedQuestions(reviews: ProbeReviews, method: ReviewMethod) {
+  const groups: Record<ReturnType<typeof coverageOf>, string[]> = {
+    complete: [],
+    partial: [],
+    none: [],
+    unknown: [],
+  };
   for (const review of reviews) {
-    const { outcome, selectedGoldEvidenceIds } = review[method];
+    const { outcome } = review[method];
     if (outcome !== "incorrect" && outcome !== "abstain") continue;
-    if (selectedGoldEvidenceIds === null) {
-      unknown.push(review.questionId);
-    } else if (selectedGoldEvidenceIds.length === 0) {
-      none.push(review.questionId);
-    } else if (selectedGoldEvidenceIds.length === review.goldEvidenceIds.length) {
-      complete.push(review.questionId);
-    } else {
-      partial.push(review.questionId);
-    }
+    groups[coverageOf(review, method)].push(review.questionId);
   }
-  return { complete, partial, none, unknown };
+  return groups;
+}
+
+function explainTransitions(
+  transitions: ReturnType<typeof scoreMemorySurvival>["transitions"],
+  reviews: ProbeReviews,
+) {
+  // Either endpoint may be absent from the filtered questionReviews output.
+  const byId = new Map(reviews.map((review) => [review.questionId, review]));
+  function explain(summary: (typeof transitions)[number]["mnemic"], method: ReviewMethod) {
+    const withCoverage = (pair: (typeof summary.gains)[number]) => ({
+      ...pair,
+      fromCoverage: coverageOf(byId.get(pair.fromQuestionId)!, method),
+      toCoverage: coverageOf(byId.get(pair.toQuestionId)!, method),
+    });
+    return {
+      ...summary,
+      gains: summary.gains.map(withCoverage),
+      losses: summary.losses.map(withCoverage),
+    };
+  }
+  return transitions.map((t) => ({
+    ...t,
+    mnemic: explain(t.mnemic, "mnemic"),
+    vectorMemory: explain(t.vectorMemory, "vectorMemory"),
+  }));
 }
 
 function checkpointDiagnostics(reviews: ProbeReviews) {
@@ -410,6 +437,7 @@ export function scoreSurvivalPair(input: unknown) {
   const reviews = reviewProbes(validated);
   return {
     ...score,
+    transitions: explainTransitions(score.transitions, reviews),
     checkpoints: score.checkpoints.map((entry) => ({
       ...entry,
       diagnostics: checkpointDiagnostics(
