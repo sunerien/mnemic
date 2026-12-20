@@ -1002,6 +1002,12 @@ it("reports a measured 100-question run with all five baselines and actual Mem0 
     pricingRevision: measured.pricingRevision,
   });
   expect(report.comparison.rows).toHaveLength(6);
+  expect(report.comparison.correctionPairs).toHaveLength(6);
+  for (const row of report.comparison.correctionPairs) {
+    expect(row.bothCorrectRate).toEqual({ numerator: 0, denominator: 20, value: 0 });
+    expect(row.neitherCorrectIds).toHaveLength(20);
+    expect(row.staleExposureRate).toEqual({ numerator: 0, denominator: 20, value: 0 });
+  }
   for (const [method, totals] of Object.entries(measured.usage)) {
     expect(report.comparison.rows).toContainEqual(
       expect.objectContaining({

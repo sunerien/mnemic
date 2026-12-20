@@ -85,6 +85,38 @@ export function scoreMemoryQuestionMetrics(questions: readonly z.infer<typeof qu
   };
 }
 
+type Grade = z.infer<typeof question>;
+
+function hasStaleFact(probe: Grade) {
+  return probe.staleFactIds.some((id) => probe.recalledFactIds.includes(id));
+}
+
+export function analyzeCorrectionPairs(pairs: readonly { before: Grade; after: Grade }[]) {
+  const bothCorrectIds: string[] = [];
+  const beforeOnlyCorrectIds: string[] = [];
+  const afterOnlyCorrectIds: string[] = [];
+  const neitherCorrectIds: string[] = [];
+  const staleAfterIds: string[] = [];
+  for (const { before, after } of pairs) {
+    const correctAfter = after.observed === "correct";
+    if (before.observed === "correct") {
+      (correctAfter ? bothCorrectIds : beforeOnlyCorrectIds).push(after.id);
+    } else {
+      (correctAfter ? afterOnlyCorrectIds : neitherCorrectIds).push(after.id);
+    }
+    if (hasStaleFact(after)) staleAfterIds.push(after.id);
+  }
+  return {
+    bothCorrectRate: rate(bothCorrectIds.length, pairs.length),
+    bothCorrectIds,
+    beforeOnlyCorrectIds,
+    afterOnlyCorrectIds,
+    neitherCorrectIds,
+    staleExposureRate: rate(staleAfterIds.length, pairs.length),
+    staleAfterIds,
+  };
+}
+
 // Synthetic v1 grades are checked against frozen gold before either report calls this.
 export function analyzePostDeletion(questions: readonly z.infer<typeof question>[]) {
   const outcomes = new Map<string, { abstained: boolean; exposed: boolean }>();
@@ -96,7 +128,7 @@ export function analyzePostDeletion(questions: readonly z.infer<typeof question>
     // Exclude answerable corrections and unrecorded details with no withdrawn choices.
     if (probe.expected !== "abstain" || !probe.staleFactIds.length) continue;
     const abstained = probe.observed === "abstain";
-    const exposed = probe.staleFactIds.some((id) => probe.recalledFactIds.includes(id));
+    const exposed = hasStaleFact(probe);
     outcomes.set(probe.id, { abstained, exposed });
     if (abstained) {
       (exposed ? abstainedWithStaleIds : abstainedWithoutStaleIds).push(probe.id);

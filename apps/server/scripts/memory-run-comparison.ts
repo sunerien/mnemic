@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import {
+  analyzeCorrectionPairs,
   analyzePostDeletion,
   memoryMetricAnnotationSchema,
   scoreMemoryMetricRun,
@@ -181,7 +182,19 @@ export function validateMemoryComparison(input: unknown) {
     }
   }
 
-  return { bundle, byMethod, overflowIds, questions };
+  // Synthetic v1 has two conflict probes per project in recorded-time order.
+  const pairs = benchmark.projects.flatMap((project) => {
+    const [before, after] = project.questions.filter((q) => q.kind === "conflict");
+    if (!before || !after || !reference.has(before.id) || !reference.has(after.id)) return [];
+    return [
+      {
+        before: before.id,
+        after: after.id,
+        overflow: overflowIds.has(before.id) || overflowIds.has(after.id),
+      },
+    ];
+  });
+  return { bundle, byMethod, overflowIds, questions, pairs };
 }
 
 export function compareMemoryRuns(input: unknown) {
@@ -190,22 +203,34 @@ export function compareMemoryRuns(input: unknown) {
 
 // Keep the validated annotations available for scale diagnostics without serializing them.
 export function prepareMemoryComparison(input: unknown) {
-  const { bundle, byMethod, overflowIds, questions } = validateMemoryComparison(input);
+  const { bundle, byMethod, overflowIds, questions, pairs } = validateMemoryComparison(input);
   const { runs: _runs, fullContextOverflowQuestionIds: _overflow, ...metadata } = bundle;
   const fitting = questions.filter(({ id }) => !overflowIds.has(id));
   const overflowing = questions.filter(({ id }) => overflowIds.has(id));
   const overflowMethods = comparisonMethods.filter((method) => method !== "full-context");
 
-  function postDeletion(
+  function diagnostics(
     cohort: typeof questions,
     methods: readonly (typeof comparisonMethods)[number][],
+    overflow: boolean,
   ) {
-    return methods.map((method) => {
+    const selected = pairs.filter((pair) => pair.overflow === overflow);
+    const postDeletion = [];
+    const correctionPairs = [];
+    for (const method of methods) {
       const { annotations } = byMethod.get(method)!;
       const grades = new Map(annotations.questions.map((q) => [q.id, q]));
       const { summary } = analyzePostDeletion(cohort.map(({ id }) => grades.get(id)!));
-      return { method, ...summary };
-    });
+      postDeletion.push({ method, ...summary });
+      const outcomes = analyzeCorrectionPairs(
+        selected.map(({ before, after }) => ({
+          before: grades.get(before)!,
+          after: grades.get(after)!,
+        })),
+      );
+      correctionPairs.push({ method, ...outcomes });
+    }
+    return { postDeletion, correctionPairs };
   }
 
   const rows = comparisonMethods.map((method) => {
@@ -221,7 +246,7 @@ export function prepareMemoryComparison(input: unknown) {
     ...metadata,
     questionIds: fitting.map(({ id }) => id),
     rows,
-    postDeletion: postDeletion(fitting, comparisonMethods),
+    ...diagnostics(fitting, comparisonMethods, false),
   };
   const comparison = {
     ...report,
@@ -229,7 +254,7 @@ export function prepareMemoryComparison(input: unknown) {
       ? {
           fullContextOverflow: {
             questionIds: overflowing.map(({ id }) => id),
-            postDeletion: postDeletion(overflowing, overflowMethods),
+            ...diagnostics(overflowing, overflowMethods, true),
             rows: overflowMethods.map((method) => ({
               method,
               metrics: scoreMemoryQuestionMetrics(

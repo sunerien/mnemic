@@ -274,6 +274,108 @@ describe("full-context overflow comparison", () => {
   });
 });
 
+function pairedInput() {
+  const data = input();
+  for (const run of data.runs) {
+    run.annotations.questions = benchmark.projects.slice(0, 4).flatMap((project) =>
+      project.questions
+        .filter((q) => q.kind === "conflict")
+        .map(({ id, kind, gold }) => ({
+          id,
+          kind,
+          expected: gold.expected,
+          observed: "correct",
+          staleFactIds: [...gold.staleFactIds],
+          recalledFactIds: ["private-label"],
+        })),
+    );
+  }
+  return data;
+}
+
+describe("paired correction diagnostics", () => {
+  it("distinguishes opposite transitions at the same conflict accuracy and separates stale exposure", () => {
+    const data = pairedInput();
+    const [native, other] = data.runs;
+    const grades = native!.annotations.questions;
+    grades[1]!.recalledFactIds.push("database-initial", "database-replacement");
+    grades[3]!.observed = "incorrect";
+    grades[4]!.observed = "abstain";
+    grades[6]!.observed = "incorrect";
+    grades[7]!.observed = "abstain";
+    grades[7]!.recalledFactIds.push("ci-platform-initial");
+    for (const q of other!.annotations.questions) {
+      if (q.id.endsWith("-before-correction")) q.observed = "incorrect";
+    }
+    for (const run of data.runs) run.annotations.questions.reverse();
+    data.runs.reverse();
+    const report = compareMemoryRuns(data);
+    expect(
+      report.rows.slice(0, 2).map((row) => row.metrics.conflictResolutionAccuracy.value),
+    ).toEqual([0.5, 0.5]);
+    expect(report.correctionPairs.map((row) => row.method)).toEqual(methods);
+    expect(report.correctionPairs[0]).toEqual({
+      method: "mnemic",
+      bothCorrectRate: { numerator: 1, denominator: 4, value: 0.25 },
+      bothCorrectIds: ["database-after-correction"],
+      beforeOnlyCorrectIds: ["package-manager-after-correction"],
+      afterOnlyCorrectIds: ["job-queue-after-correction"],
+      neitherCorrectIds: ["ci-platform-after-correction"],
+      staleExposureRate: { numerator: 2, denominator: 4, value: 0.5 },
+      staleAfterIds: ["database-after-correction", "ci-platform-after-correction"],
+    });
+    expect(report.correctionPairs[1]!.bothCorrectRate.value).toBe(0);
+    expect(report.correctionPairs[1]!.afterOnlyCorrectIds).toHaveLength(4);
+    expect(JSON.stringify(report)).not.toMatch(
+      /private-label|database-initial|database-replacement/,
+    );
+  });
+
+  it("keeps a pair together when either or both questions overflow full context", () => {
+    const data = pairedInput();
+    const overflow = [
+      "database-before-correction",
+      "package-manager-after-correction",
+      "job-queue-before-correction",
+      "job-queue-after-correction",
+    ];
+    const full = data.runs.find((run) => run.method === "full-context")!;
+    full.annotations.questions = full.annotations.questions.filter((q) => !overflow.includes(q.id));
+    const report = compareMemoryRuns({ ...data, fullContextOverflowQuestionIds: overflow });
+    for (const row of report.correctionPairs) {
+      expect(row.bothCorrectIds).toEqual(["ci-platform-after-correction"]);
+      expect(row.bothCorrectRate).toEqual({ numerator: 1, denominator: 1, value: 1 });
+    }
+    const rows = report.fullContextOverflow!.correctionPairs;
+    expect(rows.map((row) => row.method)).toEqual(methods.filter((m) => m !== "full-context"));
+    for (const row of rows) {
+      expect(row.bothCorrectIds).toEqual([
+        "database-after-correction",
+        "package-manager-after-correction",
+        "job-queue-after-correction",
+      ]);
+      expect(row.bothCorrectRate).toEqual({ numerator: 3, denominator: 3, value: 1 });
+    }
+  });
+
+  it("never pairs across projects, historical lookups or incomplete selections", () => {
+    const data = input();
+    for (const run of data.runs) {
+      run.annotations.questions.push({
+        ...run.annotations.questions[0]!,
+        id: "package-manager-before-correction",
+        staleFactIds: [],
+      });
+    }
+    const report = compareMemoryRuns(data);
+    for (const row of report.correctionPairs) {
+      expect(row.bothCorrectRate).toEqual({ numerator: 0, denominator: 0, value: null });
+      expect(row.staleExposureRate).toEqual({ numerator: 0, denominator: 0, value: null });
+      expect(row.staleAfterIds).toEqual([]);
+    }
+  });
+});
+
 describe("post-deletion diagnostics", () => {
   it("separates abstention from exposure to withdrawn facts in benchmark order", () => {
     const data = input();
@@ -386,6 +488,16 @@ describe("comparison command", () => {
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout).rows).toHaveLength(6);
+  });
+
+  it("reports complete pairs via the offline comparison command", () => {
+    const result = execute(JSON.stringify(pairedInput()));
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).correctionPairs[0].bothCorrectRate).toEqual({
+      numerator: 4,
+      denominator: 4,
+      value: 1,
+    });
   });
 
   it("reports abstention despite exposure to just the initial choice", () => {
