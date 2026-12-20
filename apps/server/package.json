@@ -31,6 +31,7 @@
     "eval:survival-batch": "node --import tsx scripts/evaluate-survival-batch.ts",
     "eval:survival-ablation": "node --import tsx scripts/compare-survival-ablation.ts",
     "eval:survival-matrix": "node --import tsx scripts/compare-survival-matrix.ts",
+    "eval:survival-profiles": "node --import tsx scripts/compare-survival-profiles.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",

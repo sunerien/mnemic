@@ -526,9 +526,11 @@ row also needs `mnemic.replay`, an ordered list of `anchorVersionId`,
 gold evidence coverage. For context overflows these fields describe the
 planned selection and the answer stays ungraded.
 
-Omit `resolutionExperiment` for the original ranking path. Each comparison
-or matrix must use a single profile. The original path supports reinforcement.
-The `rrf-v1` profile supports resolution and rejects reinforcement in both arms.
+Omit `resolutionExperiment` for the original ranking path. Use one profile
+per comparison in `eval:survival-ablation` and `eval:survival-matrix`.
+The original path supports reinforcement. The `rrf-v1` profile supports
+resolution and rejects reinforcement in both arms. To report both effects
+together, use the [two-profile report](#compare-survival-across-retrieval-profiles).
 
 #### Survival reinforcement
 
@@ -624,6 +626,53 @@ Do not add them together or infer a Survival threshold verdict.
 This offline command reads only stdin. Each line may contain up to 8 MiB
 of UTF-8 JSON. Invalid input, blank lines or extra arguments cause exit 1
 with `INVALID_MEMORY_SURVIVAL_MATRIX` and no partial report.
+
+### Compare Survival across retrieval profiles
+
+Use `eval:survival-profiles` to measure reinforcement and resolution on the
+same questions while keeping a separate control for each ranking algorithm.
+It reads graded reviews offline. Each JSONL line holds one review or an
+array of reviews from independent project batches.
+
+For example, prepare four runs with the same questions, models, seed, input
+budget, vector `topK`, batch layout and per-batch call limits.
+
+| File              | Profile   | Change from the common settings                           |
+| ----------------- | --------- | --------------------------------------------------------- |
+| `baseline.json`   | `default` | Omit `resolutionExperiment`, reinforcement off            |
+| `reinforced.json` | `default` | Set `mnemicFlagOverrides.read_time_reinforcement` to true |
+| `write.json`      | `rrf-v1`  | Set `resolutionExperiment` to `"write"`                   |
+| `read.json`       | `rrf-v1`  | Set `resolutionExperiment` to `"read"`                    |
+
+```sh
+jq -c '.' baseline.json reinforced.json write.json read.json |
+  pnpm --filter @mnemic/server --silent run eval:survival-profiles > profiles.json
+jq -r '.checkpoints[] | .checkpoint as $at | .jointlyGradedQuestions as $n |
+  .groups[] | .profile as $profile | .variants[] |
+  [$at, $n, $profile, .flag, (.contributionPercentagePoints // "unmeasured")] |
+  @tsv' profiles.json
+```
+
+The first run for each profile is its control. Both controls must have
+identical effective flags. Database revisions may differ. Use fresh projects,
+trace IDs, versions and observations across runs. Each profile needs at least
+one variant. Each variant flips one switch relative to its own control.
+Measure a switch only once across the report. For all seven supported
+switches, add the five default variants for vector, keyword, entity, Gate
+and authority to the four runs above. Check `missingFlags` and `unsupportedFlags`
+before interpreting the result.
+
+Each checkpoint uses the intersection of graded Mnemic answers that fit
+the context budget across **all** runs. A missing grade in the write control,
+for example, excludes the question from both comparisons and appears as
+`rrf-v1:control` in `excluded[].ungraded`. An empty intersection gives null
+percentages. Within each group, contribution measures enabled accuracy minus
+disabled accuracy. Top-level `groups` retain each run's original usage and
+budgets, including calls for excluded questions. Each `usageDelta` uses that
+profile's control.
+
+The command accepts up to 8 MiB of UTF-8 JSON per line. Invalid input or extra
+arguments cause exit 1 with `INVALID_MEMORY_SURVIVAL_PROFILES` and no partial report.
 
 ## Run Mnemic and all five baselines together
 

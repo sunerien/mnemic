@@ -15,7 +15,7 @@ function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unkno
   const { settings, metadata, submission, metering } = read(Array.isArray(input) ? input : [input]);
   const { outcomes, checkpoints, probes, pair } = validateGradedSurvivalPair(submission);
   // Do not keep answers, evidence or the parsed submission while reading the next line.
-  const groups = checkpoints.map((checkpoint) => ({
+  const probesByCheckpoint = checkpoints.map((checkpoint) => ({
     checkpoint,
     ids: probes.filter((p) => p.question.checkpoint === checkpoint).map((p) => p.question.id),
   }));
@@ -23,20 +23,26 @@ function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unkno
     settings,
     metadata,
     metering,
-    groups,
+    probesByCheckpoint,
     grades: outcomes.mnemic,
     exposure: survivalExposure(pair.rows),
   };
 }
 type Arm = ReturnType<typeof readArm>;
 type Variant = Arm & { flag: keyof FeatureFlags };
+type Profile = "default" | NonNullable<Arm["settings"]["resolutionProfile"]>;
+type Group = { profile: Profile; control: Arm; variants: Variant[] };
+type Inputs = AsyncIterable<unknown> | Iterable<unknown>;
 
-function compareCheckpoint(
-  { checkpoint, ids }: Arm["groups"][number],
-  control: Arm,
-  variants: Variant[],
-) {
-  const arms = [{ flag: "control", grades: control.grades }, ...variants];
+// All effects in a report use the same eligible questions, including across profiles.
+function selectCheckpoint({ checkpoint, ids }: Arm["probesByCheckpoint"][number], groups: Group[]) {
+  const arms = groups.flatMap(({ profile, control, variants }) => {
+    const prefix = groups.length > 1 ? profile + ":" : "";
+    return [
+      { flag: prefix + "control", grades: control.grades },
+      ...variants.map(({ flag, grades }) => ({ flag: prefix + flag, grades })),
+    ];
+  });
   const includedIds: string[] = [];
   const excluded = [];
   for (const questionId of ids) {
@@ -51,16 +57,21 @@ function compareCheckpoint(
       excluded.push({ questionId, ungraded, contextOverflow });
     else includedIds.push(questionId);
   }
+  return {
+    checkpoint,
+    selectedQuestions: ids.length,
+    jointlyGradedQuestions: includedIds.length,
+    includedIds,
+    excluded,
+  };
+}
+
+function scoreGroup({ control, variants }: Group, includedIds: string[]) {
   const n = includedIds.length;
   const percent = (count: number) => (n === 0 ? null : (100 * count) / n);
   const correct = (id: string) => control.grades.get(id) === "correct";
   const controlCorrect = includedIds.filter(correct).length;
   return {
-    checkpoint,
-    selectedQuestions: ids.length,
-    jointlyGradedQuestions: n,
-    includedIds,
-    excluded,
     controlCorrect,
     controlAccuracyPercent: percent(controlCorrect),
     variants: variants.map(({ flag, metadata, grades }) => {
@@ -83,42 +94,107 @@ function compareCheckpoint(
   };
 }
 
-export async function compareSurvivalMatrix(inputs: AsyncIterable<unknown> | Iterable<unknown>) {
+async function collectGroups(inputs: Inputs, mode: "single" | "both") {
+  // A single registry checks the batch layout and rejects reused database IDs across all runs.
   const read = createMatchedBatchReader();
-  let control: Arm | undefined;
-  const variants: Variant[] = [];
+  const byProfile = new Map<Profile, Group>();
+  const measured = new Set<keyof FeatureFlags>();
+  let settings: Omit<Arm["settings"], "resolutionProfile"> | undefined;
+  let controlFlags: FeatureFlags | undefined;
   for await (const input of inputs) {
     const arm = readArm(read, input);
-    if (!control) {
-      control = arm;
+    const { resolutionProfile = "default", ...common } = arm.settings;
+    settings ??= common;
+    if (!isDeepStrictEqual(settings, common)) throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
+    const group = byProfile.get(resolutionProfile);
+    if (!group) {
+      if (mode === "single" && byProfile.size) throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
+      controlFlags ??= arm.metadata.mnemicFlags;
+      if (!isDeepStrictEqual(controlFlags, arm.metadata.mnemicFlags))
+        throw Error("MISMATCHED_SURVIVAL_CONTROL");
+      byProfile.set(resolutionProfile, { profile: resolutionProfile, control: arm, variants: [] });
       continue;
     }
-    if (!isDeepStrictEqual(control.settings, arm.settings))
-      throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
     const flag = survivalAblationFlag(
-      control.metadata.mnemicFlags,
+      group.control.metadata.mnemicFlags,
       arm.metadata.mnemicFlags,
       arm.settings.resolutionProfile,
     );
-    if (variants.some((row) => row.flag === flag)) throw Error("DUPLICATE_SURVIVAL_FLAG");
-    variants.push({ ...arm, flag });
+    if (measured.has(flag)) throw Error("DUPLICATE_SURVIVAL_FLAG");
+    measured.add(flag);
+    group.variants.push({ ...arm, flag });
   }
-  if (!control || variants.length === 0) throw Error("INCOMPLETE_SURVIVAL_MATRIX");
-  variants.sort((a, b) => flags.indexOf(a.flag) - flags.indexOf(b.flag));
-  const baseline = control;
-  const supported = supportedSurvivalFlags(baseline.settings.resolutionProfile);
+  const groups = Array.from(byProfile.keys())
+    .sort()
+    .map((profile) => byProfile.get(profile)!);
+  if (
+    !settings ||
+    (mode === "both" && groups.length !== 2) ||
+    groups.some((group) => !group.variants.length)
+  )
+    throw Error("INCOMPLETE_SURVIVAL_MATRIX");
+  for (const { variants } of groups)
+    variants.sort((a, b) => flags.indexOf(a.flag) - flags.indexOf(b.flag));
+  const supported = new Set(
+    groups.flatMap(({ control }) => supportedSurvivalFlags(control.settings.resolutionProfile)),
+  );
+  const checkpoints = groups[0]!.control.probesByCheckpoint.map((probes) =>
+    selectCheckpoint(probes, groups),
+  );
   return {
-    schemaVersion: 1,
-    settings: baseline.settings,
-    control: baseline.metadata,
+    settings,
+    groups,
+    checkpoints,
+    missingFlags: flags.filter((flag) => supported.has(flag) && !measured.has(flag)),
+    unsupportedFlags: flags.filter((flag) => !supported.has(flag)),
+  };
+}
+
+function summarizeGroup({ control, variants }: Group) {
+  return {
+    control: control.metadata,
     variants: variants.map(({ flag, metadata, metering, exposure }) => ({
       flag,
       ...metadata,
-      ...(flag === "read_time_reinforcement" ? compareExposure(baseline.exposure, exposure) : {}),
-      ...survivalUsageDelta(baseline.metering, metering),
+      ...(flag === "read_time_reinforcement" ? compareExposure(control.exposure, exposure) : {}),
+      ...survivalUsageDelta(control.metering, metering),
     })),
-    missingFlags: supported.filter((flag) => !variants.some((v) => v.flag === flag)),
-    unsupportedFlags: flags.filter((flag) => !supported.includes(flag)),
-    checkpoints: baseline.groups.map((group) => compareCheckpoint(group, baseline, variants)),
+  };
+}
+
+export async function compareSurvivalMatrix(inputs: Inputs) {
+  const { groups, checkpoints, missingFlags, unsupportedFlags } = await collectGroups(
+    inputs,
+    "single",
+  );
+  const group = groups[0]!;
+  return {
+    schemaVersion: 1,
+    settings: group.control.settings,
+    ...summarizeGroup(group),
+    missingFlags,
+    unsupportedFlags,
+    checkpoints: checkpoints.map((row) => ({ ...row, ...scoreGroup(group, row.includedIds) })),
+  };
+}
+
+export async function compareSurvivalProfiles(inputs: Inputs) {
+  const { groups, checkpoints, settings, missingFlags, unsupportedFlags } = await collectGroups(
+    inputs,
+    "both",
+  );
+  return {
+    schemaVersion: 1,
+    settings,
+    groups: groups.map((group) => ({ profile: group.profile, ...summarizeGroup(group) })),
+    missingFlags,
+    unsupportedFlags,
+    checkpoints: checkpoints.map((row) => ({
+      ...row,
+      groups: groups.map((group) => ({
+        profile: group.profile,
+        ...scoreGroup(group, row.includedIds),
+      })),
+    })),
   };
 }
