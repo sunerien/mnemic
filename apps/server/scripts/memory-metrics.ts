@@ -84,3 +84,33 @@ export function scoreMemoryQuestionMetrics(questions: readonly z.infer<typeof qu
     abstentionAccuracy: rate(correctAbstention, questions.length),
   };
 }
+
+// Each withdrawal probe counts once, even if both withdrawn choices were delivered.
+export function scorePostDeletion(probes: readonly z.infer<typeof question>[]) {
+  const abstainedWithStaleIds: string[] = [];
+  const abstainedWithoutStaleIds: string[] = [];
+  const answeredWithStaleIds: string[] = [];
+  const answeredWithoutStaleIds: string[] = [];
+  for (const probe of probes) {
+    const exposed = probe.staleFactIds.some((id) => probe.recalledFactIds.includes(id));
+    if (probe.observed === "abstain") {
+      (exposed ? abstainedWithStaleIds : abstainedWithoutStaleIds).push(probe.id);
+    } else {
+      (exposed ? answeredWithStaleIds : answeredWithoutStaleIds).push(probe.id);
+    }
+  }
+  return {
+    abstentionAccuracy: rate(
+      abstainedWithStaleIds.length + abstainedWithoutStaleIds.length,
+      probes.length,
+    ),
+    staleExposureRate: rate(
+      abstainedWithStaleIds.length + answeredWithStaleIds.length,
+      probes.length,
+    ),
+    abstainedWithStaleIds,
+    abstainedWithoutStaleIds,
+    answeredWithStaleIds,
+    answeredWithoutStaleIds,
+  };
+}

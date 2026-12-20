@@ -917,6 +917,9 @@ jq -cs '{run: .[0], review: .[1]}' run.json review.json |
   cost for each method. Question metrics use the fitting cohort. See
   `comparison.fullContextOverflow` for the other questions. Usage and
   write counts cover the whole run.
+- `comparison.postDeletion` separates [abstention and exposure to withdrawn
+  facts](metrics.md#check-responses-after-deletion). Check
+  `comparison.fullContextOverflow.postDeletion` for overflowing questions.
 - `scale` includes the threshold decisions and diagnostic question IDs.
   Inspect `scale.status` even when the command exits successfully.
   Missing write populations can leave quality unassessed.
