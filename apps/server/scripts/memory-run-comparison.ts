@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import {
+  analyzePostDeletion,
   memoryMetricAnnotationSchema,
   scoreMemoryMetricRun,
   scoreMemoryQuestionMetrics,
-  scorePostDeletion,
 } from "./memory-metrics.js";
 
 export const comparisonMethods = [
@@ -200,14 +200,11 @@ export function prepareMemoryComparison(input: unknown) {
     cohort: typeof questions,
     methods: readonly (typeof comparisonMethods)[number][],
   ) {
-    // In synthetic v1, only withdrawal probes require abstention with known stale facts.
-    const probes = cohort.filter(
-      ({ gold }) => gold.expected === "abstain" && gold.staleFactIds.length > 0,
-    );
     return methods.map((method) => {
       const { annotations } = byMethod.get(method)!;
       const grades = new Map(annotations.questions.map((q) => [q.id, q]));
-      return { method, ...scorePostDeletion(probes.map(({ id }) => grades.get(id)!)) };
+      const { summary } = analyzePostDeletion(cohort.map(({ id }) => grades.get(id)!));
+      return { method, ...summary };
     });
   }
 
