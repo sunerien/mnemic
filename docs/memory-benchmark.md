@@ -392,6 +392,47 @@ Look up the IDs in `questionReviews` for the underlying selections.
 These groups help direct manual review. A complete match alone cannot
 establish why the answer was wrong.
 
+#### Track answers across checkpoints
+
+An unchanged score can hide a newly missed answer and a newly correct
+one. The `transitions` array in `eval:survival`, `eval:survival-pair` and
+`eval:survival-batch` matches each repeated question by project and probe
+kind. It compares sessions 50 to 100, 50 to 500 and 100 to 500. Each
+comparison uses only its endpoints. A probe that was correct at 50,
+incorrect at 100 and correct at 500 counts as retained for 50 to 500.
+
+Each interval has 60 `expectedProbes`. Both methods use the same
+`jointlyGradedProbes`, which requires grades for both methods at both
+endpoints. An abstention counts as a miss. A missing grade, error or
+context overflow excludes the probe from that interval. Check the
+checkpoint `unscored` lists for the affected IDs. These diagnostics leave
+the full-checkpoint acceptance criteria unchanged.
+
+For each method, `retainedCorrect` and `bothMissed` count probes answered
+correctly twice or missed twice. Each entry in `gains` or `losses` links the earlier
+and later question IDs. The paired and batch reports also include
+`fromCoverage` and `toCoverage` using the gold coverage categories above,
+even when both methods answered correctly at one endpoint. During
+read-time resolution the evidence comes from replay.
+
+- `retentionPercent` is 100 × retained correct / (retained correct + losses).
+  It is null when the method had no correct answers at the earlier endpoint
+  among the matched probes.
+- `deltaPercentagePoints` is 100 × (gains − losses) / jointly graded probes.
+  It is null when no probes qualify. For example, retaining 42 of 48
+  correct answers with no gains over 60 probes gives 87.5% retention and
+  a change of −10 percentage points.
+
+To inspect losses where Mnemic selected all reference evidence early
+and none later, run this on a graded pair.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival-pair < survival-review.json |
+  jq '.transitions[] | select(.fromCheckpoint == 50 and .toCheckpoint == 500) |
+    {jointlyGradedProbes, losses: [.mnemic.losses[] |
+      select(.fromCoverage == "complete" and .toCoverage == "none")]}'
+```
+
 #### Score standalone outcomes
 
 For runs graded separately, supply outcome arrays directly using the
