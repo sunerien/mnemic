@@ -4,6 +4,7 @@ import {
   memoryMetricAnnotationSchema,
   scoreMemoryMetricRun,
   scoreMemoryQuestionMetrics,
+  scorePostDeletion,
 } from "./memory-metrics.js";
 
 export const comparisonMethods = [
@@ -191,6 +192,25 @@ export function compareMemoryRuns(input: unknown) {
 export function prepareMemoryComparison(input: unknown) {
   const { bundle, byMethod, overflowIds, questions } = validateMemoryComparison(input);
   const { runs: _runs, fullContextOverflowQuestionIds: _overflow, ...metadata } = bundle;
+  const fitting = questions.filter(({ id }) => !overflowIds.has(id));
+  const overflowing = questions.filter(({ id }) => overflowIds.has(id));
+  const overflowMethods = comparisonMethods.filter((method) => method !== "full-context");
+
+  function postDeletion(
+    cohort: typeof questions,
+    methods: readonly (typeof comparisonMethods)[number][],
+  ) {
+    // In synthetic v1, only withdrawal probes require abstention with known stale facts.
+    const probes = cohort.filter(
+      ({ gold }) => gold.expected === "abstain" && gold.staleFactIds.length > 0,
+    );
+    return methods.map((method) => {
+      const { annotations } = byMethod.get(method)!;
+      const grades = new Map(annotations.questions.map((q) => [q.id, q]));
+      return { method, ...scorePostDeletion(probes.map(({ id }) => grades.get(id)!)) };
+    });
+  }
+
   const rows = comparisonMethods.map((method) => {
     const { annotations, totalTokens, estimatedCost } = byMethod.get(method)!;
     const { schemaVersion: _schemaVersion, ...metrics } = scoreMemoryMetricRun({
@@ -202,25 +222,23 @@ export function prepareMemoryComparison(input: unknown) {
 
   const report = {
     ...metadata,
-    questionIds: questions.filter(({ id }) => !overflowIds.has(id)).map(({ id }) => id),
+    questionIds: fitting.map(({ id }) => id),
     rows,
+    postDeletion: postDeletion(fitting, comparisonMethods),
   };
   const comparison = {
     ...report,
     ...(overflowIds.size
       ? {
           fullContextOverflow: {
-            questionIds: questions.filter(({ id }) => overflowIds.has(id)).map(({ id }) => id),
-            rows: comparisonMethods
-              .filter((method) => method !== "full-context")
-              .map((method) => ({
-                method,
-                metrics: scoreMemoryQuestionMetrics(
-                  byMethod
-                    .get(method)!
-                    .annotations.questions.filter(({ id }) => overflowIds.has(id)),
-                ),
-              })),
+            questionIds: overflowing.map(({ id }) => id),
+            postDeletion: postDeletion(overflowing, overflowMethods),
+            rows: overflowMethods.map((method) => ({
+              method,
+              metrics: scoreMemoryQuestionMetrics(
+                byMethod.get(method)!.annotations.questions.filter(({ id }) => overflowIds.has(id)),
+              ),
+            })),
           },
         }
       : {}),

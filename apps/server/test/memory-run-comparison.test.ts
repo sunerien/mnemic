@@ -274,6 +274,103 @@ describe("full-context overflow comparison", () => {
   });
 });
 
+describe("post-deletion diagnostics", () => {
+  it("separates abstention from exposure to withdrawn facts in benchmark order", () => {
+    const data = input();
+    for (const run of data.runs) {
+      run.annotations.questions = benchmark.projects
+        .slice(0, 6)
+        .flatMap(({ id: project, questions }) => {
+          const answered =
+            run.method === "mnemic" && ["package-manager", "ci-platform"].includes(project);
+          const exposed =
+            run.method === "mnemic" &&
+            ["database", "package-manager", "ui-framework"].includes(project);
+          return questions.map(({ id, kind, gold }) => ({
+            id,
+            kind,
+            expected: gold.expected,
+            observed: answered ? "incorrect" : "abstain",
+            staleFactIds: [...gold.staleFactIds],
+            recalledFactIds: exposed
+              ? [...gold.staleFactIds.slice(project === "ui-framework" ? 1 : 0), "private-fact"]
+              : ["private-fact"],
+          }));
+        })
+        .reverse();
+    }
+    data.runs.reverse();
+    const report = compareMemoryRuns(data);
+    expect(report.postDeletion.map((row) => row.method)).toEqual(methods);
+    expect(report.postDeletion[0]).toEqual({
+      method: "mnemic",
+      abstentionAccuracy: { numerator: 4, denominator: 6, value: 2 / 3 },
+      staleExposureRate: { numerator: 3, denominator: 6, value: 0.5 },
+      abstainedWithStaleIds: ["database-after-deletion", "ui-framework-after-deletion"],
+      abstainedWithoutStaleIds: ["job-queue-after-deletion", "css-tooling-after-deletion"],
+      answeredWithStaleIds: ["package-manager-after-deletion"],
+      answeredWithoutStaleIds: ["ci-platform-after-deletion"],
+    });
+    for (const row of report.postDeletion.slice(1)) {
+      expect(row.abstentionAccuracy).toEqual({ numerator: 6, denominator: 6, value: 1 });
+      expect(row.staleExposureRate).toEqual({ numerator: 0, denominator: 6, value: 0 });
+    }
+    expect(JSON.stringify(report)).not.toContain("private-fact");
+  });
+
+  it("keeps fitting and overflowing deletion questions separate across methods", () => {
+    const data = withOverflow(deleted.id);
+    const second = benchmark.projects[1]!.questions.find((q) => q.id.endsWith("-after-deletion"))!;
+    for (const run of data.runs) {
+      run.annotations.questions.push({
+        id: second.id,
+        kind: second.kind,
+        expected: "abstain",
+        observed: "incorrect",
+        staleFactIds: [...second.gold.staleFactIds],
+        recalledFactIds: [],
+      });
+    }
+    const report = compareMemoryRuns(data);
+    expect(report.postDeletion).toHaveLength(6);
+    for (const row of report.postDeletion) {
+      expect(row.answeredWithoutStaleIds).toEqual(["package-manager-after-deletion"]);
+      expect(row.abstentionAccuracy).toEqual({ numerator: 0, denominator: 1, value: 0 });
+    }
+    const overflow = report.fullContextOverflow!.postDeletion;
+    expect(overflow.map((row) => row.method)).toEqual(methods.filter((m) => m !== "full-context"));
+    for (const row of overflow) {
+      expect(row.abstainedWithoutStaleIds).toEqual([deleted.id]);
+      expect(row.abstentionAccuracy).toEqual({ numerator: 1, denominator: 1, value: 1 });
+      expect(row.staleExposureRate).toEqual({ numerator: 0, denominator: 1, value: 0 });
+    }
+  });
+
+  it.each([{ ids: [deleted.id] }, { ids: [deleted.id, historical.id, correction.id] }])(
+    "leaves a cohort without deletion probes unmeasured when $ids overflow",
+    ({ ids }) => {
+      const report = compareMemoryRuns(withOverflow(...ids));
+      expect(report.postDeletion).toHaveLength(6);
+      for (const row of report.postDeletion) {
+        expect(row.abstentionAccuracy).toEqual({ numerator: 0, denominator: 0, value: null });
+        expect(row.staleExposureRate).toEqual({ numerator: 0, denominator: 0, value: null });
+      }
+    },
+  );
+
+  it.each(["database-initial", "database-replacement"])(
+    "rejects omitting %s from the deletion gold labels",
+    (missing) => {
+      const data = input();
+      for (const run of data.runs) {
+        const probe = run.annotations.questions.find((q) => q.id === deleted.id)!;
+        probe.staleFactIds = probe.staleFactIds.filter((id) => id !== missing);
+      }
+      expect(() => compareMemoryRuns(data)).toThrow("INCOMPATIBLE_COMPARISON_GOLD");
+    },
+  );
+});
+
 describe("comparison command", () => {
   function execute(input: string) {
     return spawnSync(process.execPath, ["--import", "tsx", "scripts/compare-memory-runs.ts"], {
@@ -289,6 +386,20 @@ describe("comparison command", () => {
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout).rows).toHaveLength(6);
+  });
+
+  it("reports abstention despite exposure to just the initial choice", () => {
+    const data = input();
+    data.runs[0]!.annotations.questions.find((q) => q.id === deleted.id)!.recalledFactIds = [
+      "database-initial",
+    ];
+    const result = execute(JSON.stringify(data));
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).postDeletion[0]).toMatchObject({
+      method: "mnemic",
+      abstainedWithStaleIds: [deleted.id],
+      staleExposureRate: { numerator: 1, denominator: 1, value: 1 },
+    });
   });
 
   it("rejects malformed input without echoing its contents", () => {

@@ -177,6 +177,39 @@ question IDs with the report so subset results can be identified. Track
 failed or overflowing requests from other methods in the run artifacts.
 Provider execution is a separate step.
 
+### Check responses after deletion
+
+An answer can correctly abstain even when the prompt still contains a withdrawn
+choice. To check both behaviors, inspect `postDeletion` in `eval:compare` or
+`comparison.postDeletion` in `eval:benchmark-report`. The fitting cohort has
+six rows. When full context overflows, `fullContextOverflow.postDeletion`
+reports those questions separately for the other five methods.
+
+Both rates use the number of selected deletion questions in the cohort as
+their denominator. In the frozen synthetic v1 dataset these are the questions
+that require abstention and have withdrawn fact IDs. An unrecorded detail
+also requires abstention but has no withdrawn facts, so it stays out of this
+breakdown. With no deletion questions, both values are null.
+
+- `abstentionAccuracy` counts questions where the answer abstained.
+- `staleExposureRate` counts questions where the delivered context contained
+  at least one withdrawn fact. Recalling both old choices counts once.
+  A question with empty context counts as unexposed. The main Stale Recall
+  Rate still uses fact occurrences as its denominator.
+
+Each question ID appears once per method in `abstainedWithStaleIds`,
+`abstainedWithoutStaleIds`, `answeredWithStaleIds` or `answeredWithoutStaleIds`.
+For example, to find cases where abstention hid exposure, run
+
+```sh
+jq '.postDeletion[] | select(.abstainedWithStaleIds | length > 0) |
+  {method, abstainedWithStaleIds, staleExposureRate}' comparison.json
+```
+
+These diagnostics depend on the context annotations. They cannot establish
+physical erasure or explain what caused an answer. They leave the six
+metrics and scale thresholds unchanged.
+
 ## Check scale thresholds
 
 `eval:scale` accepts the same annotation bundle as `eval:compare` and checks

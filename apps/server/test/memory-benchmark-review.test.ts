@@ -345,7 +345,10 @@ it("reads the combined run from stdin and reports invalid sources without echoin
 });
 
 async function graded(budget = 5, ids = [before, after]) {
-  const run = await fixture(budget, ids);
+  return gradeRun(await fixture(budget, ids));
+}
+
+function gradeRun(run: Awaited<ReturnType<typeof fixture>>) {
   const draft = prepareMemoryBenchmarkReview(run);
   const review = {
     ...draft,
@@ -407,6 +410,22 @@ it("scores only reviewed fields with exact measured usage and no answer or evide
   });
   expect(JSON.stringify(bundle)).not.toMatch(/PRIVATE|PostgreSQL|SQLite|traceId/);
   expect(() => assessMemoryScale(bundle)).not.toThrow();
+});
+
+it("preserves post-deletion context exposure in the combined report even when the answer abstains", async () => {
+  const deletion = "database-after-deletion";
+  const run = await fixture(20, [before, deletion]);
+  run.mnemic.rows[1]!.untilSessionId = "database-deletion";
+  const data = gradeRun(run);
+  data.review.mnemic.rows[1]!.annotation.observed = "abstain";
+  data.review.mnemic.rows[1]!.annotation.recalledFactIds = ["database-replacement"];
+  const result = command("report-memory-benchmark", data);
+  expect(result.status).toBe(0);
+  const rows = JSON.parse(result.stdout).comparison.postDeletion;
+  expect(rows).toHaveLength(6);
+  expect(rows[0]).toMatchObject({ method: "mnemic", abstainedWithStaleIds: [deletion] });
+  expect(rows[1]).toMatchObject({ method: "no-memory", abstainedWithoutStaleIds: [deletion] });
+  expect(result.stdout).not.toMatch(/PRIVATE|database-replacement|traceId/);
 });
 
 it("reports all six methods and the scale decision from the same reviewed submission", async () => {
