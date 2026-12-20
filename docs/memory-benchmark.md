@@ -917,6 +917,10 @@ jq -cs '{run: .[0], review: .[1]}' run.json review.json |
   cost for each method. Question metrics use the fitting cohort. See
   `comparison.fullContextOverflow` for the other questions. Usage and
   write counts cover the whole run.
+- `comparison.correctionPairs` compares [answers before and after a
+  correction](metrics.md#compare-answers-before-and-after-a-correction).
+  Check `comparison.fullContextOverflow.correctionPairs` for pairs where
+  either question exceeded the full-context budget.
 - `comparison.postDeletion` separates [abstention and exposure to withdrawn
   facts](metrics.md#check-responses-after-deletion). Check
   `comparison.fullContextOverflow.postDeletion` for overflowing questions.

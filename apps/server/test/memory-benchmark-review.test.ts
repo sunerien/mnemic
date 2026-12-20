@@ -490,6 +490,13 @@ it("preserves the whole selection and the distinct comparison cohorts for mixed 
   expect(report.comparison.questionIds).toEqual([before]);
   expect(report.comparison.fullContextOverflow?.questionIds).toEqual([after]);
   expect(report.comparison.fullContextOverflow?.rows).toHaveLength(5);
+  expect(report.comparison.correctionPairs[0]!.bothCorrectRate.value).toBeNull();
+  expect(report.comparison.fullContextOverflow?.correctionPairs[0]).toMatchObject({
+    method: "mnemic",
+    beforeOnlyCorrectIds: [after],
+    staleAfterIds: [after],
+    bothCorrectRate: { numerator: 0, denominator: 1, value: 0 },
+  });
   expect(report.scale).toMatchObject({
     regime: "mixed",
     status: "insufficient-data",

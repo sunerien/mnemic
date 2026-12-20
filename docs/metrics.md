@@ -177,6 +177,38 @@ question IDs with the report so subset results can be identified. Track
 failed or overflowing requests from other methods in the run artifacts.
 Provider execution is a separate step.
 
+### Compare answers before and after a correction
+
+Synthetic v1 asks the same question twice for each project. The effective
+date stays fixed, but the second probe can see a correction that changes
+the approved choice. Getting only the first answer right and getting only
+the second right both score 50% on these two conflict questions.
+
+Use `correctionPairs` in `eval:compare` or `comparison.correctionPairs` in
+`eval:benchmark-report` to distinguish these outcomes. Each method lists
+the **after-correction question ID** once per pair in benchmark order under
+`bothCorrectIds`, `beforeOnlyCorrectIds`, `afterOnlyCorrectIds` or
+`neitherCorrectIds`. Both questions are answerable, so abstaining counts
+as a miss.
+
+- `bothCorrectRate` measures the share of pairs answered correctly at both
+  cutoffs.
+- `staleExposureRate` measures the share where the second context contained
+  the superseded fact. `staleAfterIds` lists those pairs even if the answer
+  was correct. Exposure alone cannot explain a wrong answer.
+
+Both rates use complete pairs as their denominator and return a null value
+when there are none. Selecting just one cutoff still contributes to the
+ordinary question metrics. A historical lookup cannot complete a pair.
+
+When both probes fit full context, all six methods share the pair. When
+either probe overflows, the whole pair moves to
+`fullContextOverflow.correctionPairs` for the other five methods. The two
+individual questions keep their own budget classifications. For example,
+if only the first probe overflows, the second ID still identifies the pair
+in the overflow breakdown. The six primary metrics and scale decisions
+remain unchanged.
+
 ### Check responses after deletion
 
 An answer can correctly abstain even when the prompt still contains a withdrawn
