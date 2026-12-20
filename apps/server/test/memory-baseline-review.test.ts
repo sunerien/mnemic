@@ -5,23 +5,27 @@ import { runMemoryBaselineSuite } from "../scripts/context-baselines.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
 import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
 
-const project = buildMemoryBenchmark().projects[0]!;
+const projects = buildMemoryBenchmark().projects;
+const project = projects[0]!;
 const question = project.questions[1]!;
 const sessions = project.sessions.slice(0, 3);
 
-function artifact(inputTokenBudget = 8) {
+function artifact(inputTokenBudget = 8, questionIds = [question.id]) {
   const extract = vi
     .fn()
     .mockReturnValueOnce(["Original decision", "Unchanged fact"])
     .mockReturnValueOnce(["Repeated fact"])
-    .mockReturnValueOnce(["Corrected decision", "Withdrawn fact"]);
+    .mockReturnValueOnce(["Corrected decision", "Withdrawn fact"])
+    .mockReturnValueOnce(["Another project"])
+    .mockReturnValue([]);
   const classify = vi
     .fn()
     .mockReturnValueOnce({ operation: "ADD" })
     .mockReturnValueOnce({ operation: "ADD" })
     .mockReturnValueOnce({ operation: "NOOP" })
     .mockReturnValueOnce({ operation: "UPDATE", targetId: "memory-1" })
-    .mockReturnValueOnce({ operation: "DELETE", targetId: "memory-2" });
+    .mockReturnValueOnce({ operation: "DELETE", targetId: "memory-2" })
+    .mockReturnValueOnce({ operation: "ADD" });
   return runMemoryBaselineSuite(
     {
       inputTokenBudget,
@@ -33,7 +37,7 @@ function artifact(inputTokenBudget = 8) {
       mem0ExtractionModel: "offline-extraction",
       mem0ClassificationModel: "offline-classification",
       seed: 7,
-      questionIds: [question.id],
+      questionIds,
     },
     {
       answer: () => "Observed answer",
@@ -107,6 +111,82 @@ it("preserves planned evidence without an answer annotation on overflow", async 
 });
 
 type Artifact = Awaited<ReturnType<typeof artifact>>;
+type Snapshot = Artifact["writeReplay"][number]["sessions"][number];
+
+it.each<[string, (snapshot: Snapshot) => void]>([
+  ["missing memory", ({ memories }) => memories.pop()],
+  ["extra memory", ({ memories }) => memories.push({ ...memories[0]!, id: "extra" })],
+  [
+    "duplicate memory",
+    ({ memories }) => {
+      memories[1] = memories[0]!;
+    },
+  ],
+  [
+    "changed text after NOOP",
+    ({ memories }) => {
+      memories[0] = { ...memories[0]!, text: "Changed" };
+    },
+  ],
+  [
+    "wrong visible source",
+    ({ memories, sessionId }) => {
+      memories[0] = { ...memories[0]!, sourceSessionId: sessionId };
+    },
+  ],
+  [
+    "ADD over an active ID",
+    ({ decisions }) =>
+      decisions.push({ operation: "ADD", memoryId: "memory-1", fact: "Original decision" }),
+  ],
+  [
+    "DELETE of an absent ID",
+    ({ decisions }) =>
+      decisions.push({ operation: "DELETE", memoryId: "absent", fact: "Withdrawn" }),
+  ],
+  [
+    "UPDATE after DELETE",
+    ({ decisions }) =>
+      decisions.push(
+        { operation: "DELETE", memoryId: "memory-2", fact: "Withdrawn" },
+        { operation: "UPDATE", memoryId: "memory-2", fact: "Unchanged fact" },
+      ),
+  ],
+])("rejects %s even between question cutoffs", async (_name, corrupt) => {
+  const input = await artifact();
+  corrupt(input.writeReplay[0]!.sessions[1]!);
+  expect(() => prepareMemoryBaselineReview(input)).toThrow("INVALID_BASELINE_SNAPSHOT");
+});
+
+it("checks decision order and retired IDs even when the final state is unchanged", async () => {
+  const input = await artifact();
+  const first = input.writeReplay[0]!.sessions[0]!;
+  first.memories.reverse();
+  const transient = [
+    { operation: "ADD", memoryId: "transient", fact: "Proposal" },
+    { operation: "UPDATE", memoryId: "transient", fact: "Revision" },
+    { operation: "DELETE", memoryId: "transient", fact: "Withdrawn" },
+  ] as const;
+  first.decisions.push(...transient);
+  expect(prepareMemoryBaselineReview(input).mem0Writes).toHaveLength(7);
+  input.writeReplay[0]!.sessions[2]!.decisions.push(...transient);
+  expect(() => prepareMemoryBaselineReview(input)).toThrow("INVALID_BASELINE_SNAPSHOT");
+});
+
+it("keeps active targets project-local and allocated IDs unique across the run", async () => {
+  const input = await artifact(8, [question.id, projects[1]!.questions[0]!.id]);
+  expect(prepareMemoryBaselineReview(input).mem0Writes).toHaveLength(5);
+  const other = input.writeReplay[1]!.sessions[0]!;
+  other.decisions.unshift({ operation: "DELETE", memoryId: "memory-1", fact: "Foreign" });
+  expect(() => prepareMemoryBaselineReview(input)).toThrow("INVALID_BASELINE_SNAPSHOT");
+  other.decisions.shift();
+  other.decisions.push(
+    { operation: "ADD", memoryId: "memory-1", fact: "Reused" },
+    { operation: "DELETE", memoryId: "memory-1", fact: "Withdrawn" },
+  );
+  expect(() => prepareMemoryBaselineReview(input)).toThrow("INVALID_BASELINE_SNAPSHOT");
+});
+
 it.each<[string, (input: Artifact) => void]>([
   [
     "duplicate method",
@@ -188,4 +268,10 @@ it("exposes the generated review as stdin/stdout JSON and returns a fixed error 
   expect(invalid.status).toBe(1);
   expect(invalid.stdout).toBe("");
   expect(invalid.stderr).toBe("INVALID_MEMORY_BASELINE_REVIEW\n");
+  const input = await artifact();
+  input.writeReplay[0]!.sessions[2]!.decisions[0]!.fact = "Private replacement";
+  const inconsistent = run(input);
+  expect(inconsistent.status).toBe(1);
+  expect(inconsistent.stdout).toBe("");
+  expect(inconsistent.stderr).toBe("INVALID_MEMORY_BASELINE_REVIEW\n");
 });

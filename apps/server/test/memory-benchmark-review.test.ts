@@ -348,6 +348,12 @@ async function graded(budget = 5, ids = [before, after]) {
   return gradeRun(await fixture(budget, ids));
 }
 
+it("rejects an inconsistent intermediate Mem0 snapshot even with matching grades", async () => {
+  const data = await graded();
+  data.run.suite.writeReplay[0]!.sessions[1]!.memories.pop();
+  expect(() => buildMemoryBenchmarkReport(data)).toThrow("INVALID_BASELINE_SNAPSHOT");
+});
+
 function gradeRun(run: Awaited<ReturnType<typeof fixture>>) {
   const draft = prepareMemoryBenchmarkReview(run);
   const review = {
