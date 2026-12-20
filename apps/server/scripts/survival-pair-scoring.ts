@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
+import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import { runUsageSchema } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreMemorySurvival } from "./memory-survival-scoring.js";
-import { survivalCallBudgetSchema } from "./survival-pair-options.js";
+import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
 
 const methods = ["mnemic", "vector-memory"] as const;
 const grade = z.enum(["correct", "incorrect", "abstain"]);
@@ -43,6 +44,7 @@ const pairSchema = z
     seed: z.number().int().safe(),
     topK: positiveInteger,
     inputTokenBudget: positiveInteger,
+    resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
     modelCallBudget: survivalCallBudgetSchema.optional(),
     metering: meteringSchema.optional(),
     mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.optional(),
@@ -56,6 +58,7 @@ const pairSchema = z
             traceId: z.string().uuid().optional(),
             beliefVersionIds: z.array(z.string().uuid()).optional(),
             sourceEvidenceIds: z.array(z.string()).optional(),
+            replay: replaySourcesSchema.optional(),
             retrievalAbstained: z.boolean().optional(),
           }),
           vectorMemory: result.extend({
@@ -86,6 +89,38 @@ export const survivalSubmissionSchema = z
   })
   .strict();
 
+// A synthetic project has one replay history, even across checkpoints. Check both
+// directions so disjoint question IDs cannot hide a split or a shared DB project.
+export function replayScope() {
+  const physicalProjects = new Set<string>();
+  const traces = new Set<string>();
+  const versions = new Map<string, string>();
+  const observations = new Map<string, string>();
+  return (rows: ReturnType<typeof survivalSubmissionSchema.parse>["pair"]["rows"]) => {
+    const physical = rows[0]?.mnemic.projectId?.toLowerCase();
+    if (!physical || physicalProjects.has(physical)) throw Error("INVALID_SURVIVAL_BATCH_PROJECT");
+    physicalProjects.add(physical);
+    for (const { mnemic } of rows) {
+      const trace = mnemic.traceId?.toLowerCase();
+      if (mnemic.projectId?.toLowerCase() !== physical || !trace || traces.has(trace))
+        throw Error("INVALID_SURVIVAL_BATCH_REPLAY");
+      traces.add(trace);
+      for (const id of mnemic.beliefVersionIds ?? []) {
+        const version = id.toLowerCase();
+        if (versions.has(version) && versions.get(version) !== physical)
+          throw Error("INVALID_SURVIVAL_BATCH_VERSION");
+        versions.set(version, physical);
+      }
+      for (const entry of mnemic.replay ?? []) {
+        const id = entry.observationId.toLowerCase();
+        if (observations.has(id) && observations.get(id) !== physical)
+          throw Error("INVALID_SURVIVAL_BATCH_OBSERVATION");
+        observations.set(id, physical);
+      }
+    }
+  };
+}
+
 const resultKey = { mnemic: "mnemic", "vector-memory": "vectorMemory" } as const;
 type Outcome = z.infer<typeof grade> | "context-overflow";
 type SessionIndex = ReadonlyMap<string, { index: number; evidenceIds: string[] }>;
@@ -113,6 +148,14 @@ function selectedEvidence(
 function validatePair(pair: z.infer<typeof pairSchema>) {
   const dataset = buildMemorySurvivalDataset();
   if (pair.datasetId !== dataset.datasetId) throw Error("UNKNOWN_SURVIVAL_DATASET");
+
+  const flags = pair.mnemicFlagsSnapshot?.flags;
+  if (
+    pair.resolutionProfile
+      ? !flags || flags.read_time_reinforcement || flags.decay || flags.reranker
+      : flags?.read_time_resolution
+  )
+    throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
 
   const questions = new Map(
     dataset.projects.flatMap((project) => {
@@ -151,6 +194,14 @@ function validatePair(pair: z.infer<typeof pairSchema>) {
     rows.set(row.questionId, row);
   }
 
+  if (pair.resolutionProfile) {
+    const checkProject = replayScope();
+    for (const project of dataset.projects) {
+      const matched = project.questions.flatMap(({ id }) => rows.get(id) ?? []);
+      if (matched.length) checkProject(matched);
+    }
+  }
+  const validateReplay = createReplayValidator();
   const probes = Array.from(questions.values()).flatMap(({ question, sessions, evidenceIndex }) => {
     const row = rows.get(question.id);
     if (!row) return [];
@@ -164,9 +215,27 @@ function validatePair(pair: z.infer<typeof pairSchema>) {
     ) {
       throw Error("INVALID_SURVIVAL_MNEMIC_SOURCES");
     }
+    let delivered = sourceEvidenceIds;
+    const { replay, retrievalAbstained } = row.mnemic;
+    if ((replay !== undefined) !== (flags?.read_time_resolution === true))
+      throw Error("INVALID_SURVIVAL_REPLAY");
+    if (pair.resolutionProfile) {
+      if (
+        !beliefVersionIds ||
+        !sourceEvidenceIds ||
+        beliefVersionIds.length > benchmarkResolutionProfile.topK ||
+        retrievalAbstained !== (beliefVersionIds.length === 0)
+      )
+        throw Error("INVALID_SURVIVAL_MNEMIC_SOURCES");
+      const versions = beliefVersionIds.map((id) => id.toLowerCase());
+      delivered = validateReplay(replay, versions, sourceEvidenceIds, (id) => {
+        const index = evidenceIndex.get(id);
+        return index !== undefined && index <= cutoff ? index : -1;
+      });
+    }
     const sessionIds = row.vectorMemory.sessionIds;
     const selected = sessionIds ? selectedEvidence(sessionIds, sessions, cutoff, pair.topK) : null;
-    return [{ row, question, selected }];
+    return [{ row, question, selected, delivered }];
   });
   return { probes, checkpoints: dataset.checkpoints };
 }
@@ -231,12 +300,12 @@ export function validateGradedSurvivalPair(input: unknown) {
 }
 
 function reviewProbes({ probes, outcomes }: ReturnType<typeof validateGradedSurvivalPair>) {
-  return probes.map(({ row, question, selected }) => {
+  return probes.map(({ row, question, selected, delivered }) => {
     const sessionIds = row.vectorMemory.sessionIds;
     const mnemicOutcome = outcomes.mnemic.get(question.id) ?? "ungraded";
     const vectorOutcome = outcomes["vector-memory"].get(question.id) ?? "ungraded";
     const goldEvidenceIds = question.gold.evidenceIds;
-    const { sourceEvidenceIds } = row.mnemic;
+    const { sourceEvidenceIds, replay } = row.mnemic;
     return {
       questionId: question.id,
       checkpoint: question.checkpoint,
@@ -248,7 +317,8 @@ function reviewProbes({ probes, outcomes }: ReturnType<typeof validateGradedSurv
         traceId: row.mnemic.traceId ?? null,
         beliefVersionIds: row.mnemic.beliefVersionIds ?? null,
         sourceEvidenceIds: sourceEvidenceIds ?? null,
-        ...goldCoverage(goldEvidenceIds, sourceEvidenceIds ? new Set(sourceEvidenceIds) : null),
+        ...(replay ? { replay } : {}),
+        ...goldCoverage(goldEvidenceIds, delivered ? new Set(delivered) : null),
         retrievalAbstained: row.mnemic.retrievalAbstained ?? null,
       },
       vectorMemory: {
@@ -350,6 +420,7 @@ export function scoreSurvivalPair(input: unknown) {
     extractionModel: pair.extractionModel,
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
+    ...(pair.resolutionProfile ? { resolutionProfile: pair.resolutionProfile } : {}),
     ...(pair.modelCallBudget ? { modelCallBudget: pair.modelCallBudget } : {}),
     ...(pair.metering ? { metering: pair.metering } : {}),
     ...(pair.mnemicFlagsSnapshot ? { mnemicFlagsSnapshot: pair.mnemicFlagsSnapshot } : {}),

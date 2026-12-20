@@ -78,6 +78,7 @@ async function executePair(
     topK,
     maxModelCalls: _limit,
     mnemicFlagOverrides,
+    resolutionExperiment,
     ...options
   } = input;
   const guardedVector: VectorModel = callBudget
@@ -90,7 +91,7 @@ async function executePair(
       }
     : vectorModel;
   const mnemic = await runSurvivalMnemic(
-    { ...options, mnemicFlagOverrides },
+    { ...options, mnemicFlagOverrides, resolutionExperiment },
     {
       ...mnemicDependencies,
       answerModel: callBudget ? guardBenchmarkAnswers(answerModel, callBudget) : answerModel,
@@ -123,6 +124,7 @@ async function executePair(
     seed,
     inputTokenBudget: options.inputTokenBudget,
     topK,
+    ...(mnemic.resolutionProfile ? { resolutionProfile: mnemic.resolutionProfile } : {}),
     mnemicFlagsSnapshot: mnemic.mnemicFlagsSnapshot,
     ...(callBudget ? { modelCallBudget: callBudget.summary() } : {}),
     rows,

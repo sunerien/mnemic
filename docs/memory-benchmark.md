@@ -117,7 +117,8 @@ The runner follows the selected version's source observation and matches its
 message ID against messages already replayed for this project. A missing or
 out-of-scope source stops the run before answer generation. Multiple versions
 can originate from the same message. Retrieval abstention describes
-the memory context. Grade the actual answer separately by question ID. An
+anchor selection. In a [read-time experiment](#survival-resolution), replay
+can remove every selected anchor. Grade the actual answer separately by question ID. An
 extraction failure that exhausts its attempts stops the run. Evidence and
 traces remain available in the evaluation database for attribution.
 
@@ -165,6 +166,7 @@ runner. It accepts boolean overrides for `retrieval_vector`, `retrieval_keyword`
 `{ "mnemicFlagOverrides": { "memory_gate": false } }` disables Gate scoring for
 that run. Redaction still applies. Overrides leave the stored flags unchanged.
 Only an explicit `read_time_reinforcement: true` enables [reinforcement](#survival-reinforcement).
+Use the separate `resolutionExperiment` option for a [resolution comparison](#survival-resolution).
 The runner rejects enabled flags that require
 unsupported capabilities before replay starts.
 
@@ -329,7 +331,8 @@ omitted. An answered probe without a grade is `ungraded` here and missing in
 the accuracy summary.
 
 Both methods report `selectedGoldEvidenceIds` and `missingGoldEvidenceIds`.
-Mnemic compares direct version sources with the reference evidence. Vector
+Mnemic compares direct version sources with the reference evidence by default.
+In the read arm, it compares the evidence selected by replay instead. Vector
 memory compares all messages in the selected sessions. For example, a
 question about a change since session 20 may need both sessions 20 and 25.
 A current version sourced from session 25 alone leaves session 20 missing.
@@ -474,7 +477,8 @@ private because they contain answers.
 ### Compare a Survival ablation
 
 Run a control and a variant on the same probe selection. Change one switch
-supported by `mnemicFlagOverrides` and grade the Mnemic answers in both drafts.
+in `mnemicFlagOverrides` or compare the two resolution modes below.
+Grade the Mnemic answers in both drafts.
 Use the same model versions, seed, token budget, vector `topK`, and optional
 model call limit. Keep adapter settings and the evaluation environment fixed.
 
@@ -495,6 +499,36 @@ a correct answer and identifies ungraded or overflow questions excluded
 from the comparison. A checkpoint without jointly graded questions has
 null percentages. Use the full checkpoint scorer for the Survival
 acceptance thresholds.
+
+#### Survival resolution
+
+Use a dedicated evaluation database with no background workers. Each run
+creates fresh projects. The read arm keeps the first version active even
+after a withdrawal, so keep these projects out of client traffic.
+
+```ts
+const control = await runMeasuredSurvivalPair({ ...options, resolutionExperiment: "write" }, deps);
+const variant = await runMeasuredSurvivalPair({ ...options, resolutionExperiment: "read" }, deps);
+```
+
+The planner, standalone Mnemic runner and unmetered pair runner accept the
+same option. Both arms use the [benchmark resolution profile](#compare-write-time-and-read-time-resolution)
+(`rrf-v1`, up to five Mnemic anchors). Vector memory keeps its own `topK`.
+Write mode resolves updates during ingestion. Read mode indexes the first
+version of each group and replays admitted observations through the probe's
+cutoff. The result affects only that answer. Compare measured usage as well
+as grades because replacement versions can require extra indexing calls.
+
+Generate and grade a review for each arm, then use `eval:survival-ablation`
+above. Keep `sourceEvidenceIds` for the retrieved anchors. In read mode each
+row also needs `mnemic.replay`, an ordered list of `anchorVersionId`,
+`observationId` and `sourceEvidenceId` records. An empty list gives zero
+gold evidence coverage. For context overflows these fields describe the
+planned selection and the answer stays ungraded.
+
+Omit `resolutionExperiment` for the original ranking path. Each comparison
+or matrix must use a single profile. The original path supports reinforcement.
+The `rrf-v1` profile supports resolution and rejects reinforcement in both arms.
 
 #### Survival reinforcement
 
@@ -520,7 +554,7 @@ three selections and one repeat. Use review drafts with project and trace
 IDs and aligned version and source arrays, including empty arrays for
 abstentions. Both commands reject shared project, trace or version IDs
 between runs, conflicting sources for one version and inconsistent
-abstention markers. Survival does not support read-time resolution.
+abstention markers. Omit `resolutionExperiment` in both reinforcement runs.
 
 #### Compare project batches
 

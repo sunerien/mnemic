@@ -6,32 +6,11 @@ import {
   usageTotalsDifference,
 } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
-import { scoreSurvivalPair, survivalSubmissionSchema } from "./survival-pair-scoring.js";
-
-// A synthetic project has one replay history, even across checkpoints. Check both
-// directions so disjoint question IDs cannot hide a split or a shared DB project.
-function replayScope() {
-  const physicalProjects = new Set<string>();
-  const traces = new Set<string>();
-  const versions = new Map<string, string>();
-  return (rows: ReturnType<typeof survivalSubmissionSchema.parse>["pair"]["rows"]) => {
-    const physical = rows[0]?.mnemic.projectId?.toLowerCase();
-    if (!physical || physicalProjects.has(physical)) throw Error("INVALID_SURVIVAL_BATCH_PROJECT");
-    physicalProjects.add(physical);
-    for (const { mnemic } of rows) {
-      const trace = mnemic.traceId?.toLowerCase();
-      if (mnemic.projectId?.toLowerCase() !== physical || !trace || traces.has(trace))
-        throw Error("INVALID_SURVIVAL_BATCH_REPLAY");
-      traces.add(trace);
-      for (const id of mnemic.beliefVersionIds ?? []) {
-        const version = id.toLowerCase();
-        if (versions.has(version) && versions.get(version) !== physical)
-          throw Error("INVALID_SURVIVAL_BATCH_VERSION");
-        versions.set(version, physical);
-      }
-    }
-  };
-}
+import {
+  replayScope,
+  scoreSurvivalPair,
+  survivalSubmissionSchema,
+} from "./survival-pair-scoring.js";
 
 type Metering = z.infer<typeof survivalSubmissionSchema>["pair"]["metering"];
 
@@ -101,7 +80,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
         throw Error("INVALID_SURVIVAL_BATCH_PROBES");
       return {
         settings,
-        flags: mnemicFlagsSnapshot.flags,
+        mnemicFlagsSnapshot,
         rows,
         grades,
         order: projects.findIndex(({ id }) => id === projectIds[0]),
@@ -116,11 +95,13 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
     })
     .sort((a, b) => a.order - b.order);
 
-  const { settings, flags } = parts[0]!;
+  const { settings, mnemicFlagsSnapshot } = parts[0]!;
+  const { flags } = mnemicFlagsSnapshot;
   if (
     parts.some(
       (part) =>
-        !isDeepStrictEqual(part.settings, settings) || !isDeepStrictEqual(part.flags, flags),
+        !isDeepStrictEqual(part.settings, settings) ||
+        !isDeepStrictEqual(part.mnemicFlagsSnapshot.flags, flags),
     )
   )
     throw Error("MISMATCHED_SURVIVAL_BATCH_SETTINGS");
@@ -133,7 +114,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
     settings,
     metering,
     submission: {
-      pair: { ...settings, rows: parts.flatMap(({ rows }) => rows) },
+      pair: { ...settings, mnemicFlagsSnapshot, rows: parts.flatMap(({ rows }) => rows) },
       grades: parts.flatMap(({ grades }) => grades),
     },
     metadata: {
@@ -147,7 +128,9 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
 
 export function scoreSurvivalBatch(input: unknown) {
   const { submission, metadata } = prepareSurvivalBatch(input);
-  return { ...scoreSurvivalPair(submission), ...metadata };
+  // Only flag values are shared. Revisions belong to the individual batches.
+  const { mnemicFlagsSnapshot: _snapshot, ...score } = scoreSurvivalPair(submission);
+  return { ...score, ...metadata };
 }
 
 // Each arm sees the same synthetic projects but must have independent DB IDs.

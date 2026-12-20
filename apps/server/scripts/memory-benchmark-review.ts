@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { z } from "zod";
+import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import { buildMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
@@ -22,18 +23,7 @@ const result = z
     traceId: uuid,
     beliefVersionIds: z.array(uuid),
     sourceEvidenceIds: z.array(z.string()),
-    replay: z
-      .array(
-        z
-          .object({
-            anchorVersionId: uuid,
-            observationId: uuid,
-            sourceEvidenceId: z.string(),
-          })
-          .strict(),
-      )
-      .max(benchmarkResolutionProfile.topK)
-      .optional(),
+    replay: replaySourcesSchema.optional(),
     retrievalAbstained: z.boolean(),
     inputTokens: positive,
   })
@@ -98,9 +88,7 @@ function reviewRun(run: z.infer<typeof runSchema>) {
 
   const projects = new Map<string, string>();
   const traces = new Set<string>();
-  const sources = new Map<string, string>();
-  const sourceByObservation = new Map<string, string>();
-  const observationBySource = new Map<string, string>();
+  const validateReplay = createReplayValidator();
   const rows = mnemic.rows.map((row, index) => {
     const { project, question } = cases[index]!;
     const projectId = row.projectId.toLowerCase();
@@ -125,42 +113,12 @@ function reviewRun(run: z.infer<typeof runSchema>) {
     projects.set(project.id, projectId);
     traces.add(traceId);
 
-    // The same message can support multiple versions. Each version has one source.
     const cutoff = project.sessions.findIndex((session) => session.id === question.untilSessionId);
     const visible = project.sessions.slice(0, cutoff + 1).flatMap((session) => session.messages);
-    const anchorMessages = row.sourceEvidenceIds.map((id, rank) => {
-      const message = visible.find((entry) => entry.id === id);
-      const version = versions[rank]!;
-      if (!message || (sources.has(version) && sources.get(version) !== id)) {
-        throw Error("INVALID_BENCHMARK_SOURCE");
-      }
-      sources.set(version, id);
-      return message;
-    });
-    // Replay can drop an anchor or select a later observation. Never grade the
-    // first version as delivered when the group was retracted.
-    let rank = -1;
-    const sourceMessages =
-      row.replay?.map(({ anchorVersionId, observationId, sourceEvidenceId }) => {
-        const anchor = anchorVersionId.toLowerCase();
-        const position = versions.indexOf(anchor);
-        const id = observationId.toLowerCase();
-        // Ingest deduplicates by evidence within a normalized belief group.
-        const source = anchor + ":" + sourceEvidenceId;
-        const message = visible.find((entry) => entry.id === sourceEvidenceId);
-        if (
-          !message ||
-          position <= rank ||
-          visible.indexOf(message) < visible.indexOf(anchorMessages[position]!) ||
-          (sourceByObservation.has(id) && sourceByObservation.get(id) !== source) ||
-          (observationBySource.has(source) && observationBySource.get(source) !== id)
-        )
-          throw Error("INVALID_BENCHMARK_REPLAY_SOURCE");
-        rank = position;
-        sourceByObservation.set(id, source);
-        observationBySource.set(source, id);
-        return message;
-      }) ?? anchorMessages;
+    const delivered = validateReplay(row.replay, versions, row.sourceEvidenceIds, (id) =>
+      visible.findIndex((entry) => entry.id === id),
+    );
+    const sourceMessages = delivered.map((id) => visible.find((entry) => entry.id === id)!);
     const { gold } = question;
     return {
       ...row,
