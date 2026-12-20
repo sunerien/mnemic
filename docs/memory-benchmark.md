@@ -1242,6 +1242,18 @@ pnpm --filter @mnemic/server --silent run eval:baseline-review \
   < baseline-suite.json > baseline-review.json
 ```
 
+Before producing a draft, the reviewer replays each project's Mem0
+decisions in order. ADD must use a fresh ID across the run, including
+after deletion. UPDATE and DELETE require an active ID in that project.
+NOOP leaves the index unchanged. After every session, the recorded
+memories must match the active IDs, texts and source sessions exactly,
+even when no question uses that snapshot. Memory order may vary.
+
+Bundle and report generation repeat this check. If it fails, check the
+original suite export before grading. Replay verifies internal consistency
+only. It cannot reproduce candidate rankings without embeddings or prove
+that the classifier made the recorded decisions.
+
 Each row includes the recorded answer or overflow status and the frozen
 question and reference answer. `sourceSessions` contains the selected
 original messages for the context and vector baselines. For Mem0 it

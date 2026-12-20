@@ -70,6 +70,36 @@ const suiteSchema = memoryBaselineSuiteOptions.extend({
 type Project = ReturnType<typeof buildMemoryBenchmark>["projects"][number];
 type Session = Project["sessions"][number];
 type Row = z.infer<typeof row>;
+type Snapshot = z.infer<typeof snapshot>;
+type Memory = Snapshot["memories"][number];
+
+// The writer allocates IDs across the suite but keeps a separate index per project.
+function validateSnapshot(entry: Snapshot, active: Map<string, Memory>, allocated: Set<string>) {
+  for (const { operation, memoryId, fact } of entry.decisions) {
+    if (memoryId === null) continue; // Only NOOP passes the schema with a null ID.
+    if (operation === "ADD") {
+      if (allocated.has(memoryId)) throw Error("INVALID_BASELINE_SNAPSHOT");
+      allocated.add(memoryId);
+    } else if (!active.has(memoryId)) {
+      throw Error("INVALID_BASELINE_SNAPSHOT");
+    }
+    if (operation === "DELETE") {
+      active.delete(memoryId);
+    } else {
+      active.set(memoryId, { id: memoryId, text: fact, sourceSessionId: entry.sessionId });
+    }
+  }
+
+  if (entry.memories.length !== active.size) throw Error("INVALID_BASELINE_SNAPSHOT");
+  const seen = new Set<string>();
+  for (const { id, text, sourceSessionId } of entry.memories) {
+    const expected = active.get(id);
+    if (seen.has(id) || expected?.text !== text || expected.sourceSessionId !== sourceSessionId) {
+      throw Error("INVALID_BASELINE_SNAPSHOT");
+    }
+    seen.add(id);
+  }
+}
 
 function sameIds(actual: readonly string[], expected: readonly string[]) {
   return actual.length === expected.length && actual.every((id, index) => id === expected[index]);
@@ -100,11 +130,7 @@ function resolveHistory(result: Row, visible: Session[], topK: number, windowSiz
   return sourceSessions;
 }
 
-function resolveMemories(
-  result: Row,
-  atCutoff: z.infer<typeof snapshot> | undefined,
-  limit: number,
-) {
+function resolveMemories(result: Row, atCutoff: Snapshot | undefined, limit: number) {
   if (
     !atCutoff ||
     atCutoff.sessionId !== result.untilSessionId ||
@@ -158,7 +184,8 @@ export function prepareMemoryBaselineReview(input: unknown) {
     }
   }
 
-  const snapshots = new Map<string, z.infer<typeof snapshot>>();
+  const snapshots = new Map<string, Snapshot>();
+  const allocated = new Set<string>();
   const replayed = new Set<string>();
   const mem0Writes = writeReplay.flatMap(({ projectId, sessions }) => {
     const expected = expectedReplay.get(projectId);
@@ -173,16 +200,10 @@ export function prepareMemoryBaselineReview(input: unknown) {
       throw Error("INVALID_BASELINE_REPLAY");
     }
     replayed.add(projectId);
-    const visible = new Set<string>();
+    const active = new Map<string, Memory>();
     return sessions.flatMap((entry, index) => {
       const sourceSession = expected[index]!;
-      visible.add(entry.sessionId);
-      if (
-        entry.memories.some(({ sourceSessionId }) => !visible.has(sourceSessionId)) ||
-        new Set(entry.memories.map(({ id }) => id)).size !== entry.memories.length
-      ) {
-        throw Error("INVALID_BASELINE_SNAPSHOT");
-      }
+      validateSnapshot(entry, active, allocated);
       snapshots.set(entry.sessionId, entry);
       return entry.decisions.flatMap((decision, ordinal) =>
         decision.operation === "NOOP"
