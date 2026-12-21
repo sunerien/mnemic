@@ -6,11 +6,11 @@ import { prepareMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import {
-  canSumUsage,
   comparisonMethods,
-  createUsageAccumulator,
+  matchesUsageBreakdown,
   prepareMemoryComparison,
   runUsageSchema,
+  usageBreakdownSchema,
 } from "./memory-run-comparison.js";
 import { assessPreparedScale } from "./memory-scale-acceptance.js";
 import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
@@ -201,11 +201,6 @@ export function benchmarkSettings({
   };
 }
 
-const stageUsage = runUsageSchema
-  .extend({ calls: z.number().int().nonnegative().safe() })
-  .refine(canSumUsage)
-  .refine((row) => row.calls > 0 || (row.totalTokens === null && row.estimatedCost === null));
-
 const reportInput = bundleInput.extend({
   usage: z.record(z.enum(comparisonMethods), runUsageSchema).optional(),
   pricingRevision: z
@@ -214,10 +209,7 @@ const reportInput = bundleInput.extend({
     .nullable()
     .optional(),
   sdkCoverage: z.enum(["complete", "incomplete"]).optional(),
-  mnemicUsageBreakdown: z
-    .object({ answers: stageUsage, memory: stageUsage.nullable() })
-    .strict()
-    .optional(),
+  mnemicUsageBreakdown: usageBreakdownSchema.optional(),
 });
 
 function reportMetering({ run, usage, pricingRevision, sdkCoverage }: z.infer<typeof reportInput>) {
@@ -249,16 +241,10 @@ function checkUsageBreakdown(
     !draft.modelCallBudget ||
     answers.calls !== draft.mnemic.rows.filter((row) => row.status === "answered").length ||
     (memory?.calls ?? 0) > draft.modelCallBudget.used - baselineAnswers - answers.calls ||
-    (memory !== null) !== (sdkCoverage === "complete") ||
-    (memory?.estimatedCost && !pricingRevision)
+    !usage?.mnemic ||
+    pricingRevision === undefined ||
+    !matchesUsageBreakdown(mnemicUsageBreakdown, usage.mnemic, sdkCoverage, pricingRevision)
   )
-    throw Error("INCONSISTENT_BENCHMARK_METERING");
-  // Incomplete coverage already requires unknown native totals. Never add partial SDK data.
-  if (!memory) return;
-  const combined = createUsageAccumulator();
-  if (answers.calls) combined.add(answers);
-  if (memory.calls) combined.add(memory);
-  if (!isDeepStrictEqual(combined.summary(), usage?.mnemic))
     throw Error("INCONSISTENT_BENCHMARK_METERING");
 }
 

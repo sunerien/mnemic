@@ -105,6 +105,14 @@ it("preserves profile-specific usage deltas, exposure and revisions without answ
       metering: {
         pricingRevision: null,
         sdkCoverage: "complete",
+        mnemicUsageBreakdown: {
+          answers: { calls: 9, totalTokens: "10", estimatedCost: null },
+          memory: {
+            calls: 573,
+            totalTokens: ["90", "97", "9007199254740983", "9007199254740981"][i],
+            estimatedCost: null,
+          },
+        },
         usage: {
           mnemic: {
             totalTokens: ["100", "107", "9007199254740993", "9007199254740991"][i],
@@ -124,13 +132,19 @@ it("preserves profile-specific usage deltas, exposure and revisions without answ
         {
           selectionExposure: { variant: { versionSelections: 0 } },
           usageDelta: { totalTokens: "7", estimatedCost: null },
+          usageDeltaByStage: { answers: { totalTokens: "0" }, memory: { totalTokens: "7" } },
         },
       ],
     },
     {
       profile: "rrf-v1",
       control: { batches: [{ flagRevision: 3 }] },
-      variants: [{ usageDelta: { totalTokens: "-2", estimatedCost: null } }],
+      variants: [
+        {
+          usageDelta: { totalTokens: "-2", estimatedCost: null },
+          usageDeltaByStage: { answers: { totalTokens: "0" }, memory: { totalTokens: "-2" } },
+        },
+      ],
     },
   ]);
   expect(JSON.stringify(result)).not.toMatch(/private-answer|01956fd4|traceId|sourceEvidenceIds/);

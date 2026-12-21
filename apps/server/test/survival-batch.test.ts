@@ -378,6 +378,158 @@ function metering(tokens: string) {
   };
 }
 
+function itemize(part: ReturnType<typeof submission>) {
+  const priced = (calls: number, totalTokens: string, amount: string) => ({
+    calls,
+    totalTokens,
+    estimatedCost: { currency: "USD", amount },
+  });
+  // One project, 500 cached session embeddings, nine vector queries and 18 answers.
+  const receipt = {
+    ...metering("101"),
+    mnemicUsageBreakdown: {
+      answers: priced(9, "1", "0.000000000001"),
+      memory: priced(part.pair.modelCallBudget.used - 527, "100", "0.999999999999"),
+    },
+  };
+  receipt.usage.mnemic.estimatedCost.amount = "1.000000000000";
+  Object.assign(part.pair, { metering: receipt });
+  return receipt;
+}
+
+it.each(["answers", "budget", "tokens", "cost", "coverage", "prices", "oversized", "extra field"])(
+  "rejects inconsistent stage receipts before scoring a pair or merging its batch (%s)",
+  (reason) => {
+    const part = submission(0);
+    const receipt = itemize(part);
+    expect(scoreSurvivalPair(part).metering).toEqual(receipt);
+    expect(scoreSurvivalBatch([part]).batches[0]?.metering).toEqual(receipt);
+    const { answers, memory } = receipt.mnemicUsageBreakdown;
+    if (reason === "answers") {
+      answers.calls--;
+      memory.calls++;
+    }
+    if (reason === "budget") memory.calls--;
+    if (reason === "tokens") answers.totalTokens = "2";
+    if (reason === "cost") memory.estimatedCost.amount = "1.000000000000";
+    if (reason === "coverage") Object.assign(receipt.mnemicUsageBreakdown, { memory: null });
+    if (reason === "prices") Object.assign(receipt, { pricingRevision: null });
+    if (reason === "oversized") answers.totalTokens = "1".padStart(129, "0");
+    if (reason === "extra field") Object.assign(answers, { text: "private-answer" });
+    expect(() => scoreSurvivalPair(part)).toThrow();
+    expect(() => scoreSurvivalBatch([part])).toThrow();
+  },
+);
+
+it("counts each stage once despite missing grades and changes in batch order", () => {
+  const { control, variant } = ablationParts(2);
+  for (const arm of [...control, ...variant]) itemize(arm);
+  variant[1]!.grades = [];
+  const report = compareSurvivalAblation({ control, variant: variant.reverse() });
+  expect(report).toMatchObject({
+    control: {
+      usageTotals: {
+        mnemicUsageBreakdown: {
+          answers: { calls: "18", totalTokens: "2", estimatedCost: { amount: "0.000000000002" } },
+          memory: {
+            calls: "1147",
+            totalTokens: "200",
+            estimatedCost: { amount: "1.999999999998" },
+          },
+        },
+      },
+    },
+    usageDeltaByStage: {
+      answers: { calls: "0", totalTokens: "0" },
+      memory: { calls: "-20", totalTokens: "0", estimatedCost: { amount: "0.000000000000" } },
+    },
+  });
+});
+
+it("keeps earlier answer costs and later memory work when a whole batch overflows", () => {
+  const first = submission(0);
+  const overflow = submission(1);
+  itemize(first);
+  const receipt = itemize(overflow);
+  for (const { mnemic } of overflow.pair.rows) {
+    Object.assign(mnemic, { status: "context-overflow", inputTokens: 51 });
+    Reflect.deleteProperty(mnemic, "answer");
+  }
+  overflow.grades = [];
+  overflow.pair.modelCallBudget.used -= 9;
+  Object.assign(receipt.mnemicUsageBreakdown.answers, {
+    calls: 0,
+    totalTokens: null,
+    estimatedCost: null,
+  });
+  receipt.usage.mnemic.totalTokens = "100";
+  receipt.usage.mnemic.estimatedCost.amount = "0.999999999999";
+  expect(scoreSurvivalBatch([overflow]).usageTotals?.mnemicUsageBreakdown?.answers).toEqual({
+    calls: "0",
+    totalTokens: null,
+    estimatedCost: null,
+  });
+  expect(scoreSurvivalBatch([first, overflow]).usageTotals?.mnemicUsageBreakdown).toMatchObject({
+    answers: { calls: "9", totalTokens: "1", estimatedCost: { amount: "0.000000000001" } },
+    memory: { calls: "1147", totalTokens: "200" },
+  });
+});
+
+it("preserves independent answer receipts when one batch has incomplete SDK coverage", () => {
+  const { control, variant } = ablationParts(2);
+  for (const arm of control) itemize(arm);
+  itemize(variant[0]!);
+  const incomplete = itemize(variant[1]!);
+  incomplete.sdkCoverage = "incomplete";
+  Object.assign(incomplete.usage.mnemic, { totalTokens: null, estimatedCost: null });
+  Object.assign(incomplete.mnemicUsageBreakdown, { memory: null });
+  const report = compareSurvivalAblation({ control, variant });
+  expect(report).toMatchObject({
+    variant: {
+      usageTotals: {
+        mnemicUsageBreakdown: {
+          answers: { calls: "18", totalTokens: "2" },
+          memory: null,
+        },
+      },
+    },
+    usageDelta: { totalTokens: null, estimatedCost: null },
+    usageDeltaByStage: { answers: { calls: "0", totalTokens: "0" }, memory: null },
+  });
+});
+
+it.each(["legacy", "unmeasured"])("omits partial stage sums when a batch is %s", (kind) => {
+  const { control, variant } = ablationParts(2);
+  for (const arm of control) itemize(arm);
+  const only = itemize(variant[0]!);
+  if (kind === "legacy") Object.assign(variant[1]!.pair, { metering: metering("10") });
+  const score = scoreSurvivalBatch(variant);
+  expect(score.batches[0]?.metering).toEqual(only);
+  expect(score.usageTotals).not.toHaveProperty("mnemicUsageBreakdown");
+  expect(compareSurvivalAblation({ control, variant })).not.toHaveProperty("usageDeltaByStage");
+});
+
+it("keeps exact stage differences across a carry and suppresses prices across revisions", () => {
+  const { control, variant } = ablationParts(2);
+  const digits = "9".repeat(128);
+  const receipts = [...control, ...variant].map(itemize);
+  for (const receipt of receipts) {
+    receipt.mnemicUsageBreakdown.answers.totalTokens = digits;
+    receipt.mnemicUsageBreakdown.memory.totalTokens = "0";
+    receipt.usage.mnemic.totalTokens = digits;
+  }
+  const last = receipts.at(-1)!;
+  last.pricingRevision = "b".repeat(64);
+  last.mnemicUsageBreakdown.answers.totalTokens = "9".repeat(127) + "8";
+  last.usage.mnemic.totalTokens = last.mnemicUsageBreakdown.answers.totalTokens;
+  expect(compareSurvivalAblation({ control, variant })).toMatchObject({
+    usageDeltaByStage: {
+      answers: { totalTokens: "-1", estimatedCost: null },
+      memory: { totalTokens: "0", estimatedCost: null },
+    },
+  });
+});
+
 it("sums each measured batch once regardless of projects, probes and grading coverage", () => {
   const a = submission(0);
   const b = submission(1, 0, 1);
