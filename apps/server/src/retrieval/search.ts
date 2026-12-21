@@ -186,7 +186,8 @@ export async function retrieve(
       from beliefs b
       join belief_versions bv on bv.id = b.current_version_id and bv.belief_id = b.id
       where b.project_id = ${projectId} and b.status = 'active'
-        ${queryValidAt !== null ? sql`and bv.recorded_to is null ${buildValidTimeFilter(queryValidAt)}` : sql``}
+        ${queryValidAt !== null ? sql`and bv.recorded_to is null` : sql``}
+        ${buildValidTimeFilter(queryValidAt)}
     ), raw_vec as (
       select me.belief_version_id as version_id,
              1 - (me.embedding <=> ${vecLiteral}::vector) as vscore

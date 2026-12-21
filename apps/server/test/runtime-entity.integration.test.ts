@@ -295,7 +295,16 @@ it("entity candidates pass through the existing budget and leave all memory rows
 });
 it("all16 source/time combinations work in both engines and only vector-on calls the embedding model", async () => {
   const a = await fact(["PostgreSQL"], { value: "PostgreSQL", indexed: true });
-  await fact(["PostgreSQL"], { value: "PostgreSQL", indexed: true, to: "2021-01-01" });
+  const expired = await fact(["PostgreSQL"], {
+    value: "PostgreSQL",
+    indexed: true,
+    to: "2021-01-01",
+  });
+  const future = await fact(["PostgreSQL"], {
+    value: "PostgreSQL",
+    indexed: true,
+    from: "2099-01-01",
+  });
   for (const fusion of [undefined, { mode: "rrf", threshold: 0.01 }])
     for (let mask = 0; mask < 16; mask++) {
       model.embedding.mockClear();
@@ -317,8 +326,11 @@ it("all16 source/time combinations work in both engines and only vector-on calls
         }),
       );
       expect(r.abstained).toBe(!(mask & 7));
-      if (mask & 7) expect(r.candidates.some((c) => c.beliefVersionId === a.v)).toBe(true);
-      expect(r.candidates).toHaveLength(!(mask & 7) ? 0 : mask & 8 ? 1 : 2);
+      const expected = !(mask & 7) ? [] : mask & 8 ? [a.v] : [a.v, future.v];
+      expect(r.candidates.map((c) => c.beliefVersionId).sort()).toEqual(expected.sort());
+      expect((await trace(r.traceId)).candidates).not.toContainEqual(
+        expect.objectContaining({ beliefVersionId: expired.v }),
+      );
       expect(model.embedding).toHaveBeenCalledTimes(mask & 1 ? 1 : 0);
       expect((await trace(r.traceId)).flags_snapshot.flags).toEqual(flags(f));
     }

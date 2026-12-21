@@ -1,12 +1,25 @@
-# 当前版本有效时间过滤（#9 部分交付）
+# 当前版本的默认过期与有效时间过滤（#9、#10）
 
-现有 `retrieval_time` 开关已接通，可通过鉴权的 `/v1/config/flags` CAS 更新启用，默认仍为 false。
-它是当前版本上的过滤条件，不制造独立“时间票”，不做自然语言时间理解、历史版本回退或 #10 的定时失效任务。
-实体检索已独立接通（见 [实体召回](runtime-entity-recall.md)）；Reranker/衰减/读时消解继续被管理 API 与运行时拒绝，#9/#22 不关闭。
+Chat 和手动 Recall 默认排除已到 `valid_to` 的当前版本。通过鉴权的 `/v1/config/flags` CAS 更新启用
+`retrieval_time` 后，检索会按查询时间检查完整有效区间。两种模式都只过滤候选，不增加时间分数或回退历史版本。
 
 ## 语义与冻结点
 
-开启时所有分数来源共用以下条件：
+### 默认过期（`retrieval_time=false`）
+
+普通检索和显式融合都在候选 SQL 的 `eligible` 中检查
+`bv.valid_to IS NULL OR statement_timestamp() < bv.valid_to`。PostgreSQL 以候选语句开始时刻为准，
+同一语句的所有行共用该时刻。若在等待查询向量期间到期，该版本已无法入选。未设置截止时间的版本继续参与检索。
+此模式忽略受信调用者的 `validAt`，仍允许未来才生效的版本参与检索。
+
+过滤先于向量排名、关键词归一化、实体标签发现和截池。已过期版本不会占用精排名额或进入候选轨迹。
+若仅有过期匹配，检索返回空候选和拒答标记。过期检查不修改状态、版本、置信度或显著度，无需后台清理任务。
+这项规则独立于 `decay`，不包含按类型衰减。回滚到引入默认过期之前的代码会让关闭时间过滤的实例重新召回过期内容。
+
+### 完整区间（`retrieval_time=true`）
+
+此模式用查询点替代上面的语句时钟，允许查询当时仍有效、现在已过期的当前版本。
+所有分数来源共用以下条件：
 
 ```sql
 bv.recorded_to IS NULL
@@ -22,7 +35,7 @@ AND (bv.valid_to IS NULL OR :validAt < bv.valid_to)
 原始字符串在首次等待前校验并复制，未经 Date 重新序列化就绑定为 timestamptz，保留 PostgreSQL 微秒。
 非法时间以固定 `INVALID_RECALL_TIME` 在 DB/模型访问前拒绝，即使时间开关关闭也会校验显式畸形选项。
 
-开关关闭时显式 validAt 不参与查询，默认检索行为不变；开启但未传 fusion 时仍使用原 A0 引擎，
+开启但未传 fusion 时仍使用原 A0 引擎，
 只增加有效时间过滤，不引入实验池上限、权重变化或更短的查询长度限制。
 显式融合继续使用 #128 的候选池和规则，RRF/weighted 及 #129 的预算可叠加相同过滤。
 过滤不改变查询嵌入重试/计费策略；向量关闭仍不调用查询嵌入，两路全关仍返回拒答并留 trace。
@@ -30,17 +43,17 @@ AND (bv.valid_to IS NULL OR :validAt < bv.valid_to)
 
 ## 轨迹与兼容
 
-新增 nullable text 列 `retrieval_traces.query_valid_at`，记录**实际应用**的 UTC 查询参数，避免 timestamp 的
-JS Date 驱动转换丢失微秒；不是另一个事实时间字段。拒答/空池也记录该点。关闭时为 null；旧行保持 null，
+可空的 text 列 `retrieval_traces.query_valid_at` 记录完整区间过滤实际使用的 UTC 查询参数，避免 timestamp 的
+JS Date 驱动转换丢失微秒。拒答/空池也记录该点。关闭时为 null，默认过期检查的语句时刻不写入此列。旧行保持 null，
 不从 created_at、当前时间或默认开关伪造过去的查询参数。
 
 该列是服务端轨迹元数据，公共 Recall DTO 不新增键，旧 strict 客户端的响应形状保持兼容。
 HTTP 请求仍仅接受 query，不能通过 body 覆盖 validAt、flags 或融合策略。
-OpenAPI 只更新 flags PUT 的未支持字段清单；路径、组件和其他操作保持不变。
+默认过期不改变 OpenAPI 契约。
 
-## 迁移、发布与回滚
+## 完整区间过滤的原始迁移、发布与回滚
 
-本轮包含 `0017_retrieval_query_time.sql`、journal 和 snapshot，只增加可空 text 列，无默认、回填、重写或删除。
+默认过期无需迁移。早期完整区间过滤引入了 `0017_retrieval_query_time.sql`、journal 和 snapshot，只增加可空 text 列，无默认、回填、重写或删除。
 升级顺序必须是：
 
 1. 保持 retrieval_time=false，先执行 `pnpm --filter @mnemic/server db:migrate`。
