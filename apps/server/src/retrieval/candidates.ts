@@ -14,8 +14,10 @@ export type CandidateScore = {
   }[];
 };
 const empty = sql`select null::uuid as belief_version_id,null::float8 as score where false`;
-/** Fixed bv alias; callers must validate/capture the UTC point before constructing this predicate. */
-export function buildValidTimeFilter(validAt: string): SQL {
+/** Null selects default expiry at one DB statement instant. A validated UTC point replaces that clock. */
+export function buildValidTimeFilter(validAt: string | null): SQL {
+  if (validAt === null)
+    return sql`and (bv.valid_to is null or statement_timestamp() < bv.valid_to)`;
   return sql`and bv.valid_from<=${validAt}::timestamptz and (bv.valid_to is null or ${validAt}::timestamptz < bv.valid_to)`;
 }
 
@@ -52,7 +54,7 @@ export function buildCandidateScoresQuery(value: unknown): SQL | null {
       input.entities.length > 0 ? { terms: input.entities } : { query: input.entityQuery! },
       limit,
     );
-  const timeFilter = flags.retrieval_time ? buildValidTimeFilter(input.validAt!) : sql``;
+  const timeFilter = buildValidTimeFilter(flags.retrieval_time ? input.validAt! : null);
   // One SQL statement: source membership and all rank votes share one MVCC statement snapshot.
   return sql`
    with eligible as (

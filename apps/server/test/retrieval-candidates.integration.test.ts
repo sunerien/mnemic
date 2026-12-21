@@ -3,7 +3,7 @@ import { uuidv7 } from "uuidv7";
 import { sql } from "drizzle-orm";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { setupTestDb, type TestDb } from "./db-helper.js";
-import { readCandidateScores } from "../src/retrieval/candidates.js";
+import { buildValidTimeFilter, readCandidateScores } from "../src/retrieval/candidates.js";
 let t: TestDb;
 const p = uuidv7(),
   other = uuidv7(),
@@ -186,9 +186,25 @@ it("time point keeps PostgreSQL microseconds rather than going through JS Date m
     await readCandidateScores(t.db, { ...data, validAt: "2026-06-01T00:00:00.123457Z" }),
   ).toEqual([]);
 });
-it("the time gate filters vector and keyword too; disabling it leaves those source pools unfiltered", async () => {
-  const expired = await fact({
-    to: "2026-05-01",
+it("default expiration is exclusive at the statement timestamp, preserving microseconds", async () => {
+  const rows = await t.db.execute(sql`
+    select label from (select *, '-infinity'::timestamptz as valid_from from (values
+      ('past',statement_timestamp() - interval '1 microsecond'),
+      ('end',statement_timestamp()),
+      ('future',statement_timestamp() + interval '1 microsecond'),
+      ('open',null)
+    ) as points(label,valid_to)) as bv where true ${buildValidTimeFilter(null)} order by label
+  `);
+  expect(rows.map((r) => r.label)).toEqual(["future", "open"]);
+});
+it("vector and keyword always exclude expired versions but only check the start with time enabled", async () => {
+  await fact({
+    from: "2000-01-01",
+    to: "2001-01-01",
+    embedding: [{ model: "offline", vector: vector() }],
+  });
+  const future = await fact({
+    from: "2099-01-01",
     embedding: [{ model: "offline", vector: vector() }],
   });
   for (const source of ["retrieval_vector", "retrieval_keyword"] as const) {
@@ -199,13 +215,18 @@ it("the time gate filters vector and keyword too; disabling it leaves those sour
       (await readCandidateScores(t.db, input({ ...allOff, [source]: true }))).map(
         (r) => r.belief_version_id,
       ),
-    ).toEqual([expired.v]);
+    ).toEqual([future.v]);
   }
 });
 it("all16 source/time flag combinations compose correctly without a synthetic temporal vote", async () => {
   const valid = await fact({ embedding: [{ model: "offline", vector: vector() }] });
-  const expired = await fact({
-    to: "2026-05-01",
+  await fact({
+    from: "2000-01-01",
+    to: "2001-01-01",
+    embedding: [{ model: "offline", vector: vector() }],
+  });
+  const future = await fact({
+    from: "2099-01-01",
     embedding: [{ model: "offline", vector: vector() }],
   });
   for (let mask = 0; mask < 16; mask++) {
@@ -226,7 +247,7 @@ it("all16 source/time flag combinations compose correctly without a synthetic te
       continue;
     }
     expect(result.map((r) => r.belief_version_id).sort()).toEqual(
-      (mask & 8 ? [valid.v] : [valid.v, expired.v]).sort(),
+      (mask & 8 ? [valid.v] : [valid.v, future.v]).sort(),
     );
     const count = [0, 1, 2].filter((i) => mask & (1 << i)).length;
     expect(result.every((r) => r.components.length === count)).toBe(true);

@@ -28,8 +28,9 @@ input 是严格的普通配置对象：
 - current_version_id 必须匹配 bv.id **且 bv.belief_id=b.id**；拒绝指向他方信念的损坏指针，不遍历历史版本。
 - 当前 bv.recorded_to 必须为空，关闭的版本即使被损坏指针设为 current 也不召回。
 - 时间开关开启时，统一要求 `valid_from <= validAt AND (valid_to IS NULL OR validAt < valid_to)`。左闭右开，端点 / 零长区间 / 微秒均按 PG 判断。它作用于所有分数来源，不读 Observation.valid_time 或 recorded_from。
+- 时间开关关闭时，按候选 SQL 开始时刻排除 `valid_to <= statement_timestamp()` 的版本。截止时间为空的版本保留。此时不检查 `valid_from`，也不使用显式 `validAt`。
 
-这是**当前版本的现实有效时间过滤**，不是历史 as-of / recorded-time 查询：如果当前版本从2026年生效，查询2025年的 validAt 不会自动回退到已关闭旧版本。时间开关关闭时不作有效期筛选；#10 的默认过期行为仍另行实现，不因本模块改变。
+两种模式均只检查当前版本。若当前版本从 2026 年生效，开启时间过滤查询 2025 年的 validAt 不会自动回退到已关闭旧版本。详见[默认过期与完整区间](runtime-time-filter.md)。
 
 ### 向量
 

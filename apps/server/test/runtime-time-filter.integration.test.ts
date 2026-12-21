@@ -89,7 +89,7 @@ it("stored-supported time flag selects current [from,to) using full microseconds
   expect(row.flags_snapshot).toEqual(snapshot());
   expect(model.embedding).not.toHaveBeenCalled();
 });
-it("flag off retains the legacy candidate set and records no active filter point", async () => {
+it("flag off ignores a historical override, expires ended versions and leaves future starts alone", async () => {
   const a = await fact("2020-01-01", "2021-01-01"),
     b = await fact("2099-01-01");
   const r = await retrieve(
@@ -97,12 +97,87 @@ it("flag off retains the legacy candidate set and records no active filter point
     TEST_MASTER_KEY,
     p,
     "needle",
-    opts({ flagsSnapshot: snapshot({ retrieval_time: false }) }),
+    opts({ flagsSnapshot: snapshot({ retrieval_time: false }), validAt: "2020-06-01T00:00:00Z" }),
   );
-  expect(new Set(r.candidates.map((c) => c.beliefVersionId))).toEqual(new Set([a.v, b.v]));
+  expect(r.candidates.map((c) => c.beliefVersionId)).toEqual([b.v]);
   const row = await trace(r.traceId);
   expect(row.query_valid_at).toBeNull();
   expect(row.candidates.every((c: object) => !("rankFusion" in c))).toBe(true);
+  const historical = await retrieve(
+    t.db,
+    TEST_MASTER_KEY,
+    p,
+    "needle",
+    opts({ validAt: "2020-06-01T00:00:00Z" }),
+  );
+  expect(historical.candidates.map((c) => c.beliefVersionId)).toEqual([a.v]);
+});
+it.each([
+  ["legacy", {}],
+  ["rrf", { fusion: { mode: "rrf", threshold: 0.01, perRouteLimit: 1 } }],
+  [
+    "weighted",
+    {
+      fusion: {
+        mode: "weighted",
+        weights: { vector: 0, keyword: 1, entity: 0, time: 0 },
+        threshold: 0.1,
+        perRouteLimit: 1,
+      },
+    },
+  ],
+] as const)(
+  "%s excludes expired matches before keyword normalization, truncation and tracing",
+  async (_, engine) => {
+    const expired = await fact("2000-01-01", "2001-01-01");
+    await t.sql`update belief_versions set value='"needle needle needle needle"' where id=${expired.v}`;
+    const live = await fact("2000-01-01", "2099-01-01");
+    const rows = () =>
+      t.sql`select row_to_json(b) as b,row_to_json(v) as v from beliefs b join belief_versions v on v.belief_id=b.id where b.project_id=${p} order by b.id,v.id`;
+    const before = await rows();
+    const r = await retrieve(t.db, TEST_MASTER_KEY, p, "needle", {
+      ...engine,
+      flagsSnapshot: snapshot({ retrieval_time: false }),
+    });
+    expect(r.candidates.map((c) => [c.beliefVersionId, c.keywordScore])).toEqual([[live.v, 1]]);
+    expect((await trace(r.traceId)).candidates).toEqual([
+      expect.objectContaining({ beliefVersionId: live.v }),
+    ]);
+    expect(await rows()).toEqual(before);
+  },
+);
+it("authenticated recall abstains with an empty trace when the only current version expired", async () => {
+  const expired = await fact("2000-01-01", "2001-01-01");
+  await t.sql`insert into belief_versions(id,belief_id,value,valid_from,recorded_from,recorded_to) values(${uuidv7()},${expired.b},'"needle"','1999-01-01','1999-01-01','2000-01-01')`;
+  await t.sql`update feature_flags set flags=${JSON.stringify({ ...DEFAULT_FEATURE_FLAGS, retrieval_vector: false })}::jsonb where scope='server'`;
+  const authToken = "offline-expiry-token-0000000000000";
+  const app = buildApp({
+    authToken,
+    db: t.db,
+    masterKey: TEST_MASTER_KEY,
+    providerFactory: model.factory,
+    logStream: { write: () => {} },
+  });
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: `/projects/${p}/recall`,
+      headers: { authorization: `Bearer ${authToken}` },
+      payload: { query: "needle" },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = RecallResultSchema.parse(response.json());
+    expect(body).toMatchObject({ abstained: true, candidates: [] });
+    expect(await trace(body.trace.id)).toMatchObject({
+      query_valid_at: null,
+      candidates: [],
+      abstained: true,
+      reinforce_enabled: false,
+    });
+    expect(model.embedding).not.toHaveBeenCalled();
+  } finally {
+    await app.close();
+  }
 });
 it("time is a filter, so zero matches and all source routes disabled still produce an empty trace with the point", async () => {
   await fact("2099-01-01");
