@@ -5,6 +5,7 @@ import { benchmarkSettings, validateMemoryBenchmarkSubmission } from "./memory-b
 import {
   analyzeCorrectionPairs,
   analyzePostDeletion,
+  analyzeTemporalPairs,
   scoreMemoryMetricRun,
 } from "./memory-metrics.js";
 import { selectionExposure, usageDifference } from "./memory-run-comparison.js";
@@ -22,7 +23,7 @@ function replayRegistry() {
 }
 
 function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
-  const { draft, bundle, metering, pairs, mnemicUsageBreakdown } =
+  const { draft, bundle, metering, pairs, temporalPairs, mnemicUsageBreakdown } =
     validateMemoryBenchmarkSubmission(input);
   const { mnemic, modelCallBudget } = draft;
   // Repeated questions within an arm can share a project. Different arms cannot.
@@ -40,6 +41,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
   const { annotations, totalTokens, estimatedCost } = bundle.runs.find(
     (row) => row.method === "mnemic",
   )!;
+  const grades = new Map(annotations.questions.map((q) => [q.id, q]));
   return {
     settings: benchmarkSettings(draft),
     summary: {
@@ -52,10 +54,8 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
     exposure: selectionExposure(mnemic.rows),
     // The full-context baseline's overflow does not remove a graded Mnemic answer.
     scores: scoreMemoryMetricRun(annotations),
-    corrections: analyzeCorrectionPairs(
-      pairs,
-      new Map(annotations.questions.map((q) => [q.id, q])),
-    ),
+    corrections: analyzeCorrectionPairs(pairs, grades),
+    temporal: analyzeTemporalPairs(temporalPairs, grades),
     deletion: analyzePostDeletion(annotations.questions),
   };
 }
@@ -155,6 +155,19 @@ function compareArms(control: Arm, variant: Arm) {
     flag,
     variant: variant.summary,
     ...compareUsage(control.summary, variant.summary),
+    temporalPairs: {
+      bothCorrectRate: rateEffect(
+        control.temporal.summary.bothCorrectRate,
+        variant.temporal.summary.bothCorrectRate,
+        1,
+      ),
+      bothGoldRecalledRate: rateEffect(
+        control.temporal.summary.bothGoldRecalledRate,
+        variant.temporal.summary.bothGoldRecalledRate,
+        1,
+      ),
+      changes: changedOutcomes(control.temporal.outcomes, variant.temporal.outcomes),
+    },
     correctionPairs: {
       bothCorrectRate: rateEffect(original.bothCorrectRate, revised.bothCorrectRate, 1),
       staleExposureRate: rateEffect(original.staleExposureRate, revised.staleExposureRate, -1),

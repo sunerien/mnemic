@@ -963,6 +963,9 @@ jq -cs '{run: .[0], review: .[1]}' run.json review.json |
   correction](metrics.md#compare-answers-before-and-after-a-correction).
   Check `comparison.fullContextOverflow.correctionPairs` for pairs where
   either question exceeded the full-context budget.
+- `comparison.temporalPairs` compares [two effective dates at one
+  cutoff](metrics.md#compare-two-effective-dates-at-one-cutoff). Check
+  `comparison.fullContextOverflow.temporalPairs` when either probe overflowed.
 - `comparison.postDeletion` separates [abstention and exposure to withdrawn
   facts](metrics.md#check-responses-after-deletion). Check
   `comparison.fullContextOverflow.postDeletion` for overflowing questions.
@@ -1141,6 +1144,27 @@ run
 ```sh
 jq '.correctionPairs.changes[] |
   select(.control.correctAfter and (.variant.correctAfter | not)) |
+  .questionId' ablation.json
+```
+
+#### Compare answers across effective dates
+
+Inspect `temporalPairs` in `eval:benchmark-ablation` or
+`groups[].variants[].temporalPairs` in `eval:benchmark-matrix`. Both arms
+use every complete Mnemic pair, including pairs that exceeded the
+full-context baseline's budget. Positive contributions mean enabling the
+switch improved paired answer accuracy (`bothCorrectRate`) or paired
+gold recall (`bothGoldRecalledRate`). With no pairs the differences are null.
+
+Each entry in `changes` identifies a pair by its historical question ID.
+The control and variant each report `historicalCorrect`, `recentCorrect`,
+`historicalGoldRecalled` and `recentGoldRecalled`. Switching which date
+was answered correctly can leave both aggregate rates unchanged.
+To inspect historical misses where the variant still received the right fact, run
+
+```sh
+jq '.temporalPairs.changes[] |
+  select(.variant.historicalGoldRecalled and (.variant.historicalCorrect | not)) |
   .questionId' ablation.json
 ```
 

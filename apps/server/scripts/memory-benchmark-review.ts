@@ -257,8 +257,15 @@ export function validateMemoryBenchmarkSubmission(input: unknown) {
   const metering = reportMetering(parsed);
   const validated = validateSubmission(parsed);
   checkUsageBreakdown(parsed, validated);
-  const { draft, bundle, pairs } = validated;
-  return { draft, bundle, pairs, metering, mnemicUsageBreakdown: parsed.mnemicUsageBreakdown };
+  const { draft, bundle, pairs, temporalPairs } = validated;
+  return {
+    draft,
+    bundle,
+    pairs,
+    temporalPairs,
+    metering,
+    mnemicUsageBreakdown: parsed.mnemicUsageBreakdown,
+  };
 }
 
 export function buildMemoryBenchmarkReport(input: unknown) {
@@ -293,11 +300,11 @@ function validateSubmission({ run, review, usage }: z.infer<typeof bundleInput>)
     throw Error("BENCHMARK_REVIEW_MISMATCH");
   }
   const { datasetId, generationModel, seed, schemaVersion } = draft.mnemic;
-  const { bundle, pairs } = prepareMemoryBaselineBundle({
+  const { bundle, pairs, temporalPairs } = prepareMemoryBaselineBundle({
     suite: run.suite,
     review: suite,
     mnemic: { datasetId, generationModel, seed, annotations: { schemaVersion, writes, questions } },
     usage,
   });
-  return { bundle, draft, pairs, calls };
+  return { bundle, draft, pairs, temporalPairs, calls };
 }

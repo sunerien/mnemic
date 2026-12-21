@@ -209,6 +209,35 @@ if only the first probe overflows, the second ID still identifies the pair
 in the overflow breakdown. The six primary metrics and scale decisions
 remain unchanged.
 
+### Compare two effective dates at one cutoff
+
+In synthetic v1, the correction records a change effective February 1.
+With the correction visible, the January 15 question still calls for
+the original choice and the February 5 question calls for its replacement.
+The earlier February 5 probe ran before the correction was recorded, so
+it belongs only to the correction comparison above.
+
+`temporalPairs` groups the historical and recent probes by project and
+shared session cutoff. Each complete pair counts once. The lists use the
+**historical question ID** in benchmark order.
+
+- `bothCorrectRate` is the fraction of pairs with two correct answers.
+  `bothCorrectIds`, `historicalOnlyCorrectIds`, `recentOnlyCorrectIds`
+  and `neitherCorrectIds` partition the pairs. Abstention counts as a miss.
+- `bothGoldRecalledRate` is the fraction where each delivered context
+  contains the gold fact for its own date. `missingHistoricalGoldIds` and
+  `missingRecentGoldIds` may overlap. Use the fact IDs from the annotation
+  protocol, including when a context contains both choices.
+
+For example, a method that always retrieves both choices can score 100%
+on paired recall while answering only the recent question correctly.
+The original choice still counts toward stale recall on the recent probe.
+The six primary metrics and scale thresholds keep their original populations.
+
+Both rates are null without complete pairs. If either question exceeds the
+full-context budget, the pair appears only in `fullContextOverflow.temporalPairs`
+for the other five methods. Each question retains its individual fit status.
+
 ### Check responses after deletion
 
 An answer can correctly abstain even when the prompt still contains a withdrawn

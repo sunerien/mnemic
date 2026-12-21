@@ -1094,6 +1094,12 @@ it("reports a measured 100-question run with all five baselines and actual Mem0 
     pricingRevision: measured.pricingRevision,
   });
   expect(report.comparison.rows).toHaveLength(6);
+  expect(report.comparison.temporalPairs).toHaveLength(6);
+  for (const row of report.comparison.temporalPairs) {
+    expect(row.bothCorrectRate).toEqual({ numerator: 0, denominator: 20, value: 0 });
+    expect(row.bothGoldRecalledRate).toEqual({ numerator: 0, denominator: 20, value: 0 });
+    expect(row.neitherCorrectIds).toHaveLength(20);
+  }
   expect(report.comparison.correctionPairs).toHaveLength(6);
   for (const row of report.comparison.correctionPairs) {
     expect(row.bothCorrectRate).toEqual({ numerator: 0, denominator: 20, value: 0 });
@@ -1201,6 +1207,11 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
       answers: { calls: 0, ...usage("0", "0.000000000000") },
       memory: { calls: -100, ...usage("-300", "-0.000300000000") },
     },
+    temporalPairs: {
+      bothCorrectRate: { control: { denominator: 20 }, deltaPercentagePoints: 0 },
+      bothGoldRecalledRate: { variant: { denominator: 20 }, deltaPercentagePoints: 0 },
+      changes: [],
+    },
     correctionPairs: {
       bothCorrectRate: {
         control: { numerator: 0, denominator: 20, value: 0 },
@@ -1262,6 +1273,7 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
             usageDelta: report.usageDelta,
             usageDeltaByStage: report.usageDeltaByStage,
             correctionPairs: report.correctionPairs,
+            temporalPairs: report.temporalPairs,
             postDeletion: report.postDeletion,
           },
           {
@@ -1274,6 +1286,7 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
             },
             metrics: report.metrics,
             correctionPairs: report.correctionPairs,
+            temporalPairs: report.temporalPairs,
             postDeletion: report.postDeletion,
           },
         ],

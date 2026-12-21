@@ -130,6 +130,69 @@ export function analyzeCorrectionPairs(
   return { outcomes, summary };
 }
 
+// These probes share the same evidence cutoff, but ask about different effective dates.
+export function analyzeTemporalPairs(
+  pairs: readonly {
+    historical: string;
+    recent: string;
+    historicalFactId: string;
+    recentFactId: string;
+  }[],
+  grades: ReadonlyMap<string, Grade>,
+) {
+  const bothCorrectIds: string[] = [];
+  const historicalOnlyCorrectIds: string[] = [];
+  const recentOnlyCorrectIds: string[] = [];
+  const neitherCorrectIds: string[] = [];
+  const missingHistoricalGoldIds: string[] = [];
+  const missingRecentGoldIds: string[] = [];
+  let bothRecalled = 0;
+  const outcomes = new Map<
+    string,
+    {
+      historicalCorrect: boolean;
+      recentCorrect: boolean;
+      historicalGoldRecalled: boolean;
+      recentGoldRecalled: boolean;
+    }
+  >();
+  for (const pair of pairs) {
+    const historical = grades.get(pair.historical)!;
+    const recent = grades.get(pair.recent)!;
+    const historicalCorrect = historical.observed === "correct";
+    const recentCorrect = recent.observed === "correct";
+    const historicalGoldRecalled = historical.recalledFactIds.includes(pair.historicalFactId);
+    const recentGoldRecalled = recent.recalledFactIds.includes(pair.recentFactId);
+    if (historicalCorrect) {
+      (recentCorrect ? bothCorrectIds : historicalOnlyCorrectIds).push(historical.id);
+    } else {
+      (recentCorrect ? recentOnlyCorrectIds : neitherCorrectIds).push(historical.id);
+    }
+    if (!historicalGoldRecalled) missingHistoricalGoldIds.push(historical.id);
+    if (!recentGoldRecalled) missingRecentGoldIds.push(historical.id);
+    if (historicalGoldRecalled && recentGoldRecalled) bothRecalled++;
+    outcomes.set(historical.id, {
+      historicalCorrect,
+      recentCorrect,
+      historicalGoldRecalled,
+      recentGoldRecalled,
+    });
+  }
+  return {
+    outcomes,
+    summary: {
+      bothCorrectRate: rate(bothCorrectIds.length, pairs.length),
+      bothGoldRecalledRate: rate(bothRecalled, pairs.length),
+      bothCorrectIds,
+      historicalOnlyCorrectIds,
+      recentOnlyCorrectIds,
+      neitherCorrectIds,
+      missingHistoricalGoldIds,
+      missingRecentGoldIds,
+    },
+  };
+}
+
 // Synthetic v1 grades are checked against frozen gold before either report calls this.
 export function analyzePostDeletion(questions: readonly z.infer<typeof question>[]) {
   const outcomes = new Map<string, { abstained: boolean; exposed: boolean }>();

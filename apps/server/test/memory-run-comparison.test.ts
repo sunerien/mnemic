@@ -293,6 +293,90 @@ function pairedInput() {
   return data;
 }
 
+describe("paired valid-time diagnostics", () => {
+  it("separates answering both dates from recalling each date's gold fact at the same cutoff", () => {
+    const data = input();
+    for (const run of data.runs) {
+      run.annotations.questions = benchmark.projects.slice(0, 4).flatMap((project) =>
+        project.questions.slice(1, 3).map(({ id, kind, gold }) => ({
+          id,
+          kind,
+          expected: gold.expected,
+          observed: "correct",
+          staleFactIds: [...gold.staleFactIds],
+          recalledFactIds: ["private-label"],
+        })),
+      );
+    }
+    const grades = data.runs[0]!.annotations.questions;
+    grades[0]!.recalledFactIds.push("database-replacement", "database-initial");
+    grades[1]!.recalledFactIds.push("database-initial");
+    grades[2]!.observed = "abstain";
+    grades[2]!.recalledFactIds.push("package-manager-initial");
+    grades[3]!.recalledFactIds.push("package-manager-replacement");
+    grades[5]!.observed = "incorrect";
+    grades[5]!.recalledFactIds.push("job-queue-initial");
+    grades[6]!.observed = "incorrect";
+    grades[7]!.observed = "abstain";
+    grades[6]!.recalledFactIds.push("ci-platform-replacement");
+    for (const run of data.runs) run.annotations.questions.reverse();
+    data.runs.reverse();
+    const result = compareMemoryRuns(data);
+    expect(result.temporalPairs.map((row) => row.method)).toEqual(methods);
+    expect(result.temporalPairs[0]).toEqual({
+      method: "mnemic",
+      bothCorrectRate: { numerator: 1, denominator: 4, value: 0.25 },
+      bothGoldRecalledRate: { numerator: 1, denominator: 4, value: 0.25 },
+      bothCorrectIds: ["database-historical"],
+      historicalOnlyCorrectIds: ["package-manager-historical"],
+      recentOnlyCorrectIds: ["job-queue-historical"],
+      neitherCorrectIds: ["ci-platform-historical"],
+      missingHistoricalGoldIds: ["package-manager-historical", "ci-platform-historical"],
+      missingRecentGoldIds: ["package-manager-historical", "job-queue-historical"],
+    });
+    expect(result.temporalPairs[1]!.bothCorrectRate.value).toBe(1);
+    expect(result.temporalPairs[1]!.bothGoldRecalledRate.value).toBe(0);
+    expect(result.rows[0]!.metrics.temporalAccuracy.value).toBe(0.5);
+    expect(result.rows[0]!.metrics.staleRecallRate.numerator).toBe(2);
+    expect(JSON.stringify(result)).not.toMatch(
+      /private-label|database-initial|database-replacement/,
+    );
+  });
+
+  it("does not pair the earlier cutoff or a different project's correction with a historical probe", () => {
+    const data = input();
+    for (const { annotations } of data.runs) {
+      annotations.questions[0]!.id = "package-manager-after-correction";
+      annotations.questions[0]!.staleFactIds = ["package-manager-initial"];
+      annotations.questions.push({
+        ...annotations.questions[0]!,
+        id: "database-before-correction",
+        staleFactIds: [],
+      });
+    }
+    const empty = { numerator: 0, denominator: 0, value: null };
+    for (const row of compareMemoryRuns(data).temporalPairs) {
+      expect(row.bothCorrectRate).toEqual(empty);
+      expect(row.bothGoldRecalledRate).toEqual(empty);
+      expect(row.missingHistoricalGoldIds).toEqual([]);
+    }
+  });
+
+  it.each([[correction.id], [historical.id], [correction.id, historical.id]])(
+    "moves the entire pair to overflow (case %#)",
+    (...ids) => {
+      const result = compareMemoryRuns(withOverflow(...ids));
+      for (const row of result.temporalPairs) expect(row.bothCorrectRate.value).toBeNull();
+      const overflow = result.fullContextOverflow!;
+      expect(overflow.questionIds).toEqual(ids);
+      expect(overflow.temporalPairs.map((row) => row.method)).toEqual(
+        methods.filter((m) => m !== "full-context"),
+      );
+      for (const row of overflow.temporalPairs) expect(row.bothCorrectIds).toEqual([historical.id]);
+    },
+  );
+});
+
 describe("paired correction diagnostics", () => {
   it("distinguishes opposite transitions at the same conflict accuracy and separates stale exposure", () => {
     const data = pairedInput();
@@ -488,6 +572,7 @@ describe("comparison command", () => {
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout).rows).toHaveLength(6);
+    expect(JSON.parse(result.stdout).temporalPairs[0].bothCorrectIds).toEqual([historical.id]);
   });
 
   it("reports complete pairs via the offline comparison command", () => {
