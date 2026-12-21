@@ -558,14 +558,50 @@ describe("post-deletion diagnostics", () => {
 });
 
 describe("comparison command", () => {
-  function execute(input: string) {
-    return spawnSync(process.execPath, ["--import", "tsx", "scripts/compare-memory-runs.ts"], {
-      cwd: fileURLToPath(new URL("..", import.meta.url)),
-      input,
-      encoding: "utf8",
-      timeout: 10_000,
-    });
+  function execute(input: string, ...args: string[]) {
+    return spawnSync(
+      process.execPath,
+      ["--import", "tsx", "scripts/compare-memory-runs.ts", ...args],
+      {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        input,
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
   }
+
+  it("preserves the all-overflow split in CSV without giving full context any graded probes", () => {
+    const data = withOverflow(correction.id, historical.id, deleted.id);
+    const result = execute(JSON.stringify(data), "--csv");
+    expect(result.status).toBe(0);
+    const [header, ...rows] = result.stdout
+      .trimEnd()
+      .split("\r\n")
+      .map((line) => line.slice(1, -1).split('","'));
+    expect(rows).toHaveLength(6);
+    for (const row of rows) {
+      const skipped = row[0] === "full-context";
+      expect(row[header!.indexOf("fit_questions")]).toBe("0");
+      expect(row[header!.indexOf("fit_temporal_accuracy")]).toBe("");
+      expect(row[header!.indexOf("overflow_questions")]).toBe(skipped ? "0" : "3");
+      expect(row[header!.indexOf("overflow_temporal_accuracy")]).toBe(skipped ? "" : "1");
+      expect(row[header!.indexOf("overflow_abstention_accuracy_denominator")]).toBe(
+        skipped ? "" : "3",
+      );
+    }
+  });
+
+  it("rejects bad CSV options and inconsistent gold without output", () => {
+    const data = input();
+    const badArgs = execute(JSON.stringify(data), "--csv", "PRIVATE");
+    data.runs.at(-1)!.annotations.questions[0]!.staleFactIds = [];
+    for (const result of [badArgs, execute(JSON.stringify(data), "--csv")]) {
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe("INVALID_MEMORY_RUN_COMPARISON\n");
+    }
+  });
 
   it("writes a single JSON comparison report", () => {
     const result = execute(JSON.stringify(input()));

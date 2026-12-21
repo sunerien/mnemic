@@ -1085,6 +1085,32 @@ it("reports a measured 100-question run with all five baselines and actual Mem0 
   const report = JSON.parse(result.stdout);
   expect(report.settings.questionIds).toHaveLength(100);
   expect(report.callsUsed).toBe(1300);
+  const csv = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/report-memory-benchmark.ts", "--csv"],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      input: JSON.stringify({ ...measured, review }),
+      encoding: "utf8",
+    },
+  );
+  expect(csv.status).toBe(0);
+  expect(csv.stderr).toBe("");
+  const [header, ...records] = csv.stdout
+    .trimEnd()
+    .split("\r\n")
+    .map((line) => line.slice(1, -1).split('","'));
+  expect(records).toHaveLength(6);
+  for (const [index, record] of records.entries()) {
+    const row = report.comparison.rows[index];
+    expect(record[0]).toBe(row.method);
+    expect(record[header!.indexOf("fit_questions")]).toBe("100");
+    expect(record[header!.indexOf("fit_abstention_accuracy")]).toBe("0.4");
+    expect(record[header!.indexOf("total_tokens")]).toBe(row.totalTokens);
+    expect(record[header!.indexOf("estimated_cost")]).toBe(row.estimatedCost.amount);
+    expect(record[header!.indexOf("currency")]).toBe(row.estimatedCost.currency);
+  }
+  expect(records[5]![header!.indexOf("noise_rate_denominator")]).toBe("80");
   expect(report.mnemicUsageBreakdown).toEqual({
     answers: { calls: 100, ...usage("100", "0.000000000100") },
     memory: { calls: 180, ...usage("1500", "0.001900000000") },

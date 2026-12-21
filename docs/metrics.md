@@ -177,6 +177,34 @@ question IDs with the report so subset results can be identified. Track
 failed or overflowing requests from other methods in the run artifacts.
 Provider execution is a separate step.
 
+### Export the comparison as CSV
+
+Run the same input through either comparison command with a single
+`--csv` argument. Both commands default to JSON.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:compare --csv < comparison-input.json > comparison.csv
+```
+
+The UTF-8 file has a header and one row per method in the order above.
+All fields are quoted and rows end in CRLF. Each rate has matching
+`_numerator` and `_denominator` columns.
+
+- `fit_questions` counts questions within the full-context budget.
+  `overflow_questions` counts the extra questions scored by this method.
+  The four question metrics appear separately under `fit_` and `overflow_`.
+- A zero denominator leaves the rate empty and the counts at zero.
+  When there is no overflow row for a method (always true for full context),
+  the overflow question count is zero and all overflow metric cells are empty.
+- `write_precision`, `noise_rate`, `total_tokens`, `estimated_cost` and
+  `currency` appear once per method for the whole run. Missing usage is
+  blank. Import tokens and costs as text to preserve large integers and
+  all 12 fractional digits in a spreadsheet.
+
+Keep the JSON report alongside the table for dataset and model identifiers,
+seed, question IDs and diagnostic breakdowns. Invalid input or extra
+arguments produce the command's usual error without a CSV header or rows.
+
 ### Compare answers before and after a correction
 
 Synthetic v1 asks the same question twice for each project. The effective
