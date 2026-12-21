@@ -22,7 +22,8 @@ function replayRegistry() {
 }
 
 function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
-  const { draft, bundle, metering, pairs } = validateMemoryBenchmarkSubmission(input);
+  const { draft, bundle, metering, pairs, mnemicUsageBreakdown } =
+    validateMemoryBenchmarkSubmission(input);
   const { mnemic, modelCallBudget } = draft;
   // Repeated questions within an arm can share a project. Different arms cannot.
   for (const row of mnemic.rows) {
@@ -46,6 +47,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
       callsUsed: modelCallBudget?.used ?? null,
       usage: { totalTokens, estimatedCost },
       ...(metering ? { metering } : {}),
+      ...(mnemicUsageBreakdown && { mnemicUsageBreakdown }),
     },
     exposure: selectionExposure(mnemic.rows),
     // The full-context baseline's overflow does not remove a graded Mnemic answer.
@@ -76,6 +78,30 @@ export function compareMemoryBenchmarkAblation(input: unknown) {
 
 type Arm = ReturnType<typeof readArm>;
 type Rate = Arm["scores"][Metric];
+
+function compareUsage(control: Arm["summary"], variant: Arm["summary"]) {
+  if (!control.metering || !variant.metering) return {};
+  const samePrices =
+    control.metering.pricingRevision !== null &&
+    control.metering.pricingRevision === variant.metering.pricingRevision;
+  const usageDelta = usageDifference(control.usage, variant.usage, samePrices);
+  const before = control.mnemicUsageBreakdown;
+  const after = variant.mnemicUsageBreakdown;
+  if (!before || !after) return { usageDelta };
+
+  type Stage = typeof before.answers;
+  function difference(a: Stage, b: Stage) {
+    return { calls: b.calls - a.calls, ...usageDifference(a, b, samePrices) };
+  }
+  return {
+    usageDelta,
+    usageDeltaByStage: {
+      answers: difference(before.answers, after.answers),
+      // A missing SDK receipt leaves the independent answer comparison intact.
+      memory: before.memory && after.memory ? difference(before.memory, after.memory) : null,
+    },
+  };
+}
 
 function changedOutcomes<T>(control: ReadonlyMap<string, T>, variant: ReadonlyMap<string, T>) {
   // Both submissions have identical question IDs and independently validated gold.
@@ -125,21 +151,10 @@ function compareArms(control: Arm, variant: Arm) {
   const to = variant.deletion.summary;
   const original = control.corrections.summary;
   const revised = variant.corrections.summary;
-  const base = control.summary;
-  const next = variant.summary;
-  const usageDelta =
-    base.metering && next.metering
-      ? usageDifference(
-          base.usage,
-          next.usage,
-          base.metering.pricingRevision !== null &&
-            base.metering.pricingRevision === next.metering.pricingRevision,
-        )
-      : undefined;
   return {
     flag,
     variant: variant.summary,
-    ...(usageDelta ? { usageDelta } : {}),
+    ...compareUsage(control.summary, variant.summary),
     correctionPairs: {
       bothCorrectRate: rateEffect(original.bothCorrectRate, revised.bothCorrectRate, 1),
       staleExposureRate: rateEffect(original.staleExposureRate, revised.staleExposureRate, -1),
