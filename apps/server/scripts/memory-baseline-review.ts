@@ -152,6 +152,10 @@ function resolveMemories(result: Row, atCutoff: Snapshot | undefined, limit: num
 }
 
 export function prepareMemoryBaselineReview(input: unknown) {
+  return inspectMemoryBaselineReview(input).review;
+}
+
+export function inspectMemoryBaselineReview(input: unknown) {
   const { rows, writeReplay, ...settings } = suiteSchema.parse(input);
   const benchmark = buildMemoryBenchmark();
   const cases = new Map(
@@ -185,6 +189,8 @@ export function prepareMemoryBaselineReview(input: unknown) {
   }
 
   const snapshots = new Map<string, Snapshot>();
+  let decisionCount = 0;
+  let messageCount = 0;
   const allocated = new Set<string>();
   const replayed = new Set<string>();
   const mem0Writes = writeReplay.flatMap(({ projectId, sessions }) => {
@@ -204,6 +210,8 @@ export function prepareMemoryBaselineReview(input: unknown) {
     return sessions.flatMap((entry, index) => {
       const sourceSession = expected[index]!;
       validateSnapshot(entry, active, allocated);
+      messageCount += sourceSession.messages.length;
+      decisionCount += entry.decisions.length;
       snapshots.set(entry.sessionId, entry);
       return entry.decisions.flatMap((decision, ordinal) =>
         decision.operation === "NOOP"
@@ -267,5 +275,14 @@ export function prepareMemoryBaselineReview(input: unknown) {
   ) {
     throw Error("INVALID_BASELINE_OVERFLOW_SET");
   }
-  return { ...settings, rows: reviewRows, mem0Writes };
+  // Both baselines cache sessions across probes. Mem0 embeds and classifies
+  // every fact (including NOOP), but queries only nonempty snapshots.
+  const vectorCalls = snapshots.size + settings.questionIds.length;
+  const mem0Queries = reviewRows.filter((row) => row.memories?.length).length;
+  const mem0Calls = snapshots.size + 2 * decisionCount + mem0Queries;
+  const answers = reviewRows.filter((row) => row.status === "answered").length;
+  return {
+    review: { ...settings, rows: reviewRows, mem0Writes },
+    calls: { baseline: vectorCalls + mem0Calls + answers, messageCount },
+  };
 }

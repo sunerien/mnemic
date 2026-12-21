@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
+import type { MeasuredModel } from "../scripts/benchmark-usage.js";
 import { planMemoryBenchmark } from "../scripts/benchmark-preflight.js";
 import { prepareMemoryBaselineReview } from "../scripts/memory-baseline-review.js";
 import {
@@ -14,6 +15,7 @@ import { compareMemoryBenchmarkAblation } from "../scripts/memory-benchmark-abla
 import {
   prepareMemoryBenchmarkReview,
   buildMemoryBenchmarkBundle,
+  buildMemoryBenchmarkReport,
 } from "../scripts/memory-benchmark-review.js";
 import { readFeatureFlags } from "../src/flags/repository.js";
 import * as reports from "../src/usage/read.js";
@@ -717,7 +719,10 @@ function measuredFixture(fixture = setup()) {
     })),
     embed: vi.fn(() => ({ value: [1, 0], usage: usage("2") })),
     extract: vi.fn(() => ({ value: ["a fact"], usage: usage("7") })),
-    classify: vi.fn(() => ({ value: { operation: "ADD" }, usage: usage("11") })),
+    classify: vi.fn<MeasuredModel["classify"]>(() => ({
+      value: { operation: "ADD" },
+      usage: usage("11"),
+    })),
   };
   return { deps: { ...replay, model, pricingJson }, model, models: fixture.models };
 }
@@ -757,6 +762,45 @@ it("accounts for indexing, retrieval, writes and answers in the six-method revie
   for (const [method, total] of Object.entries(totals)) {
     expect(bundle.runs.find((row) => row.method === method)).toMatchObject(total);
   }
+});
+
+it("reconciles shared prefixes, NOOP decisions, an empty Mem0 cutoff and a skipped answer", async () => {
+  const { deps, model } = measuredFixture();
+  model.countInputTokens.mockImplementation((messages) => (messages.length > 4 ? 26 : 25));
+  model.extract
+    .mockReturnValueOnce({ value: ["first", "duplicate"], usage: usage("7") })
+    .mockReturnValueOnce({ value: [], usage: usage("7") });
+  model.classify
+    .mockReturnValueOnce({ value: { operation: "ADD" }, usage: usage("11") })
+    .mockReturnValueOnce({ value: { operation: "NOOP" }, usage: usage("11") })
+    .mockReturnValueOnce({
+      value: { operation: "DELETE", targetId: "memory-1" },
+      usage: usage("11"),
+    });
+  const measured = await runMeasuredMemoryBenchmarkSuite(
+    { ...suiteOptions, questionIds: ids.slice(0, 2), maxModelCalls: 50 },
+    deps,
+  );
+  const review = prepareMemoryBenchmarkReview(measured.run);
+  Object.assign(review.mnemic, { writes: [] });
+  for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+    if (row.annotation) Object.assign(row.annotation, { observed: "abstain", recalledFactIds: [] });
+  }
+  for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
+  expect(review.suite.mem0Writes).toHaveLength(2);
+  expect(review.suite.fullContextOverflowQuestionIds).toEqual([ids[1]]);
+  expect(model.answer).toHaveBeenCalledTimes(11);
+  expect(model.extract).toHaveBeenCalledTimes(3);
+  expect(model.classify).toHaveBeenCalledTimes(3);
+  // Three cached sessions, two vector queries, three facts and one nonempty Mem0 query.
+  expect(model.embed).toHaveBeenCalledTimes(9);
+  const submission = { ...measured, review };
+  expect(buildMemoryBenchmarkReport(submission)).toMatchObject({
+    callsUsed: 31,
+    mnemicUsageBreakdown: { answers: { calls: 2 }, memory: { calls: 5 } },
+  });
+  submission.mnemicUsageBreakdown!.memory!.calls--;
+  expect(() => buildMemoryBenchmarkReport(submission)).toThrow("INCONSISTENT_BENCHMARK_METERING");
 });
 
 it("compares measured reinforcement runs across a correction with no extra model calls", async () => {

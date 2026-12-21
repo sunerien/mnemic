@@ -976,11 +976,21 @@ jq -cs '{run: .[0], review: .[1]}' run.json review.json |
   usage. A measured submission must include the call budget, all six
   usage entries, `sdkCoverage` and `pricingRevision` (null if unpriced).
   Incomplete SDK coverage requires both Mnemic totals to be null.
-  When a breakdown is present, the report checks the answer count,
-  bounds the declared calls against the shared budget used after baseline
-  answers, and reconciles complete stage totals with Mnemic's usage.
-  The offline report preserves these declarations but cannot verify
-  provider calls or prices.
+  With a breakdown, the report reconciles complete stage totals with
+  Mnemic's usage and checks call counts against `modelCallBudget.used`.
+  It subtracts one call per generated answer across all six methods,
+  one vector query per question, and one session embedding and one
+  Mem0 extraction per distinct session in each project's replay prefix.
+  Each Mem0 decision costs two calls (embedding and classification),
+  including `NOOP`. Only nonempty Mem0 snapshots incur a query embedding.
+  An overflowing prompt skips its answer but retains the retrieval work.
+
+  The remainder must cover at least one Mnemic extraction per replayed
+  message. With complete SDK coverage it must equal the reported memory
+  calls, including retries and embeddings. With incomplete coverage the
+  memory stage stays null. Older submissions without a breakdown retain
+  their original checks. These offline checks cannot verify provider
+  calls or prices independently.
 
 The command reads up to 8 MiB of UTF-8 JSON from stdin. It rechecks the
 review against the run without contacting a model or database. Invalid
