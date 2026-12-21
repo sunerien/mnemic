@@ -563,6 +563,7 @@ it("keeps reported SDK coverage distinct from missing prices or token counts", a
   });
   const priced = { ...data, sdkCoverage: "complete", pricingRevision: "a".repeat(64) };
   const report = buildMemoryBenchmarkReport(priced);
+  expect(report).not.toHaveProperty("mnemicUsageBreakdown");
   expect(report.metering).toEqual({
     pricingRevision: priced.pricingRevision,
     sdkCoverage: "complete",
@@ -570,6 +571,86 @@ it("keeps reported SDK coverage distinct from missing prices or token counts", a
   expect(report.comparison.rows[0]?.estimatedCost).toBeNull();
   expect(report.scale.tokens?.status).toBe("insufficient-data");
   expect(() => buildMemoryBenchmarkBundle(priced)).toThrow();
+});
+
+async function itemizedSubmission() {
+  const data = await measuredSubmission();
+  const usd = (amount: string) => ({ currency: "USD", amount });
+  return {
+    ...data,
+    pricingRevision: "a".repeat(64),
+    sdkCoverage: "complete",
+    usage: {
+      ...data.usage,
+      mnemic: { totalTokens: "9007199254740995", estimatedCost: usd("1.000000000000") },
+    },
+    mnemicUsageBreakdown: {
+      answers: { calls: 2, totalTokens: "9007199254740993", estimatedCost: usd("0.999999999999") },
+      memory: { calls: 5, totalTokens: "2", estimatedCost: usd("0.000000000001") },
+    },
+  };
+}
+
+it("reconciles exact stage totals without changing the token threshold or comparison", async () => {
+  const data = await itemizedSubmission();
+  const { mnemicUsageBreakdown, ...legacy } = data;
+  expect(buildMemoryBenchmarkReport(data)).toEqual({
+    ...buildMemoryBenchmarkReport(legacy),
+    mnemicUsageBreakdown,
+  });
+  mnemicUsageBreakdown.answers.estimatedCost.currency = "EUR";
+  Object.assign(data.usage.mnemic, { estimatedCost: null });
+  Object.assign(mnemicUsageBreakdown.memory, { totalTokens: null });
+  Object.assign(data.usage.mnemic, { totalTokens: null });
+  expect(buildMemoryBenchmarkReport(data).mnemicUsageBreakdown).toEqual(mnemicUsageBreakdown);
+});
+
+it("keeps known answers separate when SDK coverage is incomplete", async () => {
+  const data = await measuredSubmission();
+  const { answers } = (await itemizedSubmission()).mnemicUsageBreakdown;
+  const mnemicUsageBreakdown = { answers, memory: null };
+  const report = buildMemoryBenchmarkReport({ ...data, mnemicUsageBreakdown });
+  expect(report.mnemicUsageBreakdown).toEqual(mnemicUsageBreakdown);
+  expect(report.scale.tokens?.status).toBe("insufficient-data");
+});
+
+it.each<[string, (data: Awaited<ReturnType<typeof itemizedSubmission>>) => void]>([
+  [
+    "standalone usage",
+    (d) => {
+      Reflect.deleteProperty(d, "pricingRevision");
+      Reflect.deleteProperty(d, "sdkCoverage");
+    },
+  ],
+  ["wrong answer count", (d) => d.mnemicUsageBreakdown.answers.calls++],
+  ["more memory calls than the budget allows", (d) => (d.mnemicUsageBreakdown.memory.calls = 33)],
+  ["zero calls with usage", (d) => (d.mnemicUsageBreakdown.memory.calls = 0)],
+  ["missing SDK stage", (d) => Object.assign(d.mnemicUsageBreakdown, { memory: null })],
+  [
+    "unreconciled SDK stage",
+    (d) => {
+      d.sdkCoverage = "incomplete";
+      Object.assign(d.usage.mnemic, { totalTokens: null, estimatedCost: null });
+    },
+  ],
+  ["SDK estimate without prices", (d) => Object.assign(d, { pricingRevision: null })],
+  ["one token off", (d) => (d.usage.mnemic.totalTokens = "9007199254740996")],
+  ["one cost unit off", (d) => (d.usage.mnemic.estimatedCost.amount = "1.000000000001")],
+  [
+    "oversized operand",
+    (d) => {
+      d.mnemicUsageBreakdown.answers.totalTokens = "1".padStart(129, "0");
+      d.usage.mnemic.totalTokens = "3";
+    },
+  ],
+  ["unexpected text", (d) => Object.assign(d.mnemicUsageBreakdown.memory, { raw: "PRIVATE" })],
+])("rejects inconsistent Mnemic stage usage: %s", async (_, edit) => {
+  const data = await itemizedSubmission();
+  expect(buildMemoryBenchmarkReport(data).mnemicUsageBreakdown).toBeDefined();
+  edit(data);
+  expect(() => buildMemoryBenchmarkReport(data)).toThrow();
+  const { variant } = await ablation();
+  expect(() => compareMemoryBenchmarkAblation({ control: data, variant })).toThrow();
 });
 
 it.each<[string, (data: Awaited<ReturnType<typeof measuredSubmission>>) => void]>([

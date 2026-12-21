@@ -729,8 +729,13 @@ it("accounts for indexing, retrieval, writes and answers in the six-method revie
     usage: totals,
     pricingRevision,
     sdkCoverage,
+    mnemicUsageBreakdown,
   } = await runMeasuredMemoryBenchmarkSuite(measuredOptions, deps);
   expect(run.modelCallBudget).toEqual({ used: 20, limit: 20 });
+  expect(mnemicUsageBreakdown).toEqual({
+    answers: { calls: 1, ...usage("9007199254740993") },
+    memory: { calls: 4, ...usage("36", "0.000046000000") },
+  });
   expect(sdkCoverage).toBe("complete");
   expect(pricingRevision).toMatch(/^[0-9a-f]{64}$/);
   expect(totals).toEqual({
@@ -864,6 +869,7 @@ it("counts fresh projects once each, even with repeated probes and an extraction
     run,
     usage: totals,
     sdkCoverage,
+    mnemicUsageBreakdown,
   } = await runMeasuredMemoryBenchmarkSuite(
     {
       ...measuredOptions,
@@ -877,6 +883,10 @@ it("counts fresh projects once each, even with repeated probes and an extraction
   expect(models.embedding).toHaveBeenCalledTimes(3);
   expect(sdkCoverage).toBe("complete");
   expect(totals.mnemic).toEqual(usage("99", "0.000129000000"));
+  expect(mnemicUsageBreakdown).toEqual({
+    answers: { calls: 3, ...usage("0", "0.000000000000") },
+    memory: { calls: 9, ...usage("99", "0.000129000000") },
+  });
   expect(totals["no-memory"]).toEqual(usage("0", "0.000000000000"));
 });
 
@@ -886,16 +896,45 @@ it("preserves independent unknowns, mixed currencies and zero-call overflow", as
   model.countInputTokens.mockImplementation((messages) => (messages.length > 3 ? 26 : 25));
   model.extract.mockReturnValueOnce({ value: ["a fact"], usage: usage(null) });
   model.embed.mockReturnValueOnce({ value: [1, 0], usage: usage("2", "0.000000000002", "EUR") });
-  const { usage: totals, pricingRevision } = await runMeasuredMemoryBenchmarkSuite(
-    measuredOptions,
-    unpriced,
-  );
+  const {
+    usage: totals,
+    pricingRevision,
+    mnemicUsageBreakdown,
+  } = await runMeasuredMemoryBenchmarkSuite(measuredOptions, unpriced);
   expect(pricingRevision).toBeNull();
+  expect(mnemicUsageBreakdown).toEqual({
+    answers: { calls: 1, ...usage("9007199254740993") },
+    memory: { calls: 3, totalTokens: "33", estimatedCost: null },
+  });
   expect(totals.mnemic).toEqual({ totalTokens: "9007199254741026", estimatedCost: null });
   expect(totals["vector-memory"]).toEqual({ totalTokens: "9007199254740999", estimatedCost: null });
   expect(totals["mem0-style"]).toEqual(usage(null, "0.000000000008"));
   expect(totals["full-context"]).toEqual(unknownUsage);
   expect(totals["no-memory"]).toEqual(usage("9007199254740993"));
+});
+
+it("keeps memory costs when all prompts overflow before answer generation", async () => {
+  const { deps, model } = measuredFixture();
+  const result = await runMeasuredMemoryBenchmarkSuite(
+    { ...measuredOptions, inputTokenBudget: 24 },
+    deps,
+  );
+  expect(model.answer).not.toHaveBeenCalled();
+  const memory = usage("33", "0.000043000000");
+  expect(result.mnemicUsageBreakdown).toEqual({
+    answers: { calls: 0, ...unknownUsage },
+    memory: { calls: 3, ...memory },
+  });
+  expect(result.usage.mnemic).toEqual(memory);
+});
+
+it("keeps oversized receipts in the original totals without emitting unusable operands", async () => {
+  const { deps, model } = measuredFixture();
+  const tokens = "1" + "0".repeat(128);
+  model.answer.mockResolvedValueOnce({ value: "answer", usage: usage(tokens) });
+  const result = await runMeasuredMemoryBenchmarkSuite(measuredOptions, deps);
+  expect(result.usage.mnemic?.totalTokens).toBe(String(BigInt(tokens) + 33n));
+  expect(result).not.toHaveProperty("mnemicUsageBreakdown");
 });
 
 it("never substitutes partial telemetry or the wrong SDK model for the measured run", async () => {
@@ -912,6 +951,10 @@ it("never substitutes partial telemetry or the wrong SDK model for the measured 
     expect(result.sdkCoverage).toBe("incomplete");
     expect(result.usage.mnemic).toEqual(unknownUsage);
     expect(result.usage["no-memory"]).toEqual(usage("9007199254740993"));
+    expect(result.mnemicUsageBreakdown).toEqual({
+      answers: { calls: 1, ...usage("1") },
+      memory: null,
+    });
     expect(model.answer).toHaveBeenCalledTimes(6);
   }
 });
@@ -997,6 +1040,10 @@ it("reports a measured 100-question run with all five baselines and actual Mem0 
   const report = JSON.parse(result.stdout);
   expect(report.settings.questionIds).toHaveLength(100);
   expect(report.callsUsed).toBe(1300);
+  expect(report.mnemicUsageBreakdown).toEqual({
+    answers: { calls: 100, ...usage("100", "0.000000000100") },
+    memory: { calls: 180, ...usage("1500", "0.001900000000") },
+  });
   expect(report.metering).toEqual({
     sdkCoverage: "complete",
     pricingRevision: measured.pricingRevision,

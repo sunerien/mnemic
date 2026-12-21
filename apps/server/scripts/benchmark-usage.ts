@@ -3,6 +3,7 @@ import type { UsagePricing } from "../src/usage/pricing.js";
 import { readUsageReport } from "../src/usage/read.js";
 import type { BaselineModel } from "./context-baselines.js";
 import {
+  canSumUsage,
   comparisonMethods,
   createUsageAccumulator,
   runUsageSchema,
@@ -37,9 +38,12 @@ export function createBenchmarkMeter(model: MeasuredModel) {
 export function createReplayMeter(model: MeasuredVectorModel) {
   const totals = new Map(comparisonMethods.map((method) => [method, createUsageAccumulator()]));
   let externalCalls = 0;
+  let answerCalls = 0;
 
   function record<T>(method: Method, { value, usage }: Measurement<T>) {
     externalCalls++;
+    // Native replay uses the external adapter only for answers. Memory work uses the SDK.
+    if (method === "mnemic") answerCalls++;
     const result = runUsageSchema.safeParse(usage);
     totals.get(method)!.add(result.success ? result.data : null);
     return value;
@@ -61,12 +65,19 @@ export function createReplayMeter(model: MeasuredVectorModel) {
     prices: UsagePricing,
   ) {
     const native = totals.get("mnemic")!;
-    const matched = await addReplayUsage(native.add, replay, run, from, prices);
+    const answers = { calls: answerCalls, ...native.summary() };
+    const sdk = createUsageAccumulator();
+    const matched = await addReplayUsage(sdk.add, replay, run, from, prices);
     const complete = matched !== null && matched + externalCalls === admitted;
-    if (!complete) native.add(null);
+    const memory = complete ? { calls: matched, ...sdk.summary() } : null;
+    if (!memory) native.add(null);
+    else if (memory.calls > 0) native.add(memory);
     return {
       pricingRevision: prices.revision,
       sdkCoverage: complete ? "complete" : "incomplete",
+      ...(canSumUsage(answers) && (!memory || canSumUsage(memory))
+        ? { mnemicUsageBreakdown: { answers, memory } }
+        : {}),
       usage: Object.fromEntries(
         comparisonMethods.map((method) => [method, totals.get(method)!.summary()]),
       ),
