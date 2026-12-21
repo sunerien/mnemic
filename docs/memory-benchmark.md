@@ -895,9 +895,6 @@ and `estimatedCost` for the entire run.
   and query embedding. Incomplete SDK coverage makes this stage null
   while preserving the answer receipt.
 
-For example, if answers use 100 tokens and memory work uses 1,500, the
-scale check still compares all 1,600 against half the full-context total.
-The breakdown helps locate the excess without changing the threshold.
 Older files and standalone reports have no breakdown. The runner also
 omits it if a stage total exceeds 128 integer digits, keeping the original
 method totals intact.
@@ -997,6 +994,33 @@ review against the run without contacting a model or database. Invalid
 input exits 1 with `INVALID_MEMORY_BENCHMARK_REPORT` and no partial report.
 The report omits answers and evidence text. Keep model labels free of
 credentials and keep the original run and review private.
+
+#### Explain a token overrun
+
+When all questions fit, the [scale check](metrics.md#check-scale-thresholds)
+caps Mnemic's total at half the full-context tokens, rounded down. Inspect
+`scale.tokens.stageDiagnostics` to see how much memory processing could
+fit if answer usage stayed fixed.
+
+| Field                   | Meaning                                                       |
+| ----------------------- | ------------------------------------------------------------- |
+| `answerExcessTokens`    | Tokens by which answers alone exceed the cap.                 |
+| `memoryAllowanceTokens` | Budget left for memory after answers, with a minimum of zero. |
+| `memoryExcessTokens`    | Memory tokens beyond that allowance.                          |
+| `unusedTokens`          | Budget left after both stages.                                |
+
+For example, 101 full-context tokens give a cap of 50. If answers use
+42 and memory uses 9, memory has an allowance of 8 and exceeds it by 1.
+If answers use 51 instead, they alone exceed the cap by 1 and all 9
+memory tokens count toward the excess. The two excess fields always
+sum to `scale.tokens.excessTokens`. This accounting order explains the
+gap without predicting how a change to retrieval would affect answers.
+
+The fields are exact integer strings. The report omits the diagnostics
+when the breakdown or either stage's token count is missing, the
+full-context total is zero or unknown, or any question overflows.
+Missing prices do not affect this check. The standalone `eval:scale`
+command receives only whole-run totals and keeps its existing output.
 
 ### Export separate comparison and scale reports
 
