@@ -251,6 +251,18 @@ it("pairs questions across unequal grading coverage without averaging batch perc
     deltaPercentagePoints: -50,
     gains: [gain],
     losses: [first, second, third],
+    probeChanges: [
+      ...[first, second, third].map((questionId) => ({
+        questionId,
+        control: { outcome: "correct", goldCoverage: "none" },
+        variant: { outcome: "abstain", goldCoverage: "none" },
+      })),
+      {
+        questionId: gain,
+        control: { outcome: "incorrect", goldCoverage: "none" },
+        variant: { outcome: "correct", goldCoverage: "none" },
+      },
+    ],
     excluded: [
       { questionId: missing, control: "ungraded", variant: "correct" },
       { questionId: overflow, control: "correct", variant: "context-overflow" },

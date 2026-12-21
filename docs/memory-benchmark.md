@@ -564,6 +564,38 @@ from the comparison. A checkpoint without jointly graded questions has
 null percentages. Use the full checkpoint scorer for the Survival
 acceptance thresholds.
 
+#### Inspect evidence behind a Survival change
+
+At each checkpoint, `probeChanges` lists the jointly graded questions
+where Mnemic's answer grade or reference evidence coverage changed.
+For example, find correct answers that became misses when the variant
+selected fewer of the required sources.
+
+```sh
+jq -r '.checkpoints[].probeChanges[] |
+  select(.control.outcome == "correct" and .variant.outcome != "correct" and
+         .control.goldCoverage == "complete" and
+         (.variant.goldCoverage == "partial" or .variant.goldCoverage == "none")) |
+  .questionId' survival-ablation.json
+```
+
+The same entries appear under `checkpoints[].variants[].probeChanges` in
+`eval:survival-matrix` and `checkpoints[].groups[].variants[].probeChanges`
+in `eval:survival-profiles`. Each variant uses its profile's control and
+the report's common set of graded questions. An overflow or missing
+Mnemic grade excludes that question across the comparison.
+
+- `outcome` is the supplied grade. A switch from `incorrect` to `abstain`
+  appears in the list even though both count as misses.
+- `goldCoverage` uses the [checkpoint categories](#explain-a-survival-checkpoint).
+  Two versions citing the same message cover one source. Missing source
+  metadata gives `unknown`. An empty selection or an empty read-time replay
+  gives `none`. With replay, only the evidence delivered by replay counts.
+
+Changes within one coverage category stay out of the list when the grade
+also stays the same. Use the question IDs to inspect the original reviews.
+Coverage alone cannot establish the cause of an answer change.
+
 #### Survival resolution
 
 Use a dedicated evaluation database with no background workers. Each run

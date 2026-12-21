@@ -39,6 +39,12 @@ it("uses one eligible set across profiles but computes each effect against its o
   // Only A remains. The default control gets A right and the write control gets it wrong.
   boost.grades[0]!.outcome = "incorrect";
   write.grades[0]!.outcome = "abstain";
+  Object.assign(write.pair.rows[0]!.mnemic, {
+    beliefVersionIds: [uuid(50001)],
+    sourceEvidenceIds: ["database-s7-message"],
+    retrievalAbstained: false,
+  });
+  boost.grades[4]!.outcome = "abstain"; // Excluded because the read arm overflowed.
   baseline.grades.splice(2, 1);
   read.grades.splice(4, 1);
   Object.assign(read.pair.rows[2]!.mnemic, { status: "context-overflow", inputTokens: 51 });
@@ -60,14 +66,36 @@ it("uses one eligible set across profiles but computes each effect against its o
         profile: "default",
         controlCorrect: 1,
         variants: [
-          { flag: "read_time_reinforcement", losses: [a!.id], contributionPercentagePoints: -100 },
+          {
+            flag: "read_time_reinforcement",
+            losses: [a!.id],
+            contributionPercentagePoints: -100,
+            probeChanges: [
+              {
+                questionId: a!.id,
+                control: { outcome: "correct", goldCoverage: "none" },
+                variant: { outcome: "incorrect", goldCoverage: "none" },
+              },
+            ],
+          },
         ],
       },
       {
         profile: "rrf-v1",
         controlCorrect: 0,
         variants: [
-          { flag: "read_time_resolution", gains: [a!.id], contributionPercentagePoints: 100 },
+          {
+            flag: "read_time_resolution",
+            gains: [a!.id],
+            contributionPercentagePoints: 100,
+            probeChanges: [
+              {
+                questionId: a!.id,
+                control: { outcome: "abstain", goldCoverage: "complete" },
+                variant: { outcome: "correct", goldCoverage: "none" },
+              },
+            ],
+          },
         ],
       },
     ],
