@@ -1175,6 +1175,116 @@ function measuredArm(data: Graded) {
   };
 }
 
+async function itemizedPair() {
+  const control = await itemizedSubmission();
+  const variant = await itemizedSubmission();
+  toggle(variant, "memory_gate");
+  // The same combined receipt can hide opposite changes in the two stages.
+  const { answers, memory } = variant.mnemicUsageBreakdown;
+  answers.totalTokens = "9007199254740992";
+  answers.estimatedCost.amount = "1.000000000000";
+  memory.calls++;
+  memory.totalTokens = "3";
+  memory.estimatedCost.amount = "0.000000000000";
+  return { control, variant };
+}
+
+it("separates offsetting usage changes and reverses their signs with the control", async () => {
+  const { control, variant } = await itemizedPair();
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report.control.mnemicUsageBreakdown).toEqual(control.mnemicUsageBreakdown);
+  expect(report.variant.mnemicUsageBreakdown).toEqual(variant.mnemicUsageBreakdown);
+  const usd = (amount: string) => ({ currency: "USD", amount });
+  expect(report.usageDelta).toEqual({ totalTokens: "0", estimatedCost: usd("0.000000000000") });
+  expect(report.usageDeltaByStage).toEqual({
+    answers: { calls: 0, totalTokens: "-1", estimatedCost: usd("0.000000000001") },
+    memory: { calls: 1, totalTokens: "1", estimatedCost: usd("-0.000000000001") },
+  });
+  const reverse = compareMemoryBenchmarkAblation({ control: variant, variant: control });
+  expect(reverse.usageDeltaByStage).toEqual({
+    answers: { calls: 0, totalTokens: "1", estimatedCost: usd("-0.000000000001") },
+    memory: { calls: -1, totalTokens: "-1", estimatedCost: usd("0.000000000001") },
+  });
+});
+
+it.each(["changed revision", "no revision"])(
+  "keeps stage counts without comparable prices (%s)",
+  async (reason) => {
+    const pair = await itemizedPair();
+    if (reason === "changed revision") pair.variant.pricingRevision = "b".repeat(64);
+    else
+      for (const arm of [pair.control, pair.variant]) {
+        Object.assign(arm, { pricingRevision: null });
+        Object.assign(arm.mnemicUsageBreakdown.memory, { estimatedCost: null });
+        Object.assign(arm.usage.mnemic, { estimatedCost: null });
+      }
+    expect(compareMemoryBenchmarkAblation(pair).usageDeltaByStage).toEqual({
+      answers: { calls: 0, totalTokens: "-1", estimatedCost: null },
+      memory: { calls: 1, totalTokens: "1", estimatedCost: null },
+    });
+  },
+);
+
+it("compares each known field even when the aggregate has mixed currencies and missing tokens", async () => {
+  const pair = await itemizedPair();
+  const { answers, memory } = pair.variant.mnemicUsageBreakdown;
+  answers.estimatedCost.currency = "EUR";
+  Object.assign(memory, { totalTokens: null });
+  Object.assign(pair.variant.usage.mnemic, { totalTokens: null, estimatedCost: null });
+  const report = compareMemoryBenchmarkAblation(pair);
+  expect(report.usageDelta).toEqual({ totalTokens: null, estimatedCost: null });
+  expect(report.usageDeltaByStage).toEqual({
+    answers: { calls: 0, totalTokens: "-1", estimatedCost: null },
+    memory: {
+      calls: 1,
+      totalTokens: null,
+      estimatedCost: { currency: "USD", amount: "-0.000000000001" },
+    },
+  });
+});
+
+it("keeps the answer delta but never infers memory usage from an incomplete SDK report", async () => {
+  const { control, variant } = await itemizedPair();
+  variant.sdkCoverage = "incomplete";
+  Object.assign(variant.mnemicUsageBreakdown, { memory: null });
+  Object.assign(variant.usage.mnemic, { totalTokens: null, estimatedCost: null });
+  for (const pair of [
+    { control, variant },
+    { control: variant, variant: control },
+  ]) {
+    expect(compareMemoryBenchmarkAblation(pair).usageDeltaByStage).toEqual({
+      answers: expect.objectContaining({
+        calls: 0,
+        totalTokens: pair.control === control ? "-1" : "1",
+      }),
+      memory: null,
+    });
+  }
+});
+
+it("keeps one itemized arm without reconstructing a breakdown for an older measured file", async () => {
+  const { control, variant } = await itemizedPair();
+  Reflect.deleteProperty(variant, "mnemicUsageBreakdown");
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  expect(report.control.mnemicUsageBreakdown).toEqual(control.mnemicUsageBreakdown);
+  expect(report.variant).not.toHaveProperty("mnemicUsageBreakdown");
+  expect(report).not.toHaveProperty("usageDeltaByStage");
+  expect(report.usageDelta?.totalTokens).toBe("0");
+});
+
+it("uses each retrieval profile's own stage counts in the matrix", async () => {
+  const { control, variant } = await itemizedPair();
+  const { write, read } = await matrixArms();
+  const other = { ...structuredClone(control), run: write.run, review: write.review };
+  other.mnemicUsageBreakdown.memory.calls = 9;
+  const replay = { ...variant, ...read };
+  const { groups } = await compareMemoryBenchmarkMatrix([other, control, replay, variant]);
+  expect(groups.map((group) => group.control.mnemicUsageBreakdown?.memory?.calls)).toEqual([5, 9]);
+  expect(groups.map((group) => group.variants[0]?.usageDeltaByStage?.memory?.calls)).toEqual([
+    1, -3,
+  ]);
+});
+
 it("keeps the measured side of a mixed pair without inferring coverage from standalone usage", async () => {
   const pair = await ablation();
   const control = measuredArm(pair.control);

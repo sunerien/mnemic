@@ -1042,6 +1042,21 @@ Standalone usage alone cannot establish this comparison. Keep provider,
 adapter prices and runtime settings fixed separately. The offline command
 cannot verify those settings or establish causality from a single pair.
 
+#### Locate changes in token usage and cost
+
+Each arm retains its [`mnemicUsageBreakdown`](#measure-usage-during-the-run)
+when supplied. If both arms include it, `usageDeltaByStage` shows the
+change in calls, tokens and estimated cost for `answers` and `memory`.
+Each difference is variant minus control, using the same pricing checks
+as `usageDelta`. For example, skipping 100 query embeddings at three
+tokens each saves 300 memory tokens even if answer usage stays flat.
+The combined `usageDelta` still covers the whole run.
+
+If either SDK report is incomplete, `usageDeltaByStage.memory` is null.
+You can still compare the answers. Missing tokens and incompatible
+prices affect only the corresponding fields in each stage. An older
+file without a breakdown leaves `usageDeltaByStage` absent.
+
 #### Compare answers across corrections
 
 Inspect `correctionPairs` in `eval:benchmark-ablation` or
@@ -1203,8 +1218,9 @@ appear only once across the report. To cover all eight supported switches,
 use seven default variants, one read-time variant and the two controls.
 
 Each group lists its control once. Each variant retains the six paired
-metrics, signed effects and, for measured pairs, the `usageDelta` against
-that profile's control. Compare effects within their profile. Do not add
+metrics and signed effects. Measured pairs compare `usageDelta` and,
+when available, `usageDeltaByStage` against that profile's control.
+Compare effects within their profile. Do not add
 effects or count the shared control's usage once per variant.
 `missingFlags` lists supported switches absent from
 the input. `unsupportedFlags` lists switches this runner cannot evaluate
