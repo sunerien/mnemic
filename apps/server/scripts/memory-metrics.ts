@@ -91,22 +91,34 @@ function hasStaleFact(probe: Grade) {
   return probe.staleFactIds.some((id) => probe.recalledFactIds.includes(id));
 }
 
-export function analyzeCorrectionPairs(pairs: readonly { before: Grade; after: Grade }[]) {
+export function analyzeCorrectionPairs(
+  pairs: readonly { before: string; after: string }[],
+  grades: ReadonlyMap<string, Grade>,
+) {
+  const outcomes = new Map<
+    string,
+    { correctBefore: boolean; correctAfter: boolean; exposed: boolean }
+  >();
   const bothCorrectIds: string[] = [];
   const beforeOnlyCorrectIds: string[] = [];
   const afterOnlyCorrectIds: string[] = [];
   const neitherCorrectIds: string[] = [];
   const staleAfterIds: string[] = [];
-  for (const { before, after } of pairs) {
+  for (const pair of pairs) {
+    const before = grades.get(pair.before)!;
+    const after = grades.get(pair.after)!;
+    const correctBefore = before.observed === "correct";
     const correctAfter = after.observed === "correct";
-    if (before.observed === "correct") {
+    const exposed = hasStaleFact(after);
+    outcomes.set(after.id, { correctBefore, correctAfter, exposed });
+    if (correctBefore) {
       (correctAfter ? bothCorrectIds : beforeOnlyCorrectIds).push(after.id);
     } else {
       (correctAfter ? afterOnlyCorrectIds : neitherCorrectIds).push(after.id);
     }
-    if (hasStaleFact(after)) staleAfterIds.push(after.id);
+    if (exposed) staleAfterIds.push(after.id);
   }
-  return {
+  const summary = {
     bothCorrectRate: rate(bothCorrectIds.length, pairs.length),
     bothCorrectIds,
     beforeOnlyCorrectIds,
@@ -115,6 +127,7 @@ export function analyzeCorrectionPairs(pairs: readonly { before: Grade; after: G
     staleExposureRate: rate(staleAfterIds.length, pairs.length),
     staleAfterIds,
   };
+  return { outcomes, summary };
 }
 
 // Synthetic v1 grades are checked against frozen gold before either report calls this.

@@ -1099,6 +1099,19 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
     },
     variant: { callsUsed: 940, usage: usage("1300", "0.001600000100") },
     usageDelta: usage("-300", "-0.000300000000"),
+    correctionPairs: {
+      bothCorrectRate: {
+        control: { numerator: 0, denominator: 20, value: 0 },
+        variant: { numerator: 0, denominator: 20, value: 0 },
+        contributionPercentagePoints: 0,
+      },
+      staleExposureRate: {
+        control: { numerator: 0, denominator: 20, value: 0 },
+        variant: { numerator: 0, denominator: 20, value: 0 },
+        contributionPercentagePoints: 0,
+      },
+      changes: [],
+    },
     postDeletion: {
       abstentionAccuracy: {
         control: { numerator: 20, denominator: 20, value: 1 },
@@ -1145,6 +1158,7 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
             variant: report.variant,
             metrics: report.metrics,
             usageDelta: report.usageDelta,
+            correctionPairs: report.correctionPairs,
             postDeletion: report.postDeletion,
           },
           {
@@ -1152,6 +1166,7 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
             variant: { callsUsed: 1040, usage: report.control.usage },
             usageDelta: usage("0", "0.000000000000"),
             metrics: report.metrics,
+            correctionPairs: report.correctionPairs,
             postDeletion: report.postDeletion,
           },
         ],
