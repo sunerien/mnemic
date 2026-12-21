@@ -42,8 +42,25 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
     (row) => row.method === "mnemic",
   )!;
   const grades = new Map(annotations.questions.map((q) => [q.id, q]));
+  // Compare only graded outcomes against the frozen gold for this question's cutoff.
+  const outcomes = new Map(
+    mnemic.rows.map(({ question: { id, gold } }) => {
+      const { observed, recalledFactIds } = grades.get(id)!;
+      return [
+        id,
+        {
+          observed,
+          correct: observed === (gold.expected === "answer" ? "correct" : "abstain"),
+          goldRecalled: gold.expected === "answer" ? recalledFactIds.includes(gold.factId) : null,
+          staleFacts: gold.staleFactIds.filter((factId) => recalledFactIds.includes(factId)).length,
+          recalledFacts: recalledFactIds.length,
+        },
+      ];
+    }),
+  );
   return {
     settings: benchmarkSettings(draft),
+    outcomes,
     summary: {
       flagsSnapshot: mnemic.mnemicFlagsSnapshot,
       callsUsed: modelCallBudget?.used ?? null,
@@ -115,6 +132,28 @@ function changedOutcomes<T>(control: ReadonlyMap<string, T>, variant: ReadonlyMa
   return changes;
 }
 
+function compareQuestionOutcomes(control: Arm, variant: Arm, variantEnabled: boolean) {
+  let bothCorrect = 0;
+  let bothIncorrect = 0;
+  const enabledOnlyCorrectIds: string[] = [];
+  const disabledOnlyCorrectIds: string[] = [];
+  const [enabled, disabled] = variantEnabled ? [variant, control] : [control, variant];
+  for (const [id, on] of enabled.outcomes) {
+    const off = disabled.outcomes.get(id)!;
+    if (on.correct && off.correct) bothCorrect++;
+    else if (!on.correct && !off.correct) bothIncorrect++;
+    else if (on.correct) enabledOnlyCorrectIds.push(id);
+    else disabledOnlyCorrectIds.push(id);
+  }
+  return {
+    bothCorrect,
+    bothIncorrect,
+    enabledOnlyCorrectIds,
+    disabledOnlyCorrectIds,
+    changes: changedOutcomes(control.outcomes, variant.outcomes),
+  };
+}
+
 function compareArms(control: Arm, variant: Arm) {
   if (!isDeepStrictEqual(control.settings, variant.settings)) {
     throw Error("MISMATCHED_BENCHMARK_SETTINGS");
@@ -155,6 +194,7 @@ function compareArms(control: Arm, variant: Arm) {
     flag,
     variant: variant.summary,
     ...compareUsage(control.summary, variant.summary),
+    questionOutcomes: compareQuestionOutcomes(control, variant, after[flag]),
     temporalPairs: {
       bothCorrectRate: rateEffect(
         control.temporal.summary.bothCorrectRate,

@@ -1222,6 +1222,13 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
   expect(report.settings.questionIds).toHaveLength(100);
   expect(report).toMatchObject({
     flag: "retrieval_vector",
+    questionOutcomes: {
+      bothCorrect: 40,
+      bothIncorrect: 60,
+      enabledOnlyCorrectIds: [],
+      disabledOnlyCorrectIds: [],
+      changes: [],
+    },
     control: {
       callsUsed: 1040,
       usage: usage("1600", "0.001900000100"),
@@ -1295,6 +1302,7 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
           {
             flag: "retrieval_vector",
             variant: report.variant,
+            questionOutcomes: report.questionOutcomes,
             metrics: report.metrics,
             usageDelta: report.usageDelta,
             usageDeltaByStage: report.usageDeltaByStage,
@@ -1305,6 +1313,7 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
           {
             flag: "retrieval_keyword",
             variant: { callsUsed: 1040, usage: report.control.usage },
+            questionOutcomes: report.questionOutcomes,
             usageDelta: usage("0", "0.000000000000"),
             usageDeltaByStage: {
               answers: { calls: 0, ...usage("0", "0.000000000000") },
