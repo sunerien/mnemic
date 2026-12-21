@@ -39,6 +39,9 @@ it("measures enabled minus disabled on the same questions for every switch", asy
   gate[1]!.grades.splice(2, 1);
   // A missing vector grade must not remove F from the Mnemic comparison.
   control[1]!.grades.splice(5, 1);
+  // Gate has a coverage change on D, but entity has no grade for D.
+  gate[1]!.pair.rows[0]!.mnemic.beliefVersionIds = [uuid(900)];
+  gate[1]!.pair.rows[0]!.mnemic.sourceEvidenceIds = ["package-manager-s7-message"];
   const report = await compareSurvivalMatrix([control, gate, entity]);
   expect(report.settings).toMatchObject({ datasetId, seed: 12, topK: 3, inputTokenBudget: 50 });
   expect(report.control.totalModelCalls).toBe("2201");
@@ -73,6 +76,13 @@ it("measures enabled minus disabled on the same questions for every switch", asy
         variantCorrect: 3,
         gains: [a],
         losses: [],
+        probeChanges: [
+          {
+            questionId: a,
+            control: { outcome: "incorrect", goldCoverage: "none" },
+            variant: { outcome: "correct", goldCoverage: "none" },
+          },
+        ],
         deltaPercentagePoints: 100 / 3,
         contributionPercentagePoints: 100 / 3,
       },
@@ -81,6 +91,13 @@ it("measures enabled minus disabled on the same questions for every switch", asy
         variantCorrect: 1,
         gains: [],
         losses: [b],
+        probeChanges: [
+          {
+            questionId: b,
+            control: { outcome: "correct", goldCoverage: "none" },
+            variant: { outcome: "abstain", goldCoverage: "none" },
+          },
+        ],
         deltaPercentagePoints: -100 / 3,
         contributionPercentagePoints: 100 / 3,
       },
@@ -106,6 +123,7 @@ it("returns null without common grades and keeps negative and zero effects disti
         variantAccuracyPercent: null,
         deltaPercentagePoints: null,
         contributionPercentagePoints: null,
+        probeChanges: [],
       },
     ],
   });

@@ -2,18 +2,20 @@ import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import {
   compareExposure,
+  compareSurvivalProbes,
   supportedSurvivalFlags,
   survivalAblationFlag,
   survivalExposure,
 } from "./survival-ablation.js";
 import { createMatchedBatchReader, survivalUsageDelta } from "./survival-batch.js";
-import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
+import { summarizeSurvivalProbes, validateGradedSurvivalPair } from "./survival-pair-scoring.js";
 
 const flags = FeatureFlagsSchema.keyof().options;
 
 function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unknown) {
   const { settings, metadata, submission, metering } = read(Array.isArray(input) ? input : [input]);
-  const { outcomes, checkpoints, probes, pair } = validateGradedSurvivalPair(submission);
+  const validated = validateGradedSurvivalPair(submission);
+  const { checkpoints, probes, pair } = validated;
   // Do not keep answers, evidence or the parsed submission while reading the next line.
   const probesByCheckpoint = checkpoints.map((checkpoint) => ({
     checkpoint,
@@ -24,7 +26,7 @@ function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unkno
     metadata,
     metering,
     probesByCheckpoint,
-    grades: outcomes.mnemic,
+    grades: summarizeSurvivalProbes(validated),
     exposure: survivalExposure(pair.rows),
   };
 }
@@ -49,8 +51,8 @@ function selectCheckpoint({ checkpoint, ids }: Arm["probesByCheckpoint"][number]
     const ungraded: string[] = [];
     const contextOverflow: string[] = [];
     for (const { flag, grades } of arms) {
-      const outcome = grades.get(questionId);
-      if (outcome === undefined) ungraded.push(flag);
+      const outcome = grades.get(questionId)!.outcome;
+      if (outcome === "ungraded") ungraded.push(flag);
       if (outcome === "context-overflow") contextOverflow.push(flag);
     }
     if (ungraded.length || contextOverflow.length)
@@ -69,14 +71,18 @@ function selectCheckpoint({ checkpoint, ids }: Arm["probesByCheckpoint"][number]
 function scoreGroup({ control, variants }: Group, includedIds: string[]) {
   const n = includedIds.length;
   const percent = (count: number) => (n === 0 ? null : (100 * count) / n);
-  const correct = (id: string) => control.grades.get(id) === "correct";
-  const controlCorrect = includedIds.filter(correct).length;
+  const controlCorrect = includedIds.filter(
+    (id) => control.grades.get(id)!.outcome === "correct",
+  ).length;
   return {
     controlCorrect,
     controlAccuracyPercent: percent(controlCorrect),
     variants: variants.map(({ flag, metadata, grades }) => {
-      const gains = includedIds.filter((id) => !correct(id) && grades.get(id) === "correct");
-      const losses = includedIds.filter((id) => correct(id) && grades.get(id) !== "correct");
+      const { gains, losses, probeChanges } = compareSurvivalProbes(
+        includedIds,
+        control.grades,
+        grades,
+      );
       const delta = gains.length - losses.length;
       const variantCorrect = controlCorrect + delta;
       return {
@@ -89,6 +95,7 @@ function scoreGroup({ control, variants }: Group, includedIds: string[]) {
         ),
         gains,
         losses,
+        probeChanges,
       };
     }),
   };

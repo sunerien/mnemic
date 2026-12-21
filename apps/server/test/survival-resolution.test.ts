@@ -106,6 +106,48 @@ it("uses replayed evidence for both endpoints of a lost current-choice answer", 
   ]);
 });
 
+it("compares delivered replay coverage across single, batch and matrix arms", async () => {
+  const control = arm(false);
+  const variant = arm(true);
+  const first = variant.pair.rows[0]!.questionId;
+  const changed = variant.pair.rows[7]!.questionId;
+  const current = variant.pair.rows[8]!.questionId;
+  variant.grades[0]!.outcome = "correct";
+  const pair = compareSurvivalAblation({ control, variant });
+  const batch = compareSurvivalAblation({ control: [control], variant: [variant] });
+  const matrix = await compareSurvivalMatrix([control, variant]);
+  // The anchor matches session 7, but replay delivers session 25.
+  const expected = [
+    [
+      {
+        questionId: first,
+        control: { outcome: "incorrect", goldCoverage: "none" },
+        variant: { outcome: "correct", goldCoverage: "none" },
+      },
+    ],
+    [],
+    [
+      {
+        questionId: changed,
+        control: { outcome: "incorrect", goldCoverage: "partial" },
+        variant: { outcome: "incorrect", goldCoverage: "none" },
+      },
+      {
+        questionId: current,
+        control: { outcome: "incorrect", goldCoverage: "complete" },
+        variant: { outcome: "incorrect", goldCoverage: "none" },
+      },
+    ],
+  ];
+  for (const report of [pair, batch]) {
+    expect(report.checkpoints.map((row) => row.probeChanges)).toEqual(expected);
+  }
+  expect(matrix.checkpoints.map((row) => row.variants[0]!.probeChanges)).toEqual(expected);
+  expect(JSON.stringify([pair, batch, matrix])).not.toMatch(
+    /01956fd4|database-s\d+-message|private-answer/,
+  );
+});
+
 it("compares single and batched experiments and scopes the matrix to a common ranking profile", async () => {
   const control = [arm(false), arm(false, 1)];
   const variant = [arm(true), arm(true, 1)];

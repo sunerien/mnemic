@@ -382,6 +382,16 @@ function coverageOf(review: ProbeReviews[number], method: ReviewMethod) {
   return selectedGoldEvidenceIds.length === review.goldEvidenceIds.length ? "complete" : "partial";
 }
 
+// Keep only the grade and coverage class between arms, including legacy unknown coverage.
+export function summarizeSurvivalProbes(validated: ReturnType<typeof validateGradedSurvivalPair>) {
+  return new Map(
+    reviewProbes(validated).map((review) => [
+      review.questionId,
+      { outcome: review.mnemic.outcome, goldCoverage: coverageOf(review, "mnemic") },
+    ]),
+  );
+}
+
 // Count each method's graded misses even if its counterpart could not be graded.
 function missedQuestions(reviews: ProbeReviews, method: ReviewMethod) {
   const groups: Record<ReturnType<typeof coverageOf>, string[]> = {

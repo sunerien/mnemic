@@ -3,7 +3,7 @@ import { z } from "zod";
 import { selectionExposure } from "./memory-run-comparison.js";
 import { createMatchedBatchReader, summarizeUsage, survivalUsageDelta } from "./survival-batch.js";
 import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
-import { validateGradedSurvivalPair } from "./survival-pair-scoring.js";
+import { summarizeSurvivalProbes, validateGradedSurvivalPair } from "./survival-pair-scoring.js";
 
 const inputSchema = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
 const matchedFields = [
@@ -79,6 +79,26 @@ export function compareExposure(
   return { selectionExposure: { control, variant } };
 }
 
+// The caller chooses the common graded population across all arms in the report.
+export function compareSurvivalProbes(
+  includedIds: readonly string[],
+  control: ReturnType<typeof summarizeSurvivalProbes>,
+  variant: ReturnType<typeof summarizeSurvivalProbes>,
+) {
+  const gains: string[] = [];
+  const losses: string[] = [];
+  const probeChanges = [];
+  for (const questionId of includedIds) {
+    const before = control.get(questionId)!;
+    const after = variant.get(questionId)!;
+    if (before.outcome !== "correct" && after.outcome === "correct") gains.push(questionId);
+    if (before.outcome === "correct" && after.outcome !== "correct") losses.push(questionId);
+    if (before.outcome !== after.outcome || before.goldCoverage !== after.goldCoverage)
+      probeChanges.push({ questionId, control: before, variant: after });
+  }
+  return { gains, losses, probeChanges };
+}
+
 export function compareSurvivalAblation(input: unknown) {
   const parsed = inputSchema.parse(input);
   const read = createMatchedBatchReader();
@@ -114,19 +134,19 @@ export function compareSurvivalAblation(input: unknown) {
     read([parsed.variant]);
   }
 
+  const controlProbes = summarizeSurvivalProbes(control);
+  const variantProbes = summarizeSurvivalProbes(variant);
   const checkpoints = control.checkpoints.map((checkpoint) => {
     const questions = probes.filter(({ question }) => question.checkpoint === checkpoint);
-    const gains: string[] = [];
-    const losses: string[] = [];
+    const includedIds: string[] = [];
     const excluded = [];
-    let jointlyGradedQuestions = 0;
     let controlCorrect = 0;
     let variantCorrect = 0;
     for (const {
       question: { id },
     } of questions) {
-      const before = control.outcomes.mnemic.get(id) ?? "ungraded";
-      const after = variant.outcomes.mnemic.get(id) ?? "ungraded";
+      const before = controlProbes.get(id)!.outcome;
+      const after = variantProbes.get(id)!.outcome;
       if (
         before === "ungraded" ||
         after === "ungraded" ||
@@ -136,12 +156,11 @@ export function compareSurvivalAblation(input: unknown) {
         excluded.push({ questionId: id, control: before, variant: after });
         continue;
       }
-      jointlyGradedQuestions++;
+      includedIds.push(id);
       if (before === "correct") controlCorrect++;
       if (after === "correct") variantCorrect++;
-      if (before !== "correct" && after === "correct") gains.push(id);
-      if (before === "correct" && after !== "correct") losses.push(id);
     }
+    const jointlyGradedQuestions = includedIds.length;
     const percentage = (count: number) =>
       jointlyGradedQuestions === 0 ? null : (100 * count) / jointlyGradedQuestions;
     return {
@@ -153,8 +172,7 @@ export function compareSurvivalAblation(input: unknown) {
       controlAccuracyPercent: percentage(controlCorrect),
       variantAccuracyPercent: percentage(variantCorrect),
       deltaPercentagePoints: percentage(variantCorrect - controlCorrect),
-      gains,
-      losses,
+      ...compareSurvivalProbes(includedIds, controlProbes, variantProbes),
       excluded,
     };
   });
