@@ -1,7 +1,9 @@
+import type { z } from "zod";
 import { scoreMemoryQuestionMetrics } from "./memory-metrics.js";
-import { prepareMemoryComparison } from "./memory-run-comparison.js";
+import { prepareMemoryComparison, type usageBreakdownSchema } from "./memory-run-comparison.js";
 
 type Prepared = ReturnType<typeof prepareMemoryComparison>;
+type Breakdown = z.infer<typeof usageBreakdownSchema>;
 type Comparison = Prepared["comparison"];
 type Row = Comparison["rows"][number];
 type Status = "pass" | "fail" | "insufficient-data";
@@ -169,7 +171,22 @@ function assessQuality({ comparison: report, byMethod }: Prepared, regime: "fits
   };
 }
 
-function assessTokens(rows: readonly Row[]) {
+// Allocate the cap to answers first to show whether reducing memory work
+// alone could close the gap with answer usage held fixed.
+function stageDiagnostics(maximum: bigint, breakdown?: Breakdown) {
+  if (breakdown?.answers.totalTokens == null || breakdown.memory?.totalTokens == null) return;
+  const answers = BigInt(breakdown.answers.totalTokens);
+  const memory = BigInt(breakdown.memory.totalTokens);
+  const allowance = maximum > answers ? maximum - answers : 0n;
+  return {
+    answerExcessTokens: (answers > maximum ? answers - maximum : 0n).toString(),
+    memoryAllowanceTokens: allowance.toString(),
+    memoryExcessTokens: (memory > allowance ? memory - allowance : 0n).toString(),
+    unusedTokens: (allowance > memory ? allowance - memory : 0n).toString(),
+  };
+}
+
+function assessTokens(rows: readonly Row[], breakdown?: Breakdown) {
   const mnemicTotalTokens = rows.find(({ method }) => method === "mnemic")!.totalTokens;
   const fullContextTotalTokens = rows.find(({ method }) => method === "full-context")!.totalTokens;
   const base = { maximumSharePercent: 50, mnemicTotalTokens, fullContextTotalTokens };
@@ -187,11 +204,13 @@ function assessTokens(rows: readonly Row[]) {
   }
   const maximum = BigInt(fullContextTotalTokens) / 2n;
   const excess = BigInt(mnemicTotalTokens) - maximum;
+  const diagnostics = stageDiagnostics(maximum, breakdown);
   return {
     ...base,
     status: excess > 0n ? ("fail" as const) : ("pass" as const),
     maximumTotalTokens: maximum.toString(),
     excessTokens: (excess > 0n ? excess : 0n).toString(),
+    ...(diagnostics && { stageDiagnostics: diagnostics }),
   };
 }
 
@@ -199,7 +218,7 @@ export function assessMemoryScale(input: unknown) {
   return assessPreparedScale(prepareMemoryComparison(input));
 }
 
-export function assessPreparedScale(prepared: Prepared) {
+export function assessPreparedScale(prepared: Prepared, breakdown?: Breakdown) {
   const { comparison } = prepared;
   const { schemaVersion, datasetId, generationModel, seed, questionIds, fullContextOverflow } =
     comparison;
@@ -224,7 +243,7 @@ export function assessPreparedScale(prepared: Prepared) {
 
   const regime = fullContextOverflow ? "overflows" : "fits";
   const quality = assessQuality(prepared, regime);
-  const tokens = regime === "fits" ? assessTokens(comparison.rows) : null;
+  const tokens = regime === "fits" ? assessTokens(comparison.rows, breakdown) : null;
   const checks = tokens ? [quality.status, tokens.status] : [quality.status];
   const status: Status = checks.includes("fail")
     ? "fail"

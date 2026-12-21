@@ -798,6 +798,7 @@ it("reconciles shared prefixes, NOOP decisions, an empty Mem0 cutoff and a skipp
   expect(buildMemoryBenchmarkReport(submission)).toMatchObject({
     callsUsed: 31,
     mnemicUsageBreakdown: { answers: { calls: 2 }, memory: { calls: 5 } },
+    scale: { regime: "mixed", tokens: null },
   });
   submission.mnemicUsageBreakdown!.memory!.calls--;
   expect(() => buildMemoryBenchmarkReport(submission)).toThrow("INCONSISTENT_BENCHMARK_METERING");
@@ -1123,6 +1124,12 @@ it("reports a measured 100-question run with all five baselines and actual Mem0 
       mnemicTotalTokens: "1600",
       fullContextTotalTokens: "100",
       excessTokens: "1550",
+      stageDiagnostics: {
+        answerExcessTokens: "50",
+        memoryAllowanceTokens: "0",
+        memoryExcessTokens: "1500",
+        unusedTokens: "0",
+      },
     },
   });
   expect(result.stdout).not.toMatch(

@@ -605,6 +605,86 @@ it("reconciles exact stage totals without changing the token threshold or compar
   expect(buildMemoryBenchmarkReport(data).mnemicUsageBreakdown).toEqual(mnemicUsageBreakdown);
 });
 
+it.each([
+  // Full context, answers, memory, answer excess, memory allowance, memory excess, unused.
+  ["101", "51", "8", "1", "0", "8", "0"],
+  ["101", "50", "1", "0", "0", "1", "0"],
+  ["101", "42", "9", "0", "8", "1", "0"],
+  ["101", "42", "8", "0", "8", "0", "0"],
+  ["101", "0", "0", "0", "50", "0", "50"],
+  ["1", "1", "0", "1", "0", "0", "0"],
+  ["18014398509481987", "9007199254740992", "2", "0", "1", "1", "0"],
+] as const)(
+  "explains the %s-token baseline with %s answer and %s memory tokens",
+  async (
+    full,
+    answer,
+    memory,
+    answerExcessTokens,
+    memoryAllowanceTokens,
+    memoryExcessTokens,
+    unusedTokens,
+  ) => {
+    const data = await itemizedSubmission();
+    const { mnemicUsageBreakdown, ...legacy } = data;
+    Object.assign(data.usage, { "full-context": { totalTokens: full, estimatedCost: null } });
+    data.usage.mnemic.totalTokens = String(BigInt(answer) + BigInt(memory));
+    mnemicUsageBreakdown.answers.totalTokens = answer;
+    mnemicUsageBreakdown.memory.totalTokens = memory;
+    const original = buildMemoryBenchmarkReport(legacy).scale;
+    expect(original.tokens).not.toHaveProperty("stageDiagnostics");
+    const report = buildMemoryBenchmarkReport(data);
+    expect(report.scale).toEqual({
+      ...original,
+      tokens: {
+        ...original.tokens,
+        stageDiagnostics: {
+          answerExcessTokens,
+          memoryAllowanceTokens,
+          memoryExcessTokens,
+          unusedTokens,
+        },
+      },
+    });
+    expect(report.scale.tokens?.excessTokens).toBe(
+      String(BigInt(answerExcessTokens) + BigInt(memoryExcessTokens)),
+    );
+  },
+);
+
+it("keeps token diagnostics independent of price coverage", async () => {
+  const data = await itemizedSubmission();
+  Object.assign(data.usage, {
+    "full-context": { totalTokens: "18014398509482001", estimatedCost: null },
+  });
+  Object.assign(data.usage.mnemic, { estimatedCost: null });
+  Object.assign(data.mnemicUsageBreakdown.memory, { estimatedCost: null });
+  expect(buildMemoryBenchmarkReport(data).scale.tokens).toMatchObject({
+    status: "pass",
+    stageDiagnostics: { memoryAllowanceTokens: "7", unusedTokens: "5" },
+  });
+});
+
+it.each(["zero baseline", "answers", "memory"] as const)(
+  "omits the split without usable token counts: %s",
+  async (missing) => {
+    const data = await itemizedSubmission();
+    Object.assign(data.usage, {
+      "full-context": {
+        totalTokens: missing === "zero baseline" ? "0" : "100",
+        estimatedCost: null,
+      },
+    });
+    if (missing !== "zero baseline") {
+      Object.assign(data.mnemicUsageBreakdown[missing], { totalTokens: null });
+      Object.assign(data.usage.mnemic, { totalTokens: null });
+    }
+    const { tokens } = buildMemoryBenchmarkReport(data).scale;
+    expect(tokens?.status).toBe("insufficient-data");
+    expect(tokens).not.toHaveProperty("stageDiagnostics");
+  },
+);
+
 it("keeps known answers separate when SDK coverage is incomplete", async () => {
   const data = await measuredSubmission();
   const { answers } = (await itemizedSubmission()).mnemicUsageBreakdown;
@@ -612,6 +692,7 @@ it("keeps known answers separate when SDK coverage is incomplete", async () => {
   const report = buildMemoryBenchmarkReport({ ...data, mnemicUsageBreakdown });
   expect(report.mnemicUsageBreakdown).toEqual(mnemicUsageBreakdown);
   expect(report.scale.tokens?.status).toBe("insufficient-data");
+  expect(report.scale.tokens).not.toHaveProperty("stageDiagnostics");
 });
 
 it.each<[string, (data: Awaited<ReturnType<typeof itemizedSubmission>>) => void]>([

@@ -273,7 +273,7 @@ export function buildMemoryBenchmarkReport(input: unknown) {
     metering,
     ...(mnemicUsageBreakdown && { mnemicUsageBreakdown }),
     comparison: prepared.comparison,
-    scale: assessPreparedScale(prepared),
+    scale: assessPreparedScale(prepared, mnemicUsageBreakdown),
   };
 }
 
