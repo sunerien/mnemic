@@ -224,6 +224,15 @@ Save the whole pair for review. Its `metering.usage` has two entries.
 - `vector-memory` counts adapter embeddings and answers. Both methods
   retain work performed before a context overflow skips generation.
 
+The optional `metering.mnemicUsageBreakdown` separates `answers` from
+`memory` using the [six-method receipt format](#measure-usage-during-the-run).
+Each stage records calls, tokens and estimated cost. The offline reader
+checks the answer count and reconciles the two stages with Mnemic's totals.
+For the call budget it counts one vector query per probe, one embedding
+per visible session through the last selected checkpoint of each project,
+and one generation per answered prompt on each side. The remaining calls
+must match the SDK count when coverage is complete.
+
 The optional server price table determines `metering.pricingRevision`.
 An absent table leaves that field null. If SDK reports are unavailable,
 labels mismatch or call counts fail to reconcile, `metering.sdkCoverage`
@@ -267,6 +276,12 @@ no metering omits `usageTotals` altogether.
   The offline sum treats inputs with more than 128 integer digits as
   unknown for that field. The original receipts stay in `batches`.
 
+When every batch includes a breakdown, `usageTotals.mnemicUsageBreakdown`
+sums each stage once. If any SDK report is incomplete, `memory` is null
+but `answers` stays available. A batch that skipped all answers adds no
+answer calls. If every batch skipped them, answer tokens and cost are
+unknown. Both stages use the same price checks as Mnemic's combined cost.
+
 #### Compare Survival usage
 
 `eval:survival-ablation` reports `usageDelta` at the top level for either
@@ -274,8 +289,8 @@ single runs or batches. In `eval:survival-matrix`, each measured variant
 compares with the same control. Inspect the differences with
 
 ```sh
-jq '{flag, usageDelta}' comparison.json
-jq '.variants[] | {flag, usageDelta}' matrix.json
+jq '{flag, usageDelta, usageDeltaByStage}' comparison.json
+jq '.variants[] | {flag, usageDelta, usageDeltaByStage}' matrix.json
 ```
 
 Both commands subtract the control's Mnemic totals from the variant's.
@@ -289,6 +304,14 @@ Partial batch coverage or incomplete SDK coverage leaves both differences
 null. Otherwise each difference requires two known totals. Estimated cost
 also requires one currency and the same known SDK pricing revision across
 both runs. Keep adapter prices fixed separately.
+
+When both arms supply breakdowns for all batches, `usageDeltaByStage`
+compares `answers` and `memory` separately, also as variant minus control.
+An incomplete SDK report leaves only the memory stage unavailable in
+this comparison. Survival stores aggregate call counts and differences
+as decimal strings to preserve precision across batches. Individual
+receipts retain numeric counts. Legacy files without breakdowns still
+support the original whole-run comparison.
 
 ### Prepare a manual grading draft
 

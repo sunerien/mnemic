@@ -688,6 +688,18 @@ it("meters each Survival method separately including extraction retries, indexin
   expect(pair.metering).toEqual({
     sdkCoverage: "complete",
     pricingRevision: expect.stringMatching(/^[0-9a-f]{64}$/),
+    mnemicUsageBreakdown: {
+      answers: {
+        calls: 1,
+        totalTokens: "9007199254740993",
+        estimatedCost: { currency: "USD", amount: "0.000000000001" },
+      },
+      memory: {
+        calls: 53,
+        totalTokens: "771",
+        estimatedCost: { currency: "USD", amount: "0.001026000000" },
+      },
+    },
     usage: {
       mnemic: {
         totalTokens: "9007199254741764",
@@ -718,6 +730,10 @@ it("counts each replay project once across repeated probes and retains embedding
   expect(models.embedding).toHaveBeenCalledTimes(3);
   expect(model.embed).toHaveBeenCalledTimes(103);
   expect(model.answer).not.toHaveBeenCalled();
+  expect(prepareSurvivalReview(pair).pair.metering?.mnemicUsageBreakdown).toEqual({
+    answers: { calls: 0, totalTokens: null, estimatedCost: null },
+    memory: { calls: 103, ...pair.metering.usage.mnemic },
+  });
   expect(pair.metering.usage).toEqual({
     mnemic: { totalTokens: "1509", estimatedCost: { currency: "USD", amount: "0.002009000000" } },
     "vector-memory": {
@@ -742,6 +758,14 @@ it("keeps token totals when SDK prices are missing and vector currencies differ"
   expect(pair.metering).toEqual({
     sdkCoverage: "complete",
     pricingRevision: null,
+    mnemicUsageBreakdown: {
+      answers: {
+        calls: 1,
+        totalTokens: "9007199254740993",
+        estimatedCost: { currency: "USD", amount: "0.000000000001" },
+      },
+      memory: { calls: 50, totalTokens: "750", estimatedCost: null },
+    },
     usage: {
       mnemic: { totalTokens: "9007199254741743", estimatedCost: null },
       "vector-memory": { totalTokens: "9007199254741093", estimatedCost: null },
@@ -787,6 +811,10 @@ it.each(["missing row", "wrong label"])(
     );
     expect(pair.metering).toMatchObject({
       sdkCoverage: "incomplete",
+      mnemicUsageBreakdown: {
+        answers: { calls: 1, totalTokens: "9007199254740993" },
+        memory: null,
+      },
       usage: {
         mnemic: { totalTokens: null, estimatedCost: null },
         "vector-memory": { totalTokens: "9007199254741095" },
@@ -1046,6 +1074,18 @@ it("measures the saved query embedding across two ungraded Survival runs", async
   expect(report.checkpoints[0]?.jointlyGradedQuestions).toBe(0);
   expect(report).toMatchObject({
     flag: "retrieval_vector",
+    usageDeltaByStage: {
+      answers: {
+        calls: "0",
+        totalTokens: "0",
+        estimatedCost: { currency: "USD", amount: "0.000000000000" },
+      },
+      memory: {
+        calls: "-1",
+        totalTokens: "-3",
+        estimatedCost: { currency: "USD", amount: "-0.000003000000" },
+      },
+    },
     usageDelta: {
       totalTokens: "-3",
       estimatedCost: { currency: "USD", amount: "-0.000003000000" },
@@ -1088,6 +1128,18 @@ it("round trips measured pairs through the review and score commands without exp
     usageTotals: {
       measuredBatches: 2,
       sdkCompleteBatches: 2,
+      mnemicUsageBreakdown: {
+        answers: {
+          calls: "2",
+          totalTokens: "18014398509481986",
+          estimatedCost: { currency: "USD", amount: "0.000000000002" },
+        },
+        memory: {
+          calls: "102",
+          totalTokens: "1506",
+          estimatedCost: { currency: "USD", amount: "0.002006000000" },
+        },
+      },
       mnemic: {
         totalTokens: "18014398509483492",
         estimatedCost: { currency: "USD", amount: "0.002006000002" },

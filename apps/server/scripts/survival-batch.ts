@@ -7,12 +7,33 @@ import {
 } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import {
+  checkSurvivalUsage,
   replayScope,
   scoreSurvivalPair,
   survivalSubmissionSchema,
 } from "./survival-pair-scoring.js";
 
 type Metering = z.infer<typeof survivalSubmissionSchema>["pair"]["metering"];
+
+function sumStages(receipts: Metering[], samePrices: boolean) {
+  const stages = receipts.map((receipt) => receipt?.mnemicUsageBreakdown);
+  if (stages.some((stage) => !stage)) return {};
+
+  function sum(key: "answers" | "memory") {
+    const usage = createUsageAccumulator();
+    let calls = 0n;
+    for (const stage of stages) {
+      const row = stage?.[key];
+      if (!row) return null;
+      // Overflow can skip all answers in a batch. Only actual calls need receipts.
+      if (!row.calls) continue;
+      calls += BigInt(row.calls);
+      usage.add(boundedUsage(row, samePrices));
+    }
+    return { calls: calls.toString(), ...usage.summary() };
+  }
+  return { mnemicUsageBreakdown: { answers: sum("answers"), memory: sum("memory") } };
+}
 
 export function summarizeUsage(receipts: Metering[]) {
   const measured = receipts.filter((receipt) => receipt !== undefined);
@@ -35,6 +56,7 @@ export function summarizeUsage(receipts: Metering[]) {
       sdkCompleteBatches: measured.filter((r) => r.sdkCoverage === "complete").length,
       mnemic: sum("mnemic"),
       "vector-memory": sum("vector-memory"),
+      ...sumStages(receipts, samePrices),
     },
   };
 }
@@ -43,12 +65,27 @@ type ArmUsage = ReturnType<typeof summarizeUsage>;
 
 export function survivalUsageDelta(control: ArmUsage, variant: ArmUsage) {
   if (!control || !variant) return {};
+  const samePrices =
+    control.pricingRevision !== null && control.pricingRevision === variant.pricingRevision;
+  const usageDelta = usageTotalsDifference(control.usage.mnemic, variant.usage.mnemic, samePrices);
+  const before = control.usage.mnemicUsageBreakdown;
+  const after = variant.usage.mnemicUsageBreakdown;
+  if (!before || !after) return { usageDelta };
+
+  type Stage = typeof before.answers;
+  function difference(a: Stage, b: Stage) {
+    if (!a || !b) return null;
+    return {
+      calls: (BigInt(b.calls) - BigInt(a.calls)).toString(),
+      ...usageTotalsDifference(a, b, samePrices),
+    };
+  }
   return {
-    usageDelta: usageTotalsDifference(
-      control.usage.mnemic,
-      variant.usage.mnemic,
-      control.pricingRevision !== null && control.pricingRevision === variant.pricingRevision,
-    ),
+    usageDelta,
+    usageDeltaByStage: {
+      answers: difference(before.answers, after.answers),
+      memory: difference(before.memory, after.memory),
+    },
   };
 }
 
@@ -60,6 +97,7 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
   const parts = input
     .map((value: unknown) => {
       const { pair, grades } = survivalSubmissionSchema.parse(value);
+      checkSurvivalUsage(pair, projects);
       const { rows, mnemicFlagsSnapshot, modelCallBudget, metering, ...settings } = pair;
       if (!mnemicFlagsSnapshot) throw Error("MISSING_SURVIVAL_FLAGS_SNAPSHOT");
       const selected = new Map(rows.map((row) => [row.questionId, row]));

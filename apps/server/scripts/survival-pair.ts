@@ -43,7 +43,7 @@ export async function runMeasuredSurvivalPair(
     meter.modelFor("vector-memory"),
     budget,
   );
-  const { usage, pricingRevision, sdkCoverage } = await meter.finish(
+  const { usage, pricingRevision, sdkCoverage, mnemicUsageBreakdown } = await meter.finish(
     replay,
     {
       rows: pair.rows.map((row) => row.mnemic),
@@ -58,6 +58,7 @@ export async function runMeasuredSurvivalPair(
     metering: {
       pricingRevision,
       sdkCoverage,
+      ...(mnemicUsageBreakdown && { mnemicUsageBreakdown }),
       usage: { mnemic: usage.mnemic!, "vector-memory": usage["vector-memory"]! },
     },
   };

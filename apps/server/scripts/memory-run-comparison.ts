@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import {
@@ -30,6 +31,30 @@ export const runUsageSchema = z
   .strict();
 
 type Usage = z.infer<typeof runUsageSchema>;
+
+const stageUsage = runUsageSchema
+  .extend({ calls: z.number().int().nonnegative().safe() })
+  .refine(canSumUsage)
+  .refine((row) => row.calls > 0 || (row.totalTokens === null && row.estimatedCost === null));
+
+export const usageBreakdownSchema = z
+  .object({ answers: stageUsage, memory: stageUsage.nullable() })
+  .strict();
+
+export function matchesUsageBreakdown(
+  { answers, memory }: z.infer<typeof usageBreakdownSchema>,
+  total: Usage,
+  coverage: "complete" | "incomplete",
+  pricingRevision: string | null,
+) {
+  if (!memory)
+    return coverage === "incomplete" && total.totalTokens === null && total.estimatedCost === null;
+  if (coverage !== "complete" || (memory.estimatedCost && !pricingRevision)) return false;
+  const combined = createUsageAccumulator();
+  if (answers.calls) combined.add(answers);
+  if (memory.calls) combined.add(memory);
+  return isDeepStrictEqual(combined.summary(), total);
+}
 
 // A correction can replace the version of the same belief. Count repeats by version.
 export function selectionExposure(rows: { beliefVersionIds: string[] }[]) {

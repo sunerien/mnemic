@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
-import { runUsageSchema } from "./memory-run-comparison.js";
+import {
+  matchesUsageBreakdown,
+  runUsageSchema,
+  usageBreakdownSchema,
+} from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreMemorySurvival } from "./memory-survival-scoring.js";
 import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
@@ -27,6 +31,7 @@ const meteringSchema = z
       .nullable(),
     sdkCoverage: z.enum(["complete", "incomplete"]),
     usage: z.object({ mnemic: runUsageSchema, "vector-memory": runUsageSchema }).strict(),
+    mnemicUsageBreakdown: usageBreakdownSchema.optional(),
   })
   .strict()
   .refine(
@@ -145,9 +150,41 @@ function selectedEvidence(
   return evidenceIds;
 }
 
+// Check each original receipt before batch assembly drops the per-run budget.
+export function checkSurvivalUsage(
+  { metering, modelCallBudget, rows }: z.infer<typeof pairSchema>,
+  projects: ReturnType<typeof buildMemorySurvivalDataset>["projects"],
+) {
+  if (!metering?.mnemicUsageBreakdown) return;
+  const { mnemicUsageBreakdown, usage, sdkCoverage, pricingRevision } = metering;
+  const { answers, memory } = mnemicUsageBreakdown;
+  const selected = new Set(rows.map((row) => row.questionId));
+  // The vector baseline embeds each visible session once, even across repeated probes.
+  const sessions = projects.reduce(
+    (count, project) =>
+      count +
+      Math.max(0, ...project.questions.filter((q) => selected.has(q.id)).map((q) => q.checkpoint)),
+    0,
+  );
+  const vectorCalls =
+    sessions + rows.length + rows.filter((row) => row.vectorMemory.status === "answered").length;
+  if (
+    !modelCallBudget ||
+    answers.calls !== rows.filter((row) => row.mnemic.status === "answered").length ||
+    !matchesUsageBreakdown(mnemicUsageBreakdown, usage.mnemic, sdkCoverage, pricingRevision)
+  )
+    throw Error("INCONSISTENT_SURVIVAL_METERING");
+
+  const sdkCalls = modelCallBudget.used - vectorCalls - answers.calls;
+  // Survival v1 has one extraction per session, plus retries and optional embeddings.
+  if (sdkCalls < sessions || (memory && memory.calls !== sdkCalls))
+    throw Error("INCONSISTENT_SURVIVAL_METERING");
+}
+
 function validatePair(pair: z.infer<typeof pairSchema>) {
   const dataset = buildMemorySurvivalDataset();
   if (pair.datasetId !== dataset.datasetId) throw Error("UNKNOWN_SURVIVAL_DATASET");
+  checkSurvivalUsage(pair, dataset.projects);
 
   const flags = pair.mnemicFlagsSnapshot?.flags;
   if (
