@@ -4,6 +4,7 @@ import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import {
   analyzeCorrectionPairs,
   analyzePostDeletion,
+  analyzeTemporalPairs,
   memoryMetricAnnotationSchema,
   scoreMemoryMetricRun,
   scoreMemoryQuestionMetrics,
@@ -228,7 +229,25 @@ export function validateMemoryComparison(input: unknown) {
       },
     ];
   });
-  return { bundle, byMethod, overflowIds, questions, pairs };
+  // Match by evidence cutoff. Both conflict questions ask about the same date.
+  const temporalPairs = benchmark.projects.flatMap((project) => {
+    const historical = project.questions.find((q) => q.kind === "temporal");
+    if (!historical || !reference.has(historical.id)) return [];
+    const recent = project.questions
+      .filter((q) => q.kind === "conflict")
+      .find((q) => q.untilSessionId === historical.untilSessionId);
+    if (!recent || !reference.has(recent.id)) return [];
+    return [
+      {
+        historical: historical.id,
+        recent: recent.id,
+        historicalFactId: historical.gold.factId,
+        recentFactId: recent.gold.factId,
+        overflow: overflowIds.has(historical.id) || overflowIds.has(recent.id),
+      },
+    ];
+  });
+  return { bundle, byMethod, overflowIds, questions, pairs, temporalPairs };
 }
 
 export function compareMemoryRuns(input: unknown) {
@@ -237,7 +256,8 @@ export function compareMemoryRuns(input: unknown) {
 
 // Keep the validated annotations available for scale diagnostics without serializing them.
 export function prepareMemoryComparison(input: unknown) {
-  const { bundle, byMethod, overflowIds, questions, pairs } = validateMemoryComparison(input);
+  const { bundle, byMethod, overflowIds, questions, pairs, temporalPairs } =
+    validateMemoryComparison(input);
   const { runs: _runs, fullContextOverflowQuestionIds: _overflow, ...metadata } = bundle;
   const fitting = questions.filter(({ id }) => !overflowIds.has(id));
   const overflowing = questions.filter(({ id }) => overflowIds.has(id));
@@ -249,16 +269,19 @@ export function prepareMemoryComparison(input: unknown) {
     overflow: boolean,
   ) {
     const selected = pairs.filter((pair) => pair.overflow === overflow);
+    const dates = temporalPairs.filter((pair) => pair.overflow === overflow);
     const postDeletion = [];
     const correctionPairs = [];
+    const temporal = [];
     for (const method of methods) {
       const { annotations } = byMethod.get(method)!;
       const grades = new Map(annotations.questions.map((q) => [q.id, q]));
       const { summary } = analyzePostDeletion(cohort.map(({ id }) => grades.get(id)!));
       postDeletion.push({ method, ...summary });
       correctionPairs.push({ method, ...analyzeCorrectionPairs(selected, grades).summary });
+      temporal.push({ method, ...analyzeTemporalPairs(dates, grades).summary });
     }
-    return { postDeletion, correctionPairs };
+    return { postDeletion, correctionPairs, temporalPairs: temporal };
   }
 
   const rows = comparisonMethods.map((method) => {

@@ -921,6 +921,92 @@ async function ablation(budget = 5) {
   return { control, variant };
 }
 
+async function temporalArm() {
+  const run = await fixture(4, [before, after, "database-historical"]);
+  run.mnemic.rows[2]!.sourceEvidenceIds = ["database-decision-message"];
+  const arm = gradeRun(run);
+  const [, recent, historical] = arm.review.mnemic.rows;
+  recent!.annotation.observed = "correct";
+  recent!.annotation.recalledFactIds = ["database-replacement"];
+  historical!.annotation.observed = "correct";
+  return arm;
+}
+
+it("compares both dates across switches even when full context overflows", async () => {
+  const control = await temporalArm();
+  const variant = await temporalArm();
+  toggle(control, "retrieval_time");
+  const historical = variant.review.mnemic.rows[2]!.annotation;
+  historical.observed = "abstain";
+  historical.recalledFactIds = ["private-label"];
+  const overflow = buildMemoryBenchmarkReport(control).comparison.fullContextOverflow!;
+  expect(overflow.temporalPairs[0]!.bothCorrectIds).toEqual(["database-historical"]);
+  const report = compareMemoryBenchmarkAblation({ control, variant });
+  const effect = {
+    control: { numerator: 1, denominator: 1, value: 1 },
+    variant: { numerator: 0, denominator: 1, value: 0 },
+    deltaPercentagePoints: -100,
+    contributionPercentagePoints: 100,
+  };
+  expect(report.temporalPairs).toEqual({
+    bothCorrectRate: effect,
+    bothGoldRecalledRate: effect,
+    changes: [
+      {
+        questionId: "database-historical",
+        control: {
+          historicalCorrect: true,
+          recentCorrect: true,
+          historicalGoldRecalled: true,
+          recentGoldRecalled: true,
+        },
+        variant: {
+          historicalCorrect: false,
+          recentCorrect: true,
+          historicalGoldRecalled: false,
+          recentGoldRecalled: true,
+        },
+      },
+    ],
+  });
+  const reverse = compareMemoryBenchmarkAblation({ control: variant, variant: control });
+  expect(reverse.temporalPairs.bothCorrectRate).toMatchObject({
+    deltaPercentagePoints: 100,
+    contributionPercentagePoints: 100,
+  });
+  expect(reverse.temporalPairs.bothGoldRecalledRate.contributionPercentagePoints).toBe(100);
+  const matrix = await compareMemoryBenchmarkMatrix([control, variant]);
+  expect(matrix.groups[0]!.variants[0]!.temporalPairs).toEqual(report.temporalPairs);
+  expect(JSON.stringify(matrix)).not.toMatch(
+    /PRIVATE|private-label|database-initial|database-replacement|traceId|projectId/,
+  );
+});
+
+it("keeps a switch between dates visible even when the paired rates do not move", async () => {
+  const control = await temporalArm();
+  const variant = await temporalArm();
+  toggle(variant, "memory_gate");
+  control.review.mnemic.rows[1]!.annotation.observed = "incorrect";
+  variant.review.mnemic.rows[2]!.annotation.observed = "incorrect";
+  const { temporalPairs } = compareMemoryBenchmarkAblation({ control, variant });
+  expect(temporalPairs.bothCorrectRate.deltaPercentagePoints).toBe(0);
+  expect(temporalPairs.bothGoldRecalledRate.control.value).toBe(1);
+  expect(temporalPairs.changes).toMatchObject([
+    {
+      questionId: "database-historical",
+      control: { historicalCorrect: true, recentCorrect: false },
+      variant: { historicalCorrect: false, recentCorrect: true },
+    },
+  ]);
+});
+
+it("keeps temporal effects unmeasured when only the two correction probes are selected", async () => {
+  const { temporalPairs } = compareMemoryBenchmarkAblation(await ablation());
+  expect(temporalPairs.bothCorrectRate.deltaPercentagePoints).toBeNull();
+  expect(temporalPairs.bothGoldRecalledRate.contributionPercentagePoints).toBeNull();
+  expect(temporalPairs.changes).toEqual([]);
+});
+
 it("measures both correction cutoffs together even when full context overflows on the second", async () => {
   const { control, variant } = await ablation(4);
   const revised = control.review.mnemic.rows[1]!.annotation;
