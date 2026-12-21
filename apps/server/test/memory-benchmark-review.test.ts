@@ -1037,6 +1037,143 @@ async function ablation(budget = 5) {
   return { control, variant };
 }
 
+describe("paired question outcomes", () => {
+  it("exposes offsetting gains and losses even when aggregate accuracy is unchanged", async () => {
+    const { control, variant } = await ablation(4);
+    const [first, second] = variant.review.mnemic.rows;
+    first!.annotation.observed = "incorrect";
+    second!.annotation.observed = "correct";
+    second!.annotation.recalledFactIds = ["database-replacement", "private-label"];
+    const report = compareMemoryBenchmarkAblation({ control, variant });
+    expect(report.metrics.conflictResolutionAccuracy.deltaPercentagePoints).toBe(0);
+    const common = { goldRecalled: true, staleFacts: 0, recalledFacts: 1 };
+    const outcomes = {
+      bothCorrect: 0,
+      bothIncorrect: 0,
+      enabledOnlyCorrectIds: [before],
+      disabledOnlyCorrectIds: [after],
+      changes: [
+        {
+          questionId: before,
+          control: { ...common, observed: "correct", correct: true },
+          variant: { ...common, observed: "incorrect", correct: false },
+        },
+        {
+          questionId: after,
+          control: {
+            observed: "incorrect",
+            correct: false,
+            goldRecalled: false,
+            staleFacts: 1,
+            recalledFacts: 1,
+          },
+          variant: { ...common, observed: "correct", correct: true, recalledFacts: 2 },
+        },
+      ],
+    };
+    expect(report.questionOutcomes).toEqual(outcomes);
+    const reverse = compareMemoryBenchmarkAblation({ control: variant, variant: control });
+    expect(reverse.questionOutcomes).toEqual({
+      ...outcomes,
+      changes: outcomes.changes.map(({ questionId, control, variant }) => ({
+        questionId,
+        control: variant,
+        variant: control,
+      })),
+    });
+    expect(JSON.stringify(report)).not.toMatch(
+      /private-label|database-replacement|database-initial/,
+    );
+  });
+
+  it("distinguishes warranted refusals, guesses and abstentions on answerable questions", async () => {
+    const control = await deletionArm();
+    const variant = await deletionArm();
+    toggle(variant, "memory_gate");
+    const rows = variant.review.mnemic.rows;
+    rows[0]!.annotation.observed = "abstain";
+    rows[1]!.annotation.recalledFactIds.reverse();
+    rows[2]!.annotation.observed = "abstain";
+    rows[3]!.annotation.recalledFactIds = [
+      "package-manager-initial",
+      "package-manager-replacement",
+    ];
+    const result = command("compare-memory-benchmark-ablation", { control, variant });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).questionOutcomes).toMatchObject({
+      bothCorrect: 1,
+      bothIncorrect: 1,
+      enabledOnlyCorrectIds: [before],
+      disabledOnlyCorrectIds: ["database-unrecorded"],
+      changes: [
+        {
+          questionId: before,
+          variant: { observed: "abstain", correct: false, goldRecalled: true },
+        },
+        {
+          questionId: "database-unrecorded",
+          control: { observed: "incorrect", correct: false, goldRecalled: null },
+          variant: { observed: "abstain", correct: true, goldRecalled: null },
+        },
+        {
+          questionId: "package-manager-after-deletion",
+          control: { staleFacts: 0, recalledFacts: 1 },
+          variant: { correct: false, goldRecalled: null, staleFacts: 2, recalledFacts: 2 },
+        },
+      ],
+    });
+    expect(result.stdout).not.toMatch(/unrelated-private-fact|PRIVATE|traceId|projectId/);
+  });
+
+  it("uses the historical gold even when only the recalled evidence changes", async () => {
+    const control = await temporalArm();
+    const variant = await temporalArm();
+    toggle(variant, "retrieval_time");
+    variant.review.mnemic.rows[2]!.annotation.recalledFactIds = ["database-replacement"];
+    const report = compareMemoryBenchmarkAblation({ control, variant });
+    expect(report.questionOutcomes).toMatchObject({
+      bothCorrect: 3,
+      bothIncorrect: 0,
+      enabledOnlyCorrectIds: [],
+      disabledOnlyCorrectIds: [],
+      changes: [
+        {
+          questionId: "database-historical",
+          control: { goldRecalled: true, staleFacts: 0 },
+          variant: { goldRecalled: false, staleFacts: 0 },
+        },
+      ],
+    });
+  });
+
+  it("pairs each matrix variant with its own control independently of input order", async () => {
+    const { control, gate, write, read } = await matrixArms();
+    const first = write.review.mnemic.rows[0]!;
+    first.annotation = { ...first.annotation, observed: "incorrect" };
+    gate.review.mnemic.rows[1]!.annotation.observed = "abstain";
+    const result = rawCommand(
+      matrixCli,
+      [write, control, read, gate].map((arm) => JSON.stringify(arm)).join("\n"),
+    );
+    expect(result.status).toBe(0);
+    const [standard, replay] = JSON.parse(result.stdout).groups;
+    expect(standard.variants[0].questionOutcomes).toMatchObject({
+      bothCorrect: 1,
+      bothIncorrect: 1,
+      changes: [
+        { questionId: after, control: { observed: "incorrect" }, variant: { observed: "abstain" } },
+      ],
+    });
+    expect(replay.variants[0].questionOutcomes).toMatchObject({
+      bothCorrect: 0,
+      bothIncorrect: 1,
+      enabledOnlyCorrectIds: [before],
+      disabledOnlyCorrectIds: [],
+      changes: [{ questionId: before, control: { correct: false }, variant: { correct: true } }],
+    });
+  });
+});
+
 async function temporalArm() {
   const run = await fixture(4, [before, after, "database-historical"]);
   run.mnemic.rows[2]!.sourceEvidenceIds = ["database-decision-message"];

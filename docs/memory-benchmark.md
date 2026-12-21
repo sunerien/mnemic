@@ -1117,6 +1117,44 @@ Standalone usage alone cannot establish this comparison. Keep provider,
 adapter prices and runtime settings fixed separately. The offline command
 cannot verify those settings or establish causality from a single pair.
 
+#### Find gains and regressions behind a flat score
+
+An unchanged accuracy can hide a gain on one question and a loss on
+another. Inspect `questionOutcomes` in `eval:benchmark-ablation` or
+`groups[].variants[].questionOutcomes` in `eval:benchmark-matrix`.
+Each variant uses its own profile's control.
+
+```sh
+jq '.questionOutcomes | {enabledOnlyCorrectIds, disabledOnlyCorrectIds}' ablation.json
+```
+
+The two lists name the questions answered correctly on only one side of
+the switch. Their orientation stays the same if you swap control and
+variant. Their lengths plus the counts `bothCorrect` and `bothIncorrect`
+cover every graded Mnemic question. A correct outcome requires a correct
+answer when the evidence supports one and an abstention otherwise.
+This diagnostic leaves the six metric definitions unchanged.
+
+`changes` lists only questions whose grade or recall summary changed, in
+dataset order. Each entry gives the question ID and the `control` and
+`variant` results in input order. Inspect `observed` and `correct` alongside
+`recalledFacts`, `staleFacts` and `goldRecalled`. The last field is null
+when the question requires abstention. Recall uses the graded facts in
+the delivered context and the gold for that question's time boundaries.
+Reordering facts or exchanging two labels with the same counts and gold
+coverage leaves the summary unchanged.
+
+For example, this shows where the variant lost the expected fact and
+stopped answering correctly. Check the original review before assigning
+a cause.
+
+```sh
+jq -r '.questionOutcomes.changes[] |
+  select(.control.goldRecalled and .variant.goldRecalled == false and
+         .control.correct and .variant.correct == false) |
+  .questionId' ablation.json
+```
+
 #### Locate changes in token usage and cost
 
 Each arm retains its [`mnemicUsageBreakdown`](#measure-usage-during-the-run)
