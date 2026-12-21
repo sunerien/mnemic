@@ -998,6 +998,21 @@ input exits 1 with `INVALID_MEMORY_BENCHMARK_REPORT` and no partial report.
 The report omits answers and evidence text. Keep model labels free of
 credentials and keep the original run and review private.
 
+#### Export a CSV comparison
+
+Pass `--csv` to export the [six method rows](metrics.md#export-the-comparison-as-csv)
+from the same reviewed submission. Reuse the original inputs so the
+command can recheck the grades and usage receipts.
+
+```sh
+jq -cs '.[0] + {review: .[1]}' measured.json review.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-report --csv > comparison.csv
+```
+
+The table keeps fitting and overflowing question scores separate and
+reports each method's total costs once. Retain `report.json` for the
+run settings, metering details and scale decisions.
+
 #### Explain a token overrun
 
 When all questions fit, the [scale check](metrics.md#check-scale-thresholds)

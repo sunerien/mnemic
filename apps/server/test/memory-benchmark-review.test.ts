@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runMemoryBaselineSuite } from "../scripts/context-baselines.js";
 import {
   compareMemoryBenchmarkAblation,
@@ -766,6 +766,122 @@ it.each<[string, (data: Awaited<ReturnType<typeof measuredSubmission>>) => void]
   expect(() => buildMemoryBenchmarkReport(data)).toThrow();
   expect(() => compareMemoryBenchmarkAblation({ control: data, variant })).toThrow();
   await expect(compareMemoryBenchmarkMatrix([variant, data])).rejects.toThrow();
+});
+
+describe("six-method CSV export", () => {
+  const script = "report-memory-benchmark";
+
+  // Exported cells contain only fixed identifiers, numbers and currency codes.
+  function table(csv: string) {
+    expect(csv.endsWith("\r\n")).toBe(true);
+    const lines = csv.slice(0, -2).split("\r\n");
+    expect(lines).toHaveLength(7);
+    const [header, ...rows] = lines.map((line) => {
+      expect(line).toMatch(/^"[a-zA-Z0-9_.-]*"(,"[a-zA-Z0-9_.-]*")*$/);
+      return line.slice(1, -1).split('","');
+    });
+    expect(header).toHaveLength(36);
+    expect(new Set(header).size).toBe(header!.length);
+    return rows.map((cells) => {
+      expect(cells).toHaveLength(header!.length);
+      return Object.fromEntries(header!.map((key, i) => [key, cells[i]]));
+    });
+  }
+
+  it("exports the same six rows from the reviewed run and its comparison bundle", async () => {
+    const data = await graded(4);
+    const bundle = buildMemoryBenchmarkBundle(data);
+    bundle.runs.reverse();
+    bundle.generationModel = '=PRIVATE("formula")\r\n,extra';
+    const report = rawCommand(script, JSON.stringify(data), ["--csv"]);
+    const comparison = rawCommand("compare-memory-runs", JSON.stringify(bundle), ["--csv"]);
+    for (const result of [report, comparison]) {
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.stdout).not.toMatch(
+        /PRIVATE|formula|database|traceId|projectId|PostgreSQL|SQLite/,
+      );
+    }
+    expect(comparison.stdout).toBe(report.stdout);
+    const rows = table(report.stdout);
+    expect(rows.map((row) => row.method)).toEqual(comparisonMethods);
+    expect(rows[0]).toMatchObject({
+      method: "mnemic",
+      fit_questions: "1",
+      overflow_questions: "1",
+      write_precision: "0.5",
+      write_precision_numerator: "1",
+      write_precision_denominator: "2",
+      noise_rate: "0.5",
+      fit_conflict_resolution_accuracy: "1",
+      overflow_conflict_resolution_accuracy: "0",
+      fit_stale_recall_rate: "0",
+      overflow_stale_recall_rate: "1",
+      fit_abstention_accuracy: "1",
+      overflow_abstention_accuracy: "1",
+      fit_temporal_accuracy: "",
+      fit_temporal_accuracy_numerator: "0",
+      fit_temporal_accuracy_denominator: "0",
+      total_tokens: "9007199254740993",
+      estimated_cost: "0.000000000123",
+      currency: "USD",
+    });
+    expect(rows.find((row) => row.method === "full-context")).toMatchObject({
+      fit_questions: "1",
+      overflow_questions: "0",
+      overflow_stale_recall_rate: "",
+      overflow_stale_recall_rate_denominator: "",
+      total_tokens: "",
+      estimated_cost: "",
+      currency: "",
+    });
+  });
+
+  it("retains reported zeroes and unknowns without manufacturing an overflow population", async () => {
+    const data = await graded();
+    data.usage.mnemic.totalTokens = "0";
+    data.usage.mnemic.estimatedCost.amount = "0.000000000000";
+    const rows = table(rawCommand(script, JSON.stringify(data), ["--csv"]).stdout);
+    expect(rows[0]).toMatchObject({
+      fit_questions: "2",
+      overflow_questions: "0",
+      fit_conflict_resolution_accuracy: "0.5",
+      overflow_conflict_resolution_accuracy_denominator: "",
+      total_tokens: "0",
+      estimated_cost: "0.000000000000",
+      currency: "USD",
+    });
+    expect(rows[1]).toMatchObject({
+      write_precision: "",
+      write_precision_denominator: "0",
+      total_tokens: "",
+    });
+  });
+
+  it("rejects extra arguments instead of silently switching formats", async () => {
+    const data = await graded();
+    for (const args of [["--csv", "--csv"], ["--format=csv"], ["--csv", "PRIVATE"]]) {
+      const result = rawCommand(script, JSON.stringify(data), args);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe("INVALID_MEMORY_BENCHMARK_REPORT\n");
+    }
+  });
+
+  it("never emits a CSV header for invalid receipts, malformed UTF-8 or oversized input", async () => {
+    const data = await itemizedSubmission();
+    data.mnemicUsageBreakdown.memory.calls--;
+    for (const bad of [
+      JSON.stringify(data),
+      Buffer.from([0xff]),
+      " ".repeat(8 * 1024 * 1024) + "{}",
+    ]) {
+      const result = rawCommand(script, bad, ["--csv"]);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe("INVALID_MEMORY_BENCHMARK_REPORT\n");
+    }
+  });
 });
 
 it("emits a single report without exposing a malformed or oversized submission", async () => {
