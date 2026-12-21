@@ -623,6 +623,8 @@ it.each<[string, (data: Awaited<ReturnType<typeof itemizedSubmission>>) => void]
     },
   ],
   ["wrong answer count", (d) => d.mnemicUsageBreakdown.answers.calls++],
+  ["one missing memory call", (d) => d.mnemicUsageBreakdown.memory.calls--],
+  ["one extra memory call within the shared limit", (d) => d.mnemicUsageBreakdown.memory.calls++],
   ["more memory calls than the budget allows", (d) => (d.mnemicUsageBreakdown.memory.calls = 33)],
   ["zero calls with usage", (d) => (d.mnemicUsageBreakdown.memory.calls = 0)],
   ["missing SDK stage", (d) => Object.assign(d.mnemicUsageBreakdown, { memory: null })],
@@ -693,7 +695,10 @@ it("emits a single report without exposing a malformed or oversized submission",
   expect(result.stderr).toBe("");
   expect(JSON.parse(result.stdout)).toEqual(buildMemoryBenchmarkReport(data));
   const json = JSON.stringify(data);
+  const undercount = await itemizedSubmission();
+  undercount.mnemicUsageBreakdown.memory.calls--;
   for (const bad of [
+    JSON.stringify(undercount),
     JSON.stringify({ ...data, pricingRevision: "PRIVATE" }),
     " ".repeat(8 * 1024 * 1024 + 1 - Buffer.byteLength(json)) + json,
     "{PRIVATE",
@@ -1175,6 +1180,27 @@ function measuredArm(data: Graded) {
   };
 }
 
+it.each(["complete", "incomplete"])(
+  "requires a first extraction per message with %s SDK coverage",
+  async (coverage) => {
+    const data = await itemizedSubmission();
+    for (const side of [data.run, data.review])
+      side.mnemic.mnemicFlagsSnapshot.flags.retrieval_vector = false;
+    // 12 answers, 5 vector calls, 11 Mem0 calls and 3 messages to extract.
+    if (coverage === "incomplete") {
+      data.sdkCoverage = coverage;
+      Object.assign(data.usage.mnemic, { totalTokens: null, estimatedCost: null });
+      Object.assign(data.mnemicUsageBreakdown, { memory: null });
+    }
+    for (const side of [data.run, data.review]) side.modelCallBudget!.used = 31;
+    if (coverage === "complete") data.mnemicUsageBreakdown.memory.calls = 3;
+    expect(buildMemoryBenchmarkReport(data).callsUsed).toBe(31);
+    for (const side of [data.run, data.review]) side.modelCallBudget!.used = 30;
+    if (coverage === "complete") data.mnemicUsageBreakdown.memory.calls = 2;
+    expect(() => buildMemoryBenchmarkReport(data)).toThrow("INCONSISTENT_BENCHMARK_METERING");
+  },
+);
+
 async function itemizedPair() {
   const control = await itemizedSubmission();
   const variant = await itemizedSubmission();
@@ -1184,6 +1210,7 @@ async function itemizedPair() {
   answers.totalTokens = "9007199254740992";
   answers.estimatedCost.amount = "1.000000000000";
   memory.calls++;
+  for (const side of [variant.run, variant.review]) side.modelCallBudget!.used = 34;
   memory.totalTokens = "3";
   memory.estimatedCost.amount = "0.000000000000";
   return { control, variant };
@@ -1278,11 +1305,17 @@ it("uses each retrieval profile's own stage counts in the matrix", async () => {
   const other = { ...structuredClone(control), run: write.run, review: write.review };
   other.mnemicUsageBreakdown.memory.calls = 9;
   const replay = { ...variant, ...read };
+  for (const side of [other.run, other.review]) side.modelCallBudget!.used = 37;
+  for (const side of [replay.run, replay.review]) side.modelCallBudget!.used = 34;
   const { groups } = await compareMemoryBenchmarkMatrix([other, control, replay, variant]);
   expect(groups.map((group) => group.control.mnemicUsageBreakdown?.memory?.calls)).toEqual([5, 9]);
   expect(groups.map((group) => group.variants[0]?.usageDeltaByStage?.memory?.calls)).toEqual([
     1, -3,
   ]);
+  other.mnemicUsageBreakdown.memory.calls--;
+  await expect(compareMemoryBenchmarkMatrix([other, control, replay, variant])).rejects.toThrow(
+    "INCONSISTENT_BENCHMARK_METERING",
+  );
 });
 
 it("keeps the measured side of a mixed pair without inferring coverage from standalone usage", async () => {

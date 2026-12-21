@@ -3,7 +3,7 @@ import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import { prepareMemoryBaselineBundle } from "./memory-baseline-bundle.js";
-import { prepareMemoryBaselineReview } from "./memory-baseline-review.js";
+import { inspectMemoryBaselineReview } from "./memory-baseline-review.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import {
   comparisonMethods,
@@ -63,7 +63,7 @@ const runSchema = z
   .strict();
 
 export function prepareMemoryBenchmarkReview(input: unknown) {
-  return reviewRun(runSchema.parse(input));
+  return reviewRun(runSchema.parse(input)).draft;
 }
 
 function reviewRun(run: z.infer<typeof runSchema>) {
@@ -71,7 +71,7 @@ function reviewRun(run: z.infer<typeof runSchema>) {
   const flags = mnemic.mnemicFlagsSnapshot.flags;
   if (mnemic.resolutionProfile ? flags.read_time_reinforcement : flags.read_time_resolution)
     throw Error("INVALID_BENCHMARK_RESOLUTION_FLAGS");
-  const suite = prepareMemoryBaselineReview(run.suite);
+  const { review: suite, calls } = inspectMemoryBaselineReview(run.suite);
   const selected = new Set(suite.questionIds);
   const cases = buildMemoryBenchmark().projects.flatMap((project) =>
     project.questions
@@ -143,7 +143,7 @@ function reviewRun(run: z.infer<typeof runSchema>) {
     };
   });
   if (new Set(projects.values()).size !== projects.size) throw Error("REUSED_BENCHMARK_PROJECT");
-  return { ...run, suite, mnemic: { ...mnemic, rows, writes: null } };
+  return { draft: { ...run, suite, mnemic: { ...mnemic, rows, writes: null } }, calls };
 }
 
 const bundleInput = z
@@ -231,20 +231,24 @@ function reportMetering({ run, usage, pricingRevision, sdkCoverage }: z.infer<ty
 
 function checkUsageBreakdown(
   { mnemicUsageBreakdown, usage, pricingRevision, sdkCoverage }: z.infer<typeof reportInput>,
-  draft: ReturnType<typeof reviewRun>,
+  { draft, calls }: ReturnType<typeof reviewRun>,
 ) {
   if (!mnemicUsageBreakdown) return;
   const { answers, memory } = mnemicUsageBreakdown;
-  const baselineAnswers = draft.suite.rows.filter((row) => row.status === "answered").length;
   if (
     !sdkCoverage ||
     !draft.modelCallBudget ||
     answers.calls !== draft.mnemic.rows.filter((row) => row.status === "answered").length ||
-    (memory?.calls ?? 0) > draft.modelCallBudget.used - baselineAnswers - answers.calls ||
     !usage?.mnemic ||
     pricingRevision === undefined ||
     !matchesUsageBreakdown(mnemicUsageBreakdown, usage.mnemic, sdkCoverage, pricingRevision)
   )
+    throw Error("INCONSISTENT_BENCHMARK_METERING");
+
+  // Each replayed message requires at least one extraction. Retries and
+  // embeddings share the remaining SDK budget, even with partial telemetry.
+  const sdkCalls = draft.modelCallBudget.used - calls.baseline - answers.calls;
+  if (sdkCalls < calls.messageCount || (memory && memory.calls !== sdkCalls))
     throw Error("INCONSISTENT_BENCHMARK_METERING");
 }
 
@@ -252,8 +256,9 @@ export function validateMemoryBenchmarkSubmission(input: unknown) {
   const parsed = reportInput.parse(input);
   const metering = reportMetering(parsed);
   const validated = validateSubmission(parsed);
-  checkUsageBreakdown(parsed, validated.draft);
-  return { ...validated, metering, mnemicUsageBreakdown: parsed.mnemicUsageBreakdown };
+  checkUsageBreakdown(parsed, validated);
+  const { draft, bundle, pairs } = validated;
+  return { draft, bundle, pairs, metering, mnemicUsageBreakdown: parsed.mnemicUsageBreakdown };
 }
 
 export function buildMemoryBenchmarkReport(input: unknown) {
@@ -273,7 +278,7 @@ export function buildMemoryBenchmarkReport(input: unknown) {
 }
 
 function validateSubmission({ run, review, usage }: z.infer<typeof bundleInput>) {
-  const draft = reviewRun(run);
+  const { draft, calls } = reviewRun(run);
   const { suite, mnemic } = edits.parse(review);
   const questions = draft.mnemic.rows.map((row, index) => {
     const grade = mnemic.rows[index]?.annotation;
@@ -294,5 +299,5 @@ function validateSubmission({ run, review, usage }: z.infer<typeof bundleInput>)
     mnemic: { datasetId, generationModel, seed, annotations: { schemaVersion, writes, questions } },
     usage,
   });
-  return { bundle, draft, pairs };
+  return { bundle, draft, pairs, calls };
 }
