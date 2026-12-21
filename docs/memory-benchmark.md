@@ -811,15 +811,20 @@ optional `usage.json` for the comparison below. Pass the same options with
 a positive `maxModelCalls` and use a dedicated evaluation database.
 
 ```ts
-const { run, usage, pricingRevision, sdkCoverage } = await runMeasuredMemoryBenchmarkSuite(
-  options,
-  { db, masterKey, providerName, factory, model: measuredModel, pricingJson },
-);
+const measured = await runMeasuredMemoryBenchmarkSuite(options, {
+  db,
+  masterKey,
+  providerName,
+  factory,
+  model: measuredModel,
+  pricingJson,
+});
+const { run, usage } = measured;
 ```
 
 Save `run` as `run.json` and `usage` as `usage.json`. Keep the complete
-return value as `measured.json` for the [combined report](#generate-one-benchmark-report).
-This preserves `pricingRevision` and `sdkCoverage` alongside the totals.
+return value `measured` as `measured.json` for the [combined report](#generate-one-benchmark-report).
+This preserves the usage breakdown, `pricingRevision` and `sdkCoverage` alongside the totals.
 
 - Implement `MeasuredModel` from `apps/server/scripts/benchmark-usage.ts`.
   Keep token counting local. Each `answer`, `embed`, `extract` and `classify`
@@ -856,6 +861,23 @@ Totals use exact decimal strings per method. A missing token count or price
 clears that field for the method. Mixed currencies clear the cost. A method
 with no calls has two nulls, while reported zeroes survive. Complete SDK
 coverage can still have missing tokens or prices. Treat costs as estimates.
+
+To investigate a token overrun, inspect `mnemicUsageBreakdown` in the
+measured file or combined report. Both stages include `calls`, `totalTokens`
+and `estimatedCost` for the entire run.
+
+- `answers` counts one adapter call per answered Mnemic question. An
+  overflowing prompt skips the answer but can still incur memory costs.
+- `memory` counts SDK calls for extraction (including retries), indexing
+  and query embedding. Incomplete SDK coverage makes this stage null
+  while preserving the answer receipt.
+
+For example, if answers use 100 tokens and memory work uses 1,500, the
+scale check still compares all 1,600 against half the full-context total.
+The breakdown helps locate the excess without changing the threshold.
+Older files and standalone reports have no breakdown. The runner also
+omits it if a stage total exceeds 128 integer digits, keeping the original
+method totals intact.
 
 ### Review and compare all six methods
 
@@ -931,6 +953,9 @@ jq -cs '{run: .[0], review: .[1]}' run.json review.json |
   usage. A measured submission must include the call budget, all six
   usage entries, `sdkCoverage` and `pricingRevision` (null if unpriced).
   Incomplete SDK coverage requires both Mnemic totals to be null.
+  When a breakdown is present, the report checks the answer count,
+  bounds the declared calls against the shared budget used after baseline
+  answers, and reconciles complete stage totals with Mnemic's usage.
   The offline report preserves these declarations but cannot verify
   provider calls or prices.
 

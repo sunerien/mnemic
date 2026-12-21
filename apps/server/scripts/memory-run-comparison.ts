@@ -53,6 +53,15 @@ export function boundedUsage({ totalTokens, estimatedCost }: Usage, priced: bool
   };
 }
 
+// Stage totals are operands when the offline report checks the combined receipt.
+export function canSumUsage(row: Usage) {
+  const bounded = boundedUsage(row, true);
+  return (
+    bounded.totalTokens === row.totalTokens &&
+    bounded.estimatedCost?.amount === row.estimatedCost?.amount
+  );
+}
+
 function costUnits(amount: string) {
   return BigInt(amount.replace(".", ""));
 }
