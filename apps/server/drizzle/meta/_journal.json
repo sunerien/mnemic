@@ -141,6 +141,13 @@
       "when": 1794302429429,
       "tag": "0019_provider_reranker_config",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797921920360,
+      "tag": "0020_salience_confirmation",
+      "breakpoints": true
     }
   ]
 }
