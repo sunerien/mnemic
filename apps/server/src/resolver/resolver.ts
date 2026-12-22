@@ -42,7 +42,7 @@ export interface ResolverDeps extends FeatureFlagOptions {
  * Resolver 编排（被 #16 进程内同步调用）：
  * Intent（预留接口）→ Authority/Temporal/Conflict 纯函数矩阵 → 事务落库 → trace 留痕。
  * 落库规则：
- *   strengthen/weaken（权威驳回）不建版本，仅 evidence_count/confidence 调整；
+ *   strengthen/weaken（权威驳回）不建版本，调整 evidence_count/confidence，只有新佐证更新确认时间；
  *   weaken（迟到证据）建历史版本入链（valid_to=当前版本 valid_from），当前值不动；
  *   extend/supersede 建当前版本，旧版本双时态关闭（valid_to=新证据生效时点，recorded_to=now）。
  * 画像类 Belief 四态变更均置 profile_dirty（#41 触发链）。
@@ -160,10 +160,30 @@ export async function resolveObservation(
 
     if (outcome.relation === "strengthen") {
       confidenceAfter = Math.min(1, currentConfidence + STRENGTHEN_BOOST);
+      // Match the version we evaluated. Read the immutable timestamp in PG to retain
+      // microseconds and take the maximum against the locked row, even on late delivery.
+      const confirmedAt = sql`greatest(${beliefs.lastConfirmedAt}, (
+        select o.recorded_at from observations o
+        join messages m on m.id = o.evidence_id
+        join conversations c on c.id = m.conversation_id and c.project_id = o.project_id
+        join belief_versions v on v.id = ${current?.id ?? null}
+        join observations source on source.id = v.source_observation_id
+        join messages sm on sm.id = source.evidence_id
+        join conversations sc on sc.id = sm.conversation_id and sc.project_id = source.project_id
+        where o.id = ${observation.id}
+          and o.project_id = ${beliefs.projectId} and source.project_id = o.project_id
+          and o.subject = ${beliefs.subject} and o.attribute = ${beliefs.attribute}
+          and source.subject = o.subject and source.attribute = o.attribute
+          and o.evidence_id <> source.evidence_id
+          and ${beliefs.status} = 'active' and ${beliefs.currentVersionId} = v.id
+          and v.belief_id = ${beliefs.id} and v.recorded_to is null
+          and o.recorded_at >= ${beliefs.createdAt}
+      ))`;
       await tx
         .update(beliefs)
         .set({
           evidenceCount: bumpEvidence,
+          lastConfirmedAt: confirmedAt,
           confidence: String(confidenceAfter),
           ...markDirty,
         })

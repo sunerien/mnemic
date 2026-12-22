@@ -183,6 +183,8 @@ export const beliefs = pgTable(
     attribute: text("attribute").notNull(),
     currentVersionId: uuid("current_version_id").references((): AnyPgColumn => beliefVersions.id),
     evidenceCount: integer("evidence_count").notNull().default(1),
+    /** #10: latest corroborating Observation's recorded_at. Null until first strengthen. */
+    lastConfirmedAt: ts("last_confirmed_at"),
     // 三字段分离（决策 6）：confidence 多可信 / salience 多值得召回 / importance 多重要
     confidence: score("confidence"),
     salience: score("salience"),
