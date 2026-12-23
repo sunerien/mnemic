@@ -131,7 +131,8 @@ HTTP 或模型输出不能设置 flagsSnapshot；现有输入契约仍拒绝额�
 - 手动 recall 固定 reinforce:false；即使全局开启也不强化。响应的 trace.flags_snapshot 提供实际快照，
   shared schema 拒绝与该只读约定矛盾的快照。消解历史 API 以 camelCase flagsSnapshot 返回，兼容旧服务器字段缺失。
 
-`decay` 仍不可启用。管理 API 允许同时安装受信 Chat 和 Recall 检索绑定的实例启用 `reranker`。
+管理 API 仍拒绝启用 `decay`。只有显式传入实验快照、融合参数和[衰减配置](runtime-salience.md)的内部检索可以使用它，且须关闭读时强化。
+管理 API 允许同时安装受信 Chat 和 Recall 检索绑定的实例启用 `reranker`。
 两项绑定都具备回放能力、持久化读时强化关闭且未设置 `MNEMIC_READ_REINFORCE=1` 时，管理 API 也允许启用
 [`read_time_resolution`](#read-time-resolution)。检索入口检查本次操作所需的能力，缺少对应能力时拒绝执行已启用的行为。
 声明 `memory_write` 的写入只在快照中记录这两个检索开关。
