@@ -15,6 +15,7 @@ export async function captureFeatureFlags(
   db: PostgresJsDatabase,
   options: FeatureFlagOptions & { reinforce?: boolean } = {},
   capabilities: {
+    decay?: boolean;
     reranker?: boolean;
     readTimeResolution?: boolean;
     operation?: "memory_write";
@@ -45,6 +46,7 @@ export async function captureFeatureFlags(
     UNSUPPORTED_FEATURE_FLAGS.some(
       (key) =>
         snapshot.flags[key] &&
+        !(key === "decay" && supplied && capabilities.decay === true) &&
         !(key === "reranker" && acceptsRerankerFlag) &&
         !(
           key === "read_time_resolution" &&

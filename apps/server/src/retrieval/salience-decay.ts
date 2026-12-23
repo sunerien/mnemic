@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CandidateSchema } from "../extraction/schema.js";
 
 const days = z.number().int().positive().safe();
-const HalfLives = z
+export const HalfLives = z
   .object({ decision: days, preference: days, progress: days })
   .strict()
   .refine(({ decision, preference, progress }) => decision > preference && preference > progress);

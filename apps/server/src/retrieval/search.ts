@@ -1,3 +1,4 @@
+import { captureSalienceDecay, type SalienceDetail } from "./runtime-salience.js";
 import { prepareRuntimeReranker, type RerankerDetail } from "./runtime-reranker.js";
 import { budgetReadTimeContext } from "./read-time-budget.js";
 import { captureReadTimeBinding } from "./runtime-read-time.js";
@@ -51,6 +52,8 @@ export interface RetrieveResult {
 }
 
 export interface RetrieveOptions extends ResolveOptions {
+  /** Explicit decay experiment. Requires fusion and a trusted flags snapshot. */
+  salienceDecay?: unknown;
   /** Trusted isolated experiment; requires fusion + explicit snapshot. Never HTTP input. */
   readTimeResolution?: unknown;
   /** Trusted internal experiment, requires its own threshold; not accepted from HTTP bodies. */
@@ -86,6 +89,7 @@ export async function retrieve(
 ): Promise<RetrieveResult> {
   const topK = options.topK ?? DEFAULT_TOP_K;
   const fusion = parseRuntimeFusion(options.fusion);
+  const salience = captureSalienceDecay(options, fusion !== undefined);
   const readTimeSnapshot = captureReadTimeBinding(options, fusion !== undefined, topK);
   const readTimeSignal = options.signal;
   const capturedTime = captureRecallTime(options.validAt);
@@ -104,6 +108,7 @@ export async function retrieve(
       ...(readTimeSnapshot ? { flagsSnapshot: readTimeSnapshot } : {}),
     },
     {
+      decay: salience !== undefined,
       reranker: reranker !== undefined,
       readTimeResolution: readTimeSnapshot !== undefined,
     },
@@ -111,6 +116,9 @@ export async function retrieve(
   const queryValidAt = flagsSnapshot.flags.retrieval_time ? capturedTime : null;
   const threshold = fusion?.threshold ?? legacyThreshold;
   const reinforce = flagsSnapshot.flags.read_time_reinforcement;
+
+  const decay = flagsSnapshot.flags.decay ? salience : undefined;
+  if (decay && reinforce) throw Error("INVALID_RUNTIME_SALIENCE_OPTIONS");
 
   // 1. 查询向量化（无 embedding 配置时降级为仅关键词路，向量路空集）
   let queryVec: number[] | null = null;
@@ -150,6 +158,7 @@ export async function retrieve(
   let all: RetrievalCandidate[];
   const entityScores = new Map<string, number>();
   let fusionDetails = new Map<string, CandidateScore["components"]>();
+  let decayDetails = new Map<string, SalienceDetail>();
   let budgetMetadata = new Map<string, BudgetMetadata>();
   if (fusion) {
     const result = await readFusedCandidates(
@@ -160,8 +169,10 @@ export async function retrieve(
       fusion,
       queryVec && queryModelId !== null ? { model: queryModelId, vector: queryVec } : null,
       queryValidAt ?? undefined,
+      decay,
     );
     all = result.candidates;
+    decayDetails = result.decayDetails;
     fusionDetails = result.details;
     for (const [id, components] of fusionDetails) {
       const entity = components.find((c) => c.route === "entity");
@@ -351,6 +362,9 @@ export async function retrieve(
       fusedScore: c.fusedScore,
       selected: c.selected,
       reason: budgetDiscarded.has(c.beliefVersionId) ? "token_budget" : c.reason,
+      ...(decayDetails.has(c.beliefVersionId)
+        ? { salienceDecay: decayDetails.get(c.beliefVersionId)! }
+        : {}),
       ...(readTimeDetails.get(c.beliefVersionId)
         ? { readTimeResolution: readTimeDetails.get(c.beliefVersionId)! }
         : {}),
