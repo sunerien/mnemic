@@ -16,8 +16,7 @@ Gate、PENDING 重试、ingest、Resolver、进程内提取和持久 EXTRACT 都
 - `reranker` 不触发精排 Provider 选择、Score 配额预留或精排用量记录。
 - `read_time_resolution` 不触发历史回放。Gate、权威策略、脱敏和事务规则照常生效。
 
-检索仍独立校验能力。管理 API 继续拒绝启用 `decay`。
-精排与读时消解的启用条件见[开关配置](feature-flags.md)。
+检索仍独立校验能力。衰减、精排与读时消解的启用条件见[开关配置](feature-flags.md)。
 
 ## 升级与回滚
 

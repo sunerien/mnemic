@@ -2,8 +2,12 @@
 
 Issue #10 uses the [decay curve](salience-decay.md) and the
 [confirmation clock](salience-confirmation.md) to rank a bounded set of
-candidates. This experiment runs in the server's internal `retrieve` function.
-The default path, startup configuration and HTTP API stay unchanged.
+candidates. Decay defaults to off. For chat and manual recall, install the
+[managed policy](startup-retrieval-binding.md#salience-decay) and enable
+`decay` through the authenticated flags API. Both endpoints use the server
+clock at retrieval time and share one effective flag snapshot per request
+with any enabled replay. Clients cannot supply the clock or policy. Only
+the internal trace includes the decay breakdown.
 
 ## Reproduce the ranking time series
 
@@ -94,12 +98,12 @@ await retrieve(db, masterKey, projectId, "Redis", {
 The numbers are illustrative. Use a fresh snapshot with `decay: false` for
 the control. With the flag off, retrieval uses the original SQL ranking
 and stored salience for budget selection. To roll back, turn off the flag
-in the experiment and remove `salienceDecay`. Do not change the singleton
-in PostgreSQL. The management API still rejects activation. If an internal
-experiment already has decay enabled, [memory writes](write-feature-flag-scope.md)
-retain the flag in their snapshots and can process new evidence. Extraction
-and indexing may incur their usual model costs. Reads still require an explicit
-snapshot, fusion settings and a decay policy.
+in the experiment and remove `salienceDecay`. This direct call needs no
+change to the singleton in PostgreSQL. For managed use, [disable the flag
+before removing the policy](startup-retrieval-binding.md#rollback).
+[Memory writes](write-feature-flag-scope.md) retain the flag in their
+snapshots and can process new evidence. Extraction and indexing may incur
+their usual model costs.
 
 ## Clocks and type
 

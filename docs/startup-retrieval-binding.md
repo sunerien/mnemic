@@ -1,7 +1,7 @@
 # 显式安装启动检索绑定
 
 正式启动器可从 MNEMIC_RETRIEVAL_BINDING_JSON 同时安装聊天和手动召回绑定。未配置或空字符串
-保持原路径，空白字符串不等于关闭。接受现有 fusion + rerankerProvider 契约，以及可选的聊天和召回回放能力及 [Chat](#local-chat-tokenizer-budget) / [Recall](#local-recall-tokenizer-budget) 记忆预算，最多8192个UTF-8
+保持原路径，空白字符串不等于关闭。接受现有 fusion + rerankerProvider 契约，以及可选的[显著性衰减](#salience-decay)、聊天和召回回放能力及 [Chat](#local-chat-tokenizer-budget) / [Recall](#local-recall-tokenizer-budget) 记忆预算，最多8192个UTF-8
 字节；Key、端点、模型名、flagsSnapshot 和其他字段均不允许。Provider 密钥、模型及端点仍只
 存服务端数据库。启动配置可引用现有 Provider、模型 ID 和本地分词器文件。
 
@@ -24,6 +24,35 @@ readiness，不能用这个选项证明共享数据库的其他进程已就绪�
 理解成零计费操作。测试只使用假配置、私有随机数据库、本地 Score 和离线模型，没有重启用户
 服务或调用付费模型。验证覆盖非法配置子进程、解析边界及组装后的真实 HTTP，不代表真实
 供应商兼容性或质量指标验收。#9/#22 保持打开，默认开启和完整消融仍未完成。
+
+## Salience decay
+
+To install the same policy on chat and manual recall, include `salienceDecay` in
+`MNEMIC_RETRIEVAL_BINDING_JSON`. This example uses illustrative values.
+
+```json
+{
+  "fusion": { "mode": "rrf", "threshold": 0.001 },
+  "rerankerProvider": {},
+  "salienceDecay": {
+    "halfLifeDays": { "decision": 28, "preference": 14, "progress": 7 },
+    "weight": 0.5
+  }
+}
+```
+
+Half-lives must be positive safe integers in strictly descending order from
+decision to preference to progress. Facts keep their baseline. Weight must
+be greater than zero and at most one. The server captures a fresh UTC `asOf`
+for each retrieval. Supplying it in the profile fails startup validation.
+
+Install the policy on every serving instance before enabling `decay`.
+Leave `MNEMIC_READ_REINFORCE` unset or set it to `0`. Read the current flags
+and revision with `GET /v1/config/flags`, then [replace the full set](feature-flags.md)
+with `decay: true` and `read_time_reinforcement: false` using that revision.
+No reranker or replay flag is required. Installing the profile alone already
+selects the configured fusion algorithm. Compare [decay on and off](runtime-salience.md)
+with the same profile to isolate its effect.
 
 ## Explicit replay capabilities
 
@@ -113,7 +142,7 @@ before enabling this option. To roll back, remove `recallMemoryBudget` and resta
 ## Rollback
 
 Before removing the profile or rolling back to a version that lacks these bindings, disable
-any enabled persisted `reranker` and `read_time_resolution` flags. Use the flags management API
+any enabled persisted `decay`, `reranker` and `read_time_resolution` flags. Use the flags management API
 with the current revision to disable the flags. Drain in-flight requests
 before removing the variable or switching versions. Apply the same order when removing a single
 capability, disabling its corresponding flag before draining and removing it.

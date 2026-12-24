@@ -9,8 +9,7 @@ import { projects, retrievalTraces } from "../db/schema.js";
 import type { ProviderFactory } from "../providers/factory.js";
 import { retrieve } from "./search.js";
 import type { DebugTrace } from "../debug/trace.js";
-import type { ManagedRetrievalBinding } from "./managed-binding.js";
-import { captureFeatureFlags } from "../flags/runtime.js";
+import { captureManagedScoring, type ManagedRetrievalBinding } from "./managed-binding.js";
 import { projectRetrievalContext } from "./context-projection.js";
 
 function fail(
@@ -89,16 +88,11 @@ export function registerRecallRoutes(
         .limit(1);
       if (!project) return fail(reply, request.id, 404, ErrorCode.NOT_FOUND, "项目不存在");
       try {
-        const flagsSnapshot = binding?.readTimeResolution
-          ? await captureFeatureFlags(
-              db,
-              { reinforce: false },
-              { readTimeResolution: true, reranker: true },
-            )
-          : undefined;
         const result = await retrieve(db, masterKey, projectId, body.data.query, {
           ...binding,
-          ...(flagsSnapshot ? { flagsSnapshot } : {}),
+          ...(binding?.readTimeResolution || binding?.salienceDecay
+            ? await captureManagedScoring(db, binding, { reinforce: false })
+            : {}),
           ...(debugTrace ? { debugTrace } : {}),
           usageLogger: app.log,
           ...(admitModelCall ? { admitModelCall } : {}),
@@ -129,7 +123,7 @@ export function registerRecallRoutes(
             flags_snapshot: trace.flagsSnapshot,
             candidate_count: trace.candidates.length,
             truncated: trace.candidates.length > 200,
-            // Internal fusion, reranker, replay and budget metadata stays out of the public DTO.
+            // Internal fusion, reranker, salience, replay and budget metadata stays out of the public DTO.
             candidates: trace.candidates.slice(0, 200).map((value) => {
               if (!value || typeof value !== "object" || Array.isArray(value))
                 throw new Error("invalid trace candidate");

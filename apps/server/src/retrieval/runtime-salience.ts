@@ -4,15 +4,16 @@ import { createSalienceDecay, HalfLives } from "./salience-decay.js";
 import type { Candidate } from "../extraction/schema.js";
 import type { RetrieveOptions } from "./search.js";
 
-const Policy = z
+export const SalienceParameters = z
   .object({
-    halfLifeDays: HalfLives,
+    halfLifeDays: HalfLives.readonly(),
     weight: z.number().positive().max(1),
-    asOf: RecallTimePointSchema,
   })
   .strict();
 
-/** Internal experiment only. Capture the recording clock independently of validAt. */
+const Policy = SalienceParameters.extend({ asOf: RecallTimePointSchema });
+
+/** Capture the recording clock independently of validAt. */
 export function captureSalienceDecay(options: RetrieveOptions, hasFusion: boolean) {
   if (options.salienceDecay === undefined) return undefined;
   const parsed = Policy.safeParse(options.salienceDecay);
