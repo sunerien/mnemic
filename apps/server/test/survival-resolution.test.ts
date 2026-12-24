@@ -181,7 +181,25 @@ it.each<[string, (draft: Draft) => void]>([
   ["unknown profile", ({ pair }) => (pair.resolutionProfile = "other")],
   ["missing snapshot", ({ pair }) => Reflect.deleteProperty(pair, "mnemicFlagsSnapshot")],
   ["reranking", ({ pair }) => (pair.mnemicFlagsSnapshot.flags.reranker = true)],
-  ["decay", ({ pair }) => (pair.mnemicFlagsSnapshot.flags.decay = true)],
+  ["missing decay profile", ({ pair }) => (pair.mnemicFlagsSnapshot.flags.decay = true)],
+  [
+    "decay without RRF",
+    ({ pair }) => {
+      Reflect.deleteProperty(pair, "resolutionProfile");
+      pair.mnemicFlagsSnapshot.flags.read_time_resolution = false;
+      pair.mnemicFlagsSnapshot.flags.decay = true;
+      for (const row of pair.rows) Reflect.deleteProperty(row.mnemic, "replay");
+      Object.assign(pair, { decayProfile: "idle-30d-v1" });
+    },
+  ],
+  ["profile without decay", ({ pair }) => Object.assign(pair, { decayProfile: "idle-30d-v1" })],
+  [
+    "unknown decay profile",
+    ({ pair }) => {
+      pair.mnemicFlagsSnapshot.flags.decay = true;
+      Object.assign(pair, { decayProfile: "other" });
+    },
+  ],
   [
     "more than five anchors",
     ({ pair }) => {

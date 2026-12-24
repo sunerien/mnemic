@@ -126,6 +126,7 @@ async function executePair(
     inputTokenBudget: options.inputTokenBudget,
     topK,
     ...(mnemic.resolutionProfile ? { resolutionProfile: mnemic.resolutionProfile } : {}),
+    ...(mnemic.decayProfile ? { decayProfile: mnemic.decayProfile } : {}),
     mnemicFlagsSnapshot: mnemic.mnemicFlagsSnapshot,
     ...(callBudget ? { modelCallBudget: callBudget.summary() } : {}),
     rows,

@@ -593,6 +593,11 @@ it.each([
   { resolutionExperiment: "write", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { mnemicFlagOverrides: { read_time_reinforcement: 1 } },
   { mnemicFlagOverrides: { retrieval_time: 1 } },
+  { mnemicFlagOverrides: { decay: true } },
+  {
+    resolutionExperiment: "write",
+    mnemicFlagOverrides: { decay: true, read_time_reinforcement: true },
+  },
   { mnemicFlagOverrides: { read_time_resolution: true } },
 ])("rejects invalid pair metadata before database writes or model calls (%j)", async (invalid) => {
   const { models, answerModel, deps } = setup([]);
@@ -930,6 +935,104 @@ function decisionsBySession(
     return generate();
   });
 }
+
+it("requires an explicit experiment when the stored decay switch is enabled", async () => {
+  const before = await readFeatureFlags(t.db);
+  const { models, deps } = setup([]);
+  const options = { inputTokenBudget: 25, resolutionExperiment: "write", questionIds: [at50!.id] };
+  try {
+    await t.sql`update feature_flags set flags=jsonb_set(flags,'{decay}','true')`;
+    const projects = await t.sql`select id from projects order by id`;
+    await expect(runSurvivalMnemic(options, deps)).rejects.toThrow(
+      "unsupported feature flag enabled",
+    );
+    expect(models.generate).not.toHaveBeenCalled();
+    expect(await t.sql`select id from projects order by id`).toEqual(projects);
+    const control = await runSurvivalMnemic(
+      { ...options, mnemicFlagOverrides: { decay: false } },
+      deps,
+    );
+    expect(control.mnemicFlagsSnapshot.flags.decay).toBe(false);
+    expect(control).not.toHaveProperty("decayProfile");
+    expect((await readFeatureFlags(t.db)).flags.decay).toBe(true);
+  } finally {
+    await t.sql`update feature_flags set flags=${JSON.stringify(before.flags)}::jsonb`;
+  }
+});
+
+it.each(["write", "read"])(
+  "projects salience after 30 idle days for the %s RRF arm only",
+  async (resolutionExperiment) => {
+    const stored = await readFeatureFlags(t.db);
+    async function execute(enabled: boolean) {
+      const { models, deps } = measuredFixture();
+      decisionsBySession(models, {
+        7: candidate({ type: "progress", valid_time: "2000-01-01" }),
+        20: candidate({ type: "fact", subject: "stable-project", valid_time: "2000-01-01" }),
+      });
+      const overrides = { decay: enabled, retrieval_keyword: false, retrieval_time: true };
+      const pending = runMeasuredSurvivalPair(
+        {
+          ...measuredOptions,
+          questionIds: [first!.questions[0]!.id, at50!.id],
+          resolutionExperiment,
+          maxModelCalls: 110,
+          mnemicFlagOverrides: overrides,
+        },
+        deps,
+      );
+      overrides.decay = !enabled;
+      const pair = await pending;
+      expect(pair.modelCallBudget?.used).toBe(110);
+      expect(pair.mnemicFlagsSnapshot.flags.decay).toBe(enabled);
+      const sources = ["database-s7-message", "database-s20-message"];
+      if (enabled) sources.reverse();
+      const clocks = new Set<string>();
+      for (const { mnemic } of pair.rows) {
+        expect(mnemic.sourceEvidenceIds).toEqual(sources);
+        const [trace] =
+          await t.sql`select flags_snapshot, query_valid_at, candidates from retrieval_traces
+        where id=${mnemic.traceId} and project_id=${mnemic.projectId}`;
+        expect(trace!.flags_snapshot).toEqual(pair.mnemicFlagsSnapshot);
+        const candidates = trace!.candidates;
+        expect(candidates).toHaveLength(2);
+        if (enabled) {
+          const stable = candidates[0].salienceDecay;
+          const progress = candidates[1].salienceDecay;
+          expect(stable).toMatchObject({ projected: 0.9, halfLifeDays: null, weight: 0.5 });
+          expect(progress).toMatchObject({ halfLifeDays: 7, weight: 0.5, asOf: stable.asOf });
+          expect(progress.elapsedDays).toBeCloseTo(30, 3);
+          expect(progress.projected).toBeCloseTo(0.9 * 2 ** (-30 / 7), 4);
+          expect(Date.parse(progress.asOf) - Date.parse(trace!.query_valid_at)).toBeGreaterThan(
+            29 * 86400000,
+          );
+          clocks.add(progress.asOf);
+        } else for (const c of candidates) expect(c).not.toHaveProperty("salienceDecay");
+      }
+      expect(clocks.size).toBe(enabled ? 1 : 0);
+      const id = pair.rows[0]!.mnemic.projectId;
+      expect(
+        await t.sql`select salience::float8,evidence_count from beliefs where project_id=${id}`,
+      ).toEqual(Array(2).fill({ salience: 0.9, evidence_count: 1 }));
+      return prepareSurvivalReview(pair);
+    }
+    const control = await execute(false);
+    const variant = await execute(true);
+    expect(control.pair).not.toHaveProperty("decayProfile");
+    expect(scoreSurvivalPair(variant)).toMatchObject({ decayProfile: "idle-30d-v1" });
+    for (const input of [
+      { control, variant },
+      { control: [variant], variant: [control] },
+    ]) {
+      expect(compareSurvivalAblation(input)).toMatchObject({
+        flag: "decay",
+        decayProfile: "idle-30d-v1",
+        usageDelta: { totalTokens: "0" },
+      });
+    }
+    expect(await readFeatureFlags(t.db)).toEqual(stored);
+  },
+);
 
 it("compares measured reinforcement across checkpoints without changing confidence, evidence or calls", async () => {
   const stored = await readFeatureFlags(t.db);

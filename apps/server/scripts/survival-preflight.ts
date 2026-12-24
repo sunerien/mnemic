@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { checkResolutionFlags } from "./benchmark-options.js";
-import { survivalPairOptions } from "./survival-pair-options.js";
+import { survivalDecayExperiment, survivalPairOptions } from "./survival-pair-options.js";
 
 const unitCost = z.number().int().nonnegative().safe();
 const inputSchema = z
@@ -24,6 +24,10 @@ export function planSurvivalRun(input: unknown) {
   checkResolutionFlags(
     options.resolutionExperiment,
     options.mnemicFlagOverrides?.read_time_reinforcement === true,
+  );
+  const decay = survivalDecayExperiment(
+    options.resolutionExperiment,
+    options.mnemicFlagOverrides?.decay,
   );
   const dataset = buildMemorySurvivalDataset();
   const requested = new Set(options.questionIds);
@@ -76,6 +80,7 @@ export function planSurvivalRun(input: unknown) {
   return {
     schemaVersion: dataset.schemaVersion,
     datasetId: dataset.datasetId,
+    ...(decay ? { decayProfile: decay.id } : {}),
     options,
     projectCount: projects.length,
     questionCount,

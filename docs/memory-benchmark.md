@@ -168,7 +168,7 @@ and `read_time_reinforcement`. For example,
 that run. Redaction still applies. Overrides leave the stored flags unchanged.
 Only an explicit `read_time_reinforcement: true` enables [reinforcement](#survival-reinforcement).
 Use the separate `resolutionExperiment` option for a [resolution comparison](#survival-resolution).
-The runner rejects enabled flags that require
+Use the RRF profile for the [decay comparison](#survival-decay). The runner rejects enabled flags that require
 unsupported capabilities before replay starts.
 
 To measure time filtering, run the same probes twice with
@@ -640,8 +640,46 @@ planned selection and the answer stays ungraded.
 Omit `resolutionExperiment` for the original ranking path. Use one profile
 per comparison in `eval:survival-ablation` and `eval:survival-matrix`.
 The original path supports reinforcement. The `rrf-v1` profile supports
-resolution and rejects reinforcement in both arms. To report both effects
+resolution and decay. Both RRF arms reject reinforcement. To report these effects
 together, use the [two-profile report](#compare-survival-across-retrieval-profiles).
+
+#### Survival decay
+
+Hold `resolutionExperiment` fixed at `"write"` or `"read"` for both arms. For
+example, use these two sets of options on fresh projects with identical
+questions, model versions, budgets and seed.
+
+```ts
+const base = { ...options, resolutionExperiment: "write" };
+const run = (decay: boolean) =>
+  runMeasuredSurvivalPair(
+    { ...base, mnemicFlagOverrides: { ...options.mnemicFlagOverrides, decay } },
+    deps,
+  );
+const control = await run(false);
+const variant = await run(true);
+```
+
+The enabled arm records `decayProfile: "idle-30d-v1"`. At each project
+checkpoint the runner samples the database clock after writeback and adds
+30 periods of 24 hours. All probes at that checkpoint use that instant for
+[salience scoring](runtime-salience.md). The effective-date filter still
+uses the live query time. The experiment leaves stored timestamps and
+salience unchanged. Actual elapsed time since creation or confirmation
+includes time spent replaying later messages. Session counts do not
+represent elapsed days.
+
+This profile fixes the weight at 0.5 and half-lives at 28 days for decisions,
+14 for preferences and 7 for progress. Facts retain their baseline salience.
+These are illustrative parameters. The comparison measures the effect of
+applying projected salience to RRF scores, including the baseline salience
+weight. Inspect `candidates[].salienceDecay` in each retrieval trace for
+the clock, age, base score and projection.
+
+Set `decay` explicitly. A stored enabled flag alone cannot select an evaluation
+policy and stops the run before project creation. An explicit `false` overrides
+that stored value for the control. The original ranking path cannot enable
+decay. Scoring rejects a missing, unknown or inconsistent profile.
 
 #### Survival reinforcement
 
@@ -702,9 +740,10 @@ snapshots and a shared call limit.
 
 ### Compare Survival module contributions
 
-Use one shared control to compare up to seven switches on the same questions.
+Use one shared control to compare up to seven switches on the original path
+or eight with RRF on the same questions.
 Supply one graded review or an array of graded reviews per JSONL line.
-Start with the control, then provide one to seven variants. For example,
+Start with the control, then provide one variant per switch. For example,
 with the gate enabled and entity retrieval disabled in the control, run
 
 ```sh
@@ -768,9 +807,10 @@ The first run for each profile is its control. Both controls must have
 identical effective flags. Database revisions may differ. Use fresh projects,
 trace IDs, versions and observations across runs. Each profile needs at least
 one variant. Each variant flips one switch relative to its own control.
-Measure a switch only once across the report. For all eight supported
+Measure a switch only once across the report. For all nine supported
 switches, add the six default variants for vector, keyword, entity, time,
-Gate and authority to the four runs above. Check `missingFlags` and `unsupportedFlags`
+Gate and authority to the four runs above. Run one more write experiment
+on fresh projects, changing only `mnemicFlagOverrides.decay` to `true`. Check `missingFlags` and `unsupportedFlags`
 before interpreting the result.
 
 Each checkpoint uses the intersection of graded Mnemic answers that fit
@@ -1455,7 +1495,8 @@ server clock. The time filter checks the current version only, so a
 historical probe can receive no memory after a correction. Keep that
 outcome when grading. The runner never substitutes a gold fact.
 
-The run inherits stored flags and accepts the [same overrides as Survival](#run-both-methods-together).
+The run inherits stored flags and accepts the [Survival overrides](#run-both-methods-together)
+except for the Survival-specific decay option.
 It pins one effective snapshot. The optional `maxModelCalls` covers extraction,
 indexing, query embeddings and answer calls. It excludes work inside
 the answer adapter and tokenizer. Exhaustion stops the run with

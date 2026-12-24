@@ -8,7 +8,11 @@ import {
 } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { scoreMemorySurvival } from "./memory-survival-scoring.js";
-import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
+import {
+  benchmarkResolutionProfile,
+  survivalCallBudgetSchema,
+  survivalDecayProfile,
+} from "./survival-pair-options.js";
 
 const methods = ["mnemic", "vector-memory"] as const;
 const grade = z.enum(["correct", "incorrect", "abstain"]);
@@ -50,6 +54,7 @@ const pairSchema = z
     topK: positiveInteger,
     inputTokenBudget: positiveInteger,
     resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
+    decayProfile: z.literal(survivalDecayProfile.id).optional(),
     modelCallBudget: survivalCallBudgetSchema.optional(),
     metering: meteringSchema.optional(),
     mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.optional(),
@@ -188,9 +193,10 @@ function validatePair(pair: z.infer<typeof pairSchema>) {
 
   const flags = pair.mnemicFlagsSnapshot?.flags;
   if (
-    pair.resolutionProfile
-      ? !flags || flags.read_time_reinforcement || flags.decay || flags.reranker
-      : flags?.read_time_resolution
+    (flags?.decay === true) !== (pair.decayProfile !== undefined) ||
+    (pair.resolutionProfile
+      ? !flags || flags.read_time_reinforcement || flags.reranker
+      : flags?.read_time_resolution || flags?.decay)
   )
     throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
 
@@ -496,6 +502,7 @@ export function scoreSurvivalPair(input: unknown) {
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
     ...(pair.resolutionProfile ? { resolutionProfile: pair.resolutionProfile } : {}),
+    ...(pair.decayProfile ? { decayProfile: pair.decayProfile } : {}),
     ...(pair.modelCallBudget ? { modelCallBudget: pair.modelCallBudget } : {}),
     ...(pair.metering ? { metering: pair.metering } : {}),
     ...(pair.mnemicFlagsSnapshot ? { mnemicFlagsSnapshot: pair.mnemicFlagsSnapshot } : {}),

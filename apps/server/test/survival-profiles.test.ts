@@ -13,6 +13,7 @@ function run(n: number, rrf: boolean, flag?: keyof FeatureFlags, count = 1) {
     if (flag) flags[flag] = !flags[flag];
     pair.mnemicFlagsSnapshot.revision = n;
     if (rrf) Object.assign(pair, { resolutionProfile: "rrf-v1" });
+    if (flag === "decay") Object.assign(pair, { decayProfile: "idle-30d-v1" });
     const base = 10000 * n + 100 * index;
     for (const [i, { mnemic }] of pair.rows.entries()) {
       mnemic.projectId = uuid(base);
@@ -106,9 +107,10 @@ it("uses one eligible set across profiles but computes each effect against its o
     "retrieval_entity",
     "retrieval_time",
     "memory_gate",
+    "decay",
     "authority_resolution",
   ]);
-  expect(report.unsupportedFlags).toEqual(["decay", "reranker"]);
+  expect(report.unsupportedFlags).toEqual(["reranker"]);
   expect(await compareSurvivalProfiles([[baseline], boost, write, [read]])).toEqual(report);
   await expect(compareSurvivalMatrix([baseline, boost, write, read])).rejects.toThrow(
     "MISMATCHED_SURVIVAL_ABLATION_RUNS",
@@ -179,7 +181,7 @@ it("preserves profile-specific usage deltas, exposure and revisions without answ
   expect(JSON.stringify(result)).not.toMatch(/private-answer|01956fd4|traceId|sourceEvidenceIds/);
 });
 
-it("covers eight distinct switches over 180 probes in independent, reordered batches", async () => {
+it("covers nine distinct switches over 180 probes in independent, reordered batches", async () => {
   const flags = [
     "retrieval_vector",
     "retrieval_keyword",
@@ -193,13 +195,20 @@ it("covers eight distinct switches over 180 probes in independent, reordered bat
     run(1, false, undefined, 20),
     run(2, true, undefined, 20).reverse(),
     run(3, true, "read_time_resolution", 20),
+    run(11, true, "decay", 20),
     ...flags.map((flag, i) => run(i + 4, false, flag, 20)).reverse(),
   ]);
   expect(report.missingFlags).toEqual([]);
   expect(report.groups.flatMap((g) => g.variants.map((v) => v.flag))).toEqual([
     ...flags,
+    "decay",
     "read_time_resolution",
   ]);
+  expect(report.groups[1]!.variants[0]).toMatchObject({
+    flag: "decay",
+    decayProfile: "idle-30d-v1",
+  });
+  expect(report.groups[1]!.control).not.toHaveProperty("decayProfile");
   expect(report.checkpoints.map((c) => [c.checkpoint, c.jointlyGradedQuestions])).toEqual([
     [50, 60],
     [100, 60],

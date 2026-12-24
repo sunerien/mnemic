@@ -13,7 +13,14 @@ import { summarizeSurvivalProbes, validateGradedSurvivalPair } from "./survival-
 const flags = FeatureFlagsSchema.keyof().options;
 
 function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unknown) {
-  const { settings, metadata, submission, metering } = read(Array.isArray(input) ? input : [input]);
+  const {
+    settings: armSettings,
+    metadata,
+    submission,
+    metering,
+  } = read(Array.isArray(input) ? input : [input]);
+  // The fixed decay policy belongs to the enabled arm, not the common RRF settings.
+  const { decayProfile, ...settings } = armSettings;
   const validated = validateGradedSurvivalPair(submission);
   const { checkpoints, probes, pair } = validated;
   // Do not keep answers, evidence or the parsed submission while reading the next line.
@@ -23,7 +30,7 @@ function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unkno
   }));
   return {
     settings,
-    metadata,
+    metadata: { ...metadata, ...(decayProfile ? { decayProfile } : {}) },
     metering,
     probesByCheckpoint,
     grades: summarizeSurvivalProbes(validated),
