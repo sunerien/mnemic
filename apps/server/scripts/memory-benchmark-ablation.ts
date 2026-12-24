@@ -63,6 +63,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
     outcomes,
     summary: {
       flagsSnapshot: mnemic.mnemicFlagsSnapshot,
+      ...(mnemic.decayProfile ? { decayProfile: mnemic.decayProfile } : {}),
       callsUsed: modelCallBudget?.used ?? null,
       usage: { totalTokens, estimatedCost },
       ...(metering ? { metering } : {}),

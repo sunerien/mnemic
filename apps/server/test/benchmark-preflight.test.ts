@@ -85,6 +85,22 @@ it("uses each latest cutoff even when an earlier probe follows deletion in datas
   });
 });
 
+it.each(["write", "read"])("plans decay against the same %s RRF budget", (resolutionExperiment) => {
+  const plan = (decay: boolean) =>
+    planMemoryBenchmark({
+      options: { ...options, resolutionExperiment, mnemicFlagOverrides: { decay } },
+    });
+  const control = plan(false);
+  expect(control).not.toHaveProperty("decayProfile");
+  expect(plan(true)).toMatchObject({
+    decayProfile: "idle-30d-v1",
+    options: { mnemicFlagOverrides: { decay: true } },
+    questionCount: 100,
+    calls: control.calls,
+    budget: control.budget,
+  });
+});
+
 it.each(["write", "read"])("keeps baseline embeddings with the native route off (%s)", (mode) => {
   const request = {
     ...options,
@@ -124,7 +140,12 @@ it.each([
   { resolutionExperiment: "write", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { mnemicFlagOverrides: { retrieval_vector: "false" } },
   { mnemicFlagOverrides: { reranker: true } },
-  { resolutionExperiment: "write", mnemicFlagOverrides: { decay: true } },
+  { mnemicFlagOverrides: { decay: true } },
+  { resolutionExperiment: "write", mnemicFlagOverrides: { decay: "true" } },
+  {
+    resolutionExperiment: "read",
+    mnemicFlagOverrides: { decay: true, read_time_reinforcement: true },
+  },
   { unknown: 1 },
 ])("rejects unsupported suite settings (%j)", (invalid) => {
   expect(() => planMemoryBenchmark({ options: { ...options, ...invalid } })).toThrow();

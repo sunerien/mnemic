@@ -10,6 +10,7 @@ export const benchmarkFlagOverridesSchema = FeatureFlagsSchema.pick({
   retrieval_entity: true,
   retrieval_time: true,
   memory_gate: true,
+  decay: true,
   authority_resolution: true,
   read_time_reinforcement: true,
 }).partial();
@@ -26,29 +27,26 @@ export const benchmarkResolutionProfile = Object.freeze({
   }),
 } as const);
 // Version the entire projection policy so a saved comparison has one interpretation.
-export const survivalDecayProfile = Object.freeze({
+export const benchmarkDecayProfile = Object.freeze({
   id: "idle-30d-v1",
   idleDays: 30,
   halfLifeDays: Object.freeze({ decision: 28, preference: 14, progress: 7 }),
   weight: 0.5,
 } as const);
 
-export function survivalDecayExperiment(
+export function benchmarkDecayExperiment(
+  scope: "SURVIVAL" | "BENCHMARK",
   experiment: "read" | "write" | undefined,
   enabled: boolean | undefined,
 ) {
   if (!enabled) return undefined;
-  if (!experiment) throw Error("INVALID_SURVIVAL_DECAY_PROFILE");
-  return survivalDecayProfile;
+  if (!experiment) throw Error("INVALID_" + scope + "_DECAY_PROFILE");
+  return benchmarkDecayProfile;
 }
 
 export const survivalMnemicOptions = baselineOptions.extend({
   resolutionExperiment: z.enum(["write", "read"]).optional(),
-  mnemicFlagOverrides: benchmarkFlagOverridesSchema
-    .extend({
-      decay: FeatureFlagsSchema.shape.decay.optional(),
-    })
-    .optional(),
+  mnemicFlagOverrides: benchmarkFlagOverridesSchema.optional(),
 });
 export const survivalPairOptions = survivalMnemicOptions.extend({
   maxModelCalls: callLimit.optional(),

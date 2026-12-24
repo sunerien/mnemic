@@ -13,7 +13,11 @@ import {
   usageBreakdownSchema,
 } from "./memory-run-comparison.js";
 import { assessPreparedScale } from "./memory-scale-acceptance.js";
-import { benchmarkResolutionProfile, survivalCallBudgetSchema } from "./survival-pair-options.js";
+import {
+  benchmarkDecayProfile,
+  benchmarkResolutionProfile,
+  survivalCallBudgetSchema,
+} from "./survival-pair-options.js";
 
 const uuid = z.string().uuid();
 const positive = z.number().int().positive().safe();
@@ -46,9 +50,8 @@ const runSchema = z
         seed: z.number().int().safe(),
         inputTokenBudget: positive,
         resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
-        mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.refine(
-          ({ flags }) => !flags.reranker && !flags.decay,
-        ),
+        decayProfile: z.literal(benchmarkDecayProfile.id).optional(),
+        mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.refine(({ flags }) => !flags.reranker),
         rows: z
           .array(
             z.discriminatedUnion("status", [
@@ -69,6 +72,11 @@ export function prepareMemoryBenchmarkReview(input: unknown) {
 function reviewRun(run: z.infer<typeof runSchema>) {
   const { mnemic } = run;
   const flags = mnemic.mnemicFlagsSnapshot.flags;
+  if (
+    flags.decay !== (mnemic.decayProfile !== undefined) ||
+    (flags.decay && !mnemic.resolutionProfile)
+  )
+    throw Error("INVALID_BENCHMARK_DECAY_PROFILE");
   if (mnemic.resolutionProfile ? flags.read_time_reinforcement : flags.read_time_resolution)
     throw Error("INVALID_BENCHMARK_RESOLUTION_FLAGS");
   const { review: suite, calls } = inspectMemoryBaselineReview(run.suite);
@@ -276,6 +284,7 @@ export function buildMemoryBenchmarkReport(input: unknown) {
     schemaVersion: 1,
     settings: benchmarkSettings(draft),
     flagsSnapshot: draft.mnemic.mnemicFlagsSnapshot,
+    ...(draft.mnemic.decayProfile ? { decayProfile: draft.mnemic.decayProfile } : {}),
     callsUsed: draft.modelCallBudget?.used ?? null,
     metering,
     ...(mnemicUsageBreakdown && { mnemicUsageBreakdown }),
