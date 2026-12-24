@@ -34,4 +34,5 @@ Keep replay-aware readers until rollback has removed all producer instances.
 
 Write operations record the read-time-resolution snapshot without executing replay, just as
 they already do for reranker. This keeps legacy/durable extraction and manual writes usable
-while a trusted read experiment is enabled. Unbound reads and unsupported decay remain rejected.
+while a trusted read experiment is enabled. Unbound reads still reject enabled replay.
+The same [write scope](write-feature-flag-scope.md) covers the decay flag.

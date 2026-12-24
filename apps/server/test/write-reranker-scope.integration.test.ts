@@ -17,7 +17,7 @@ import { setupTestDb, type TestDb } from "./db-helper.js";
 import { TEST_MASTER_KEY } from "./test-keys.js";
 import { candidate, durableModels } from "./fixtures/durable-models.js";
 let t: TestDb;
-const models = durableModels();
+let models: ReturnType<typeof durableModels>;
 beforeAll(async () => {
   t = await setupTestDb({ isolated: true });
   await createProvider(t.db, TEST_MASTER_KEY, {
@@ -31,9 +31,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("unexpected network"));
   vi.stubEnv("MNEMIC_READ_REINFORCE", undefined);
-  models.generate.mockClear();
-  models.embedding.mockClear();
-  models.output([candidate()]);
+  models = durableModels();
   await t.sql`update feature_flags set flags=${JSON.stringify({ ...DEFAULT_FEATURE_FLAGS, reranker: true })}::jsonb,revision=0 where scope='server'`;
 });
 afterEach(async () => {
@@ -70,9 +68,9 @@ async function message(f: Awaited<ReturnType<typeof seed>>) {
 }
 const fact = (over: Record<string, unknown> = {}) =>
   attachAuthority(candidate(over) as Parameters<typeof attachAuthority>[0]);
-it("Gate off bypasses scoring but always redacts and audits secrets", async () => {
+it.each([false, true])("Gate off redacts and audits secrets with decay=%s", async (decay) => {
   const f = await seed();
-  await configure({ memory_gate: false });
+  await configure({ memory_gate: false, decay });
   const evaluate = vi.spyOn(gate, "evaluateGate");
   const priorAudits =
     await t.sql`select id from audit_log where action='redact' and target='candidate.value'`;
@@ -106,23 +104,32 @@ it("Gate enabled still rejects low confidence", async () => {
   const f = await seed();
   expect((await processCandidate(t.db, f.p, fact({ confidence: 0.1 }), f.m)).decision).toBe("SKIP");
 });
-it("pending retry honors Gate off without rescoring sanitized stored candidates", async () => {
-  const f = await seed();
-  await createPending(t.db, {
-    projectId: f.p,
-    candidate: fact({ confidence: 0.1 }),
-    gateScores: { importance: 0.9, novelty: 1, futureUtility: 1, specificity: 1, confidence: 0.1 },
-    evidenceId: f.m,
-    ttlMs: 10000,
-  });
-  await configure({ memory_gate: false });
-  const score = vi.spyOn(gate, "evaluateGate");
-  const promoted = await retryPendingGroup(t.db, f.p, "queue-project", "database");
-  expect(promoted).toHaveLength(1);
-  expect(promoted[0]!.status).toBe("promoted");
-  expect(score).not.toHaveBeenCalled();
-});
-it.each(["legacy", "durable"])(
+it.each([false, true])(
+  "pending retry honors Gate off without rescoring with decay=%s",
+  async (decay) => {
+    const f = await seed();
+    await createPending(t.db, {
+      projectId: f.p,
+      candidate: fact({ confidence: 0.1 }),
+      gateScores: {
+        importance: 0.9,
+        novelty: 1,
+        futureUtility: 1,
+        specificity: 1,
+        confidence: 0.1,
+      },
+      evidenceId: f.m,
+      ttlMs: 10000,
+    });
+    await configure({ memory_gate: false, decay });
+    const score = vi.spyOn(gate, "evaluateGate");
+    const promoted = await retryPendingGroup(t.db, f.p, "queue-project", "database");
+    expect(promoted).toHaveLength(1);
+    expect(promoted[0]!.status).toBe("promoted");
+    expect(score).not.toHaveBeenCalled();
+  },
+);
+it.each(["legacy", "durable"] as const)(
   "%s extraction freezes flags before the SDK call through Gate and Resolver",
   async (mode) => {
     const f = await seed();
@@ -151,21 +158,8 @@ it.each(["legacy", "durable"])(
       return normal();
     });
     const id = await message(f);
-    if (mode === "legacy")
-      await runExtractionWriteback(
-        t.db,
-        TEST_MASTER_KEY,
-        { projectId: f.p, text: "new decision", evidenceId: id },
-        { factory: models.factory },
-      );
-    else {
-      await enqueueExtraction(t.db, f.p, id);
-      const [task] = await claimTasks(t.db, { projectId: f.p, types: ["EXTRACT"], leaseMs: 10000 });
-      await createMemoryTaskHandlers(t.db, TEST_MASTER_KEY, { factory: models.factory }).EXTRACT(
-        task!,
-        { signal: new AbortController().signal, checkpoint: () => {} },
-      );
-    }
+    await extract(mode, f, id);
+    expect(models.generate).toHaveBeenCalledTimes(1);
     const observations = await t.sql`select * from observations where evidence_id=${id}`;
     expect(observations).toHaveLength(1);
     const [trace] =
@@ -175,31 +169,64 @@ it.each(["legacy", "durable"])(
     expect((await readFeatureFlags(t.db)).revision).toBe(old.revision + 1);
   },
 );
-it.each(["legacy", "durable"])(
-  "%s rejects unsupported flags before any SDK invocation or business effect",
+
+async function extract(
+  mode: "legacy" | "durable",
+  f: Awaited<ReturnType<typeof seed>>,
+  id: string,
+) {
+  if (mode === "legacy")
+    await runExtractionWriteback(
+      t.db,
+      TEST_MASTER_KEY,
+      { projectId: f.p, text: "new decision", evidenceId: id },
+      { factory: models.factory },
+    );
+  else {
+    await enqueueExtraction(t.db, f.p, id);
+    const [task] = await claimTasks(t.db, { projectId: f.p, types: ["EXTRACT"], leaseMs: 10000 });
+    await createMemoryTaskHandlers(t.db, TEST_MASTER_KEY, { factory: models.factory }).EXTRACT(
+      task!,
+      { signal: new AbortController().signal, checkpoint: () => {} },
+    );
+  }
+}
+it.each(["legacy", "durable"] as const)(
+  "%s confirms fresh evidence with decay enabled and retains the pre-model snapshot",
   async (mode) => {
     const f = await seed();
-    await configure({ decay: true });
-    if (mode === "legacy")
-      await expect(
-        runExtractionWriteback(
-          t.db,
-          TEST_MASTER_KEY,
-          { projectId: f.p, text: "decision", evidenceId: f.m },
-          { factory: models.factory },
-        ),
-      ).rejects.toThrow("unsupported feature flag enabled");
-    else {
-      await enqueueExtraction(t.db, f.p, f.m);
-      const [task] = await claimTasks(t.db, { projectId: f.p, types: ["EXTRACT"], leaseMs: 10000 });
-      await expect(
-        createMemoryTaskHandlers(t.db, TEST_MASTER_KEY, { factory: models.factory }).EXTRACT(
-          task!,
-          { signal: new AbortController().signal, checkpoint: () => {} },
-        ),
-      ).rejects.toThrow("unsupported feature flag enabled");
-    }
-    expect(models.generate).not.toHaveBeenCalled();
-    expect(await t.sql`select * from observations where evidence_id=${f.m}`).toHaveLength(0);
+    const first = await ingestCandidate(t.db, f.p, fact({ confidence: 0.6, importance: 0.8 }), f.m);
+    const snapshot = await configure({ decay: true, read_time_resolution: true });
+    const id = await message(f);
+    const normal = models.generate.getMockImplementation()!;
+    models.generate.mockImplementationOnce(async () => {
+      await configure({ decay: false });
+      return normal();
+    });
+    await extract(mode, f, id);
+    expect(models.generate).toHaveBeenCalledTimes(1);
+    expect((await readFeatureFlags(t.db)).flags.decay).toBe(false);
+    expect(
+      await t.sql`select r.relation,r.flags_snapshot,b.evidence_count,
+      b.salience::float8 as salience,b.confidence::float8 as confidence,
+      b.last_confirmed_at=o.recorded_at as confirmed
+      from observations o join resolution_traces r on r.observation_id=o.id
+      join beliefs b on b.id=r.belief_id
+      where o.evidence_id=${id} and b.id=${first.beliefId}`,
+    ).toEqual([
+      {
+        relation: "strengthen",
+        flags_snapshot: snapshot,
+        evidence_count: 2,
+        salience: 0.8,
+        confidence: 0.7,
+        confirmed: true,
+      },
+    ]);
+    if (mode === "durable")
+      expect(
+        await t.sql`select status from memory_tasks where project_id=${f.p} and type='EXTRACT'`,
+      ).toEqual([{ status: "done" }]);
+    expect(await t.sql`select id from retrieval_traces where project_id=${f.p}`).toHaveLength(0);
   },
 );

@@ -20,7 +20,7 @@ UUIDv7 主键、唯一 scope='server' 保证最多一行。迁移 0013 插入初
 | retrieval_entity        | false   | #9 实体匹配         |
 | retrieval_time          | false   | #9 时间过滤         |
 | memory_gate             | true    | #15 准入判定        |
-| decay                   | false   | #10 衰减任务        |
+| decay                   | false   | #10 检索时衰减      |
 | reranker                | false   | #9 重排             |
 | authority_resolution    | true    | #5 权威消解         |
 | read_time_resolution    | false   | #9/#12 读时消解变体 |
@@ -135,10 +135,9 @@ HTTP 或模型输出不能设置 flagsSnapshot；现有输入契约仍拒绝额�
 管理 API 允许同时安装受信 Chat 和 Recall 检索绑定的实例启用 `reranker`。
 两项绑定都具备回放能力、持久化读时强化关闭且未设置 `MNEMIC_READ_REINFORCE=1` 时，管理 API 也允许启用
 [`read_time_resolution`](#read-time-resolution)。检索入口检查本次操作所需的能力，缺少对应能力时拒绝执行已启用的行为。
-声明 `memory_write` 的写入只在快照中记录这两个检索开关。
+声明 `memory_write` 的写入在快照中保留上述三个检索开关，均不执行对应的检索逻辑。见[写入行为与升级影响](write-feature-flag-scope.md)。
 聊天仍沿用既有“检索失败→无记忆回答”降级：可能继续调用聊天模型、保存聊天消息，这不是整个聊天请求的计费关闭开关。
-这可能让待提取任务退避、最终进入死信；修正配置不会自动重置既有死信。管理 API 已拒绝不受支持的启用；GET 仍可读取这种内部状态，便于修复。
-既有未配置的路径没有降级到默认值：缺失/损坏配置同样拒绝执行。
+缺失或损坏的配置仍会阻止提取，可能让任务退避并最终进入死信。修正配置不会自动重置已有死信。
 
 ## trace 快照与历史
 
