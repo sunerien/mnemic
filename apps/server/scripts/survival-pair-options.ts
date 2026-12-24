@@ -4,17 +4,15 @@ import { baselineOptions } from "./benchmark-answer.js";
 
 const callLimit = z.number().int().positive().safe();
 const modelLabel = z.string().trim().min(1);
-export const survivalFlagOverridesSchema = FeatureFlagsSchema.pick({
+export const benchmarkFlagOverridesSchema = FeatureFlagsSchema.pick({
   retrieval_vector: true,
   retrieval_keyword: true,
   retrieval_entity: true,
+  retrieval_time: true,
   memory_gate: true,
   authority_resolution: true,
   read_time_reinforcement: true,
 }).partial();
-export const benchmarkFlagOverridesSchema = survivalFlagOverridesSchema.extend({
-  retrieval_time: FeatureFlagsSchema.shape.retrieval_time.optional(),
-});
 // Both resolution arms use exactly the same anchor scoring path, including the control.
 export const benchmarkResolutionProfile = Object.freeze({
   id: "rrf-v1",
@@ -29,7 +27,7 @@ export const benchmarkResolutionProfile = Object.freeze({
 } as const);
 export const survivalMnemicOptions = baselineOptions.extend({
   resolutionExperiment: z.enum(["write", "read"]).optional(),
-  mnemicFlagOverrides: survivalFlagOverridesSchema.optional(),
+  mnemicFlagOverrides: benchmarkFlagOverridesSchema.optional(),
 });
 export const survivalPairOptions = survivalMnemicOptions.extend({
   maxModelCalls: callLimit.optional(),

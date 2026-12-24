@@ -2,7 +2,7 @@ import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { selectionExposure } from "./memory-run-comparison.js";
 import { createMatchedBatchReader, summarizeUsage, survivalUsageDelta } from "./survival-batch.js";
-import { survivalFlagOverridesSchema } from "./survival-pair-options.js";
+import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
 import { summarizeSurvivalProbes, validateGradedSurvivalPair } from "./survival-pair-scoring.js";
 
 const inputSchema = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
@@ -23,7 +23,7 @@ export function supportedSurvivalFlags(profile: Profile) {
   return FeatureFlagsSchema.keyof().options.filter((flag) => {
     if (flag === "read_time_resolution") return !!profile;
     if (flag === "read_time_reinforcement") return !profile;
-    return survivalFlagOverridesSchema.keyof().safeParse(flag).success;
+    return benchmarkFlagOverridesSchema.keyof().safeParse(flag).success;
   });
 }
 
@@ -127,7 +127,10 @@ export function compareSurvivalAblation(input: unknown) {
   }
 
   const flag = survivalAblationFlag(controlFlags, variantFlags, pair.resolutionProfile);
-  if ((pair.resolutionProfile || flag === "read_time_reinforcement") && !batches) {
+  if (
+    !batches &&
+    (pair.resolutionProfile || flag === "read_time_reinforcement" || flag === "retrieval_time")
+  ) {
     // A single draft can cover several projects. Enforce the same independent
     // project, trace and version identities as the batched and matrix paths.
     read([parsed.control]);

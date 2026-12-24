@@ -162,13 +162,28 @@ run, or omit it to run all 180 probes.
 
 For an ablation, pass `mnemicFlagOverrides` to the paired or standalone Mnemic
 runner. It accepts boolean overrides for `retrieval_vector`, `retrieval_keyword`,
-`retrieval_entity`, `memory_gate`, `authority_resolution` and `read_time_reinforcement`. For example,
+`retrieval_entity`, `retrieval_time`, `memory_gate`, `authority_resolution`
+and `read_time_reinforcement`. For example,
 `{ "mnemicFlagOverrides": { "memory_gate": false } }` disables Gate scoring for
 that run. Redaction still applies. Overrides leave the stored flags unchanged.
 Only an explicit `read_time_reinforcement: true` enables [reinforcement](#survival-reinforcement).
 Use the separate `resolutionExperiment` option for a [resolution comparison](#survival-resolution).
 The runner rejects enabled flags that require
 unsupported capabilities before replay starts.
+
+To measure time filtering, run the same probes twice with
+`mnemicFlagOverrides.retrieval_time` set to `false` and `true`. Omitting
+the override inherits the stored flag. Use fresh projects, traces and versions
+for each arm, including comparisons between two individual reviews.
+
+Session 50, 100 or 500 determines which messages are visible. Survival
+probes have no explicit effective date. With filtering enabled, retrieval
+uses the server's UTC query time and records it in
+`retrieval_traces.query_valid_at`. The filter excludes current versions
+that take effect in the future. With filtering disabled, this field is null
+and the usual expiry check still applies. Neither arm searches prior versions
+by date. The session 7 question still runs at the selected checkpoint.
+Check the recorded times when comparing runs near a validity boundary.
 
 `mnemicFlagsSnapshot` records the effective flags and the source database
 revision in the artifact, grading draft and score report. Keep the flags
@@ -687,9 +702,9 @@ snapshots and a shared call limit.
 
 ### Compare Survival module contributions
 
-Use one shared control to compare up to six switches on the same questions.
+Use one shared control to compare up to seven switches on the same questions.
 Supply one graded review or an array of graded reviews per JSONL line.
-Start with the control, then provide one to six variants. For example,
+Start with the control, then provide one to seven variants. For example,
 with the gate enabled and entity retrieval disabled in the control, run
 
 ```sh
@@ -753,9 +768,9 @@ The first run for each profile is its control. Both controls must have
 identical effective flags. Database revisions may differ. Use fresh projects,
 trace IDs, versions and observations across runs. Each profile needs at least
 one variant. Each variant flips one switch relative to its own control.
-Measure a switch only once across the report. For all seven supported
-switches, add the five default variants for vector, keyword, entity, Gate
-and authority to the four runs above. Check `missingFlags` and `unsupportedFlags`
+Measure a switch only once across the report. For all eight supported
+switches, add the six default variants for vector, keyword, entity, time,
+Gate and authority to the four runs above. Check `missingFlags` and `unsupportedFlags`
 before interpreting the result.
 
 Each checkpoint uses the intersection of graded Mnemic answers that fit
@@ -1440,8 +1455,7 @@ server clock. The time filter checks the current version only, so a
 historical probe can receive no memory after a correction. Keep that
 outcome when grading. The runner never substitutes a gold fact.
 
-The run inherits stored flags and accepts the [Survival overrides](#run-both-methods-together)
-plus `retrieval_time`.
+The run inherits stored flags and accepts the [same overrides as Survival](#run-both-methods-together).
 It pins one effective snapshot. The optional `maxModelCalls` covers extraction,
 indexing, query embeddings and answer calls. It excludes work inside
 the answer adapter and tokenizer. Exhaustion stops the run with
