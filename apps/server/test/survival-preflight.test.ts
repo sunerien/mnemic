@@ -93,7 +93,27 @@ it.each([{ read_time_reinforcement: true }, { retrieval_time: true }, { retrieva
   },
 );
 
+it.each(["write", "read"])("plans a matched %s RRF decay comparison", (resolutionExperiment) => {
+  const run = (decay: boolean) =>
+    planSurvivalRun({
+      options: { ...options, resolutionExperiment, mnemicFlagOverrides: { decay } },
+    });
+  expect(run(true)).toMatchObject({
+    decayProfile: "idle-30d-v1",
+    options: { mnemicFlagOverrides: { decay: true } },
+    calls: run(false).calls,
+  });
+  expect(run(false)).not.toHaveProperty("decayProfile");
+});
+
 it.each([
+  { ...options, mnemicFlagOverrides: { decay: true } },
+  { ...options, resolutionExperiment: "write", mnemicFlagOverrides: { decay: "true" } },
+  {
+    ...options,
+    resolutionExperiment: "read",
+    mnemicFlagOverrides: { decay: true, read_time_reinforcement: true },
+  },
   { ...options, questionIds: ["unknown"] },
   { ...options, questionIds: ["database-at-50-current-choice", "database-at-50-current-choice"] },
   { ...options, questionIds: [] },

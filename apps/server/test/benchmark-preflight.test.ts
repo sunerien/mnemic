@@ -124,6 +124,7 @@ it.each([
   { resolutionExperiment: "write", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { mnemicFlagOverrides: { retrieval_vector: "false" } },
   { mnemicFlagOverrides: { reranker: true } },
+  { resolutionExperiment: "write", mnemicFlagOverrides: { decay: true } },
   { unknown: 1 },
 ])("rejects unsupported suite settings (%j)", (invalid) => {
   expect(() => planMemoryBenchmark({ options: { ...options, ...invalid } })).toThrow();

@@ -1,5 +1,5 @@
 import type { FeatureFlags } from "@mnemic/shared/flags";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { uuidv7 } from "uuidv7";
 import { answerMemories, type AnswerMemory } from "../src/chat/answer-memory.js";
@@ -22,7 +22,7 @@ import type { ModelCallBudget } from "./benchmark-call-budget.js";
 import { checkResolutionFlags } from "./benchmark-options.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
-import { benchmarkResolutionProfile } from "./survival-pair-options.js";
+import { benchmarkResolutionProfile, survivalDecayExperiment } from "./survival-pair-options.js";
 
 type Dataset = {
   schemaVersion: 1;
@@ -150,6 +150,8 @@ export async function runMnemicReplay(
   const experiment = options.resolutionExperiment;
   const readTime = experiment === "read";
   checkResolutionFlags(experiment, reinforce);
+  const decay =
+    scope === "SURVIVAL" ? survivalDecayExperiment(experiment, overrides.decay) : undefined;
   const stored = await readFeatureFlags(db);
   const mnemicFlagsSnapshot = await captureFeatureFlags(
     db,
@@ -164,7 +166,7 @@ export async function runMnemicReplay(
         },
       },
     },
-    { readTimeResolution: readTime },
+    { readTimeResolution: readTime, decay: !!decay },
   );
   const models = {
     providerName,
@@ -199,8 +201,10 @@ export async function runMnemicReplay(
       cutoff: project.sessions.findIndex(({ id }) => id === question.untilSessionId),
     }));
     const offset = rows.length;
+    let decayAsOf: string | undefined;
     for (const { question, index, cutoff } of schedule.sort((a, b) => a.cutoff - b.cutoff)) {
       if (cutoff < 0) throw Error("INVALID_" + scope + "_CUTOFF");
+      const advancing = replayed <= cutoff;
       while (replayed <= cutoff) {
         const session = project.sessions[replayed]!;
         const conversation = await createConversation(db, { projectId, title: session.id });
@@ -224,8 +228,25 @@ export async function runMnemicReplay(
         replayed++;
       }
 
+      // Project from the database clock once per visible prefix. Do not advance valid time.
+      if (decay && advancing) {
+        const [clock] = await db.execute<{ instant: string }>(sql`
+          select to_char((clock_timestamp() at time zone 'UTC') +
+            ${decay.idleDays}::integer * interval '24 hours',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as instant`);
+        decayAsOf = clock!.instant;
+      }
       const result = await retrieve(db, masterKey, projectId, question.text, {
         ...models,
+        ...(decay
+          ? {
+              salienceDecay: {
+                asOf: decayAsOf,
+                halfLifeDays: decay.halfLifeDays,
+                weight: decay.weight,
+              },
+            }
+          : {}),
         ...(experiment
           ? {
               fusion: benchmarkResolutionProfile.fusion,
@@ -270,6 +291,7 @@ export async function runMnemicReplay(
     datasetId: dataset.datasetId,
     method: "mnemic" as const,
     ...(experiment ? { resolutionProfile: benchmarkResolutionProfile.id } : {}),
+    ...(decay ? { decayProfile: decay.id } : {}),
     inputTokenBudget,
     mnemicFlagsSnapshot,
     rows,

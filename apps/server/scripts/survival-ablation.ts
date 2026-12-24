@@ -21,7 +21,7 @@ const matchedFields = [
 type Profile = ReturnType<typeof validateGradedSurvivalPair>["pair"]["resolutionProfile"];
 export function supportedSurvivalFlags(profile: Profile) {
   return FeatureFlagsSchema.keyof().options.filter((flag) => {
-    if (flag === "read_time_resolution") return !!profile;
+    if (flag === "read_time_resolution" || flag === "decay") return !!profile;
     if (flag === "read_time_reinforcement") return !profile;
     return benchmarkFlagOverridesSchema.keyof().safeParse(flag).success;
   });
@@ -127,6 +127,7 @@ export function compareSurvivalAblation(input: unknown) {
   }
 
   const flag = survivalAblationFlag(controlFlags, variantFlags, pair.resolutionProfile);
+  const decayProfile = pair.decayProfile ?? variant.pair.decayProfile;
   if (
     !batches &&
     (pair.resolutionProfile || flag === "read_time_reinforcement" || flag === "retrieval_time")
@@ -190,6 +191,7 @@ export function compareSurvivalAblation(input: unknown) {
     inputTokenBudget: pair.inputTokenBudget,
     topK: pair.topK,
     ...(pair.resolutionProfile ? { resolutionProfile: pair.resolutionProfile } : {}),
+    ...(decayProfile ? { decayProfile } : {}),
     ...(batches
       ? { control: batches.control.metadata, variant: batches.variant.metadata }
       : {
