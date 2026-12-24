@@ -1,7 +1,7 @@
 import { answerMemories, type AnswerMemory } from "./answer-memory.js";
 import { ReplayMemoryReferenceSchema, type CitedMemory } from "@mnemic/shared/chat";
 import type { ChatRetrievalBinding } from "../retrieval/chat-binding.js";
-import { captureFeatureFlags } from "../flags/runtime.js";
+import { captureManagedScoring } from "../retrieval/managed-binding.js";
 import { eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { generateText } from "ai";
@@ -134,7 +134,8 @@ export async function prepareAnswer(
       purpose: "chat" as const,
     },
   };
-  const { memoryBudgetModel, ...binding } = options.retrievalBinding ?? {};
+  const { memoryBudgetModel, ...binding }: Partial<ChatRetrievalBinding> =
+    options.retrievalBinding ?? {};
   // Keep the budget check and generation on the same selected model across awaits.
   const pinnedChat = memoryBudgetModel
     ? await resolveModel(db, masterKey, "chat", scoped)
@@ -151,13 +152,13 @@ export async function prepareAnswer(
         pinnedChat.modelId !== memoryBudgetModel.modelId)
     )
       throw Error("CHAT_MEMORY_BUDGET_MODEL_MISMATCH");
-    const retrievalOptions = { ...scoped, ...binding };
-    if (retrievalOptions.readTimeResolution) {
-      retrievalOptions.flagsSnapshot = await captureFeatureFlags(db, scoped, {
-        readTimeResolution: true,
-        reranker: true,
-      });
-    }
+    const retrievalOptions = {
+      ...scoped,
+      ...binding,
+      ...(binding.readTimeResolution || binding.salienceDecay
+        ? await captureManagedScoring(db, binding, scoped)
+        : {}),
+    };
     const r = await (options.retrieveFn ?? retrieve)(
       db,
       masterKey,

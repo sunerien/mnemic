@@ -268,6 +268,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerMemoryExportRoutes(app, options.db);
     registerAuditRoutes(app, options.db);
     registerFeatureFlagRoutes(app, options.db, {
+      decay: !!(recallBinding?.salienceDecay && chatRetrievalBinding?.salienceDecay),
       reranker: !!(recallBinding && chatRetrievalBinding),
       readTimeResolution:
         recallBinding?.readTimeResolution === true &&

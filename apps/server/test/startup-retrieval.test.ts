@@ -267,3 +267,28 @@ it("rejects model fields and remote URLs in the Recall budget", () => {
     ).toThrow(/^MNEMIC_RETRIEVAL_BINDING_JSON invalid$/);
   }
 });
+
+const decay = { halfLifeDays: { decision: 28, preference: 14, progress: 7 }, weight: 0.5 };
+it("freezes only the salience parameters on both bindings, leaving the clock to each request", () => {
+  const { recallBinding, chatRetrievalBinding } = resolveStartupRetrievalBindings(
+    JSON.stringify({ ...profile, salienceDecay: decay }),
+    ready,
+  );
+  for (const binding of [recallBinding, chatRetrievalBinding]) {
+    expect(binding?.salienceDecay).toEqual(decay);
+    expect(Object.isFrozen(binding?.salienceDecay)).toBe(true);
+    expect(Object.isFrozen(binding?.salienceDecay?.halfLifeDays)).toBe(true);
+  }
+});
+it.each([
+  null,
+  { ...decay, asOf: "2026-01-01T00:00:00Z" },
+  { ...decay, weight: 0 },
+  { ...decay, weight: 1.1 },
+  { ...decay, halfLifeDays: { ...decay.halfLifeDays, progress: 14 } },
+  { ...decay, halfLifeDays: { ...decay.halfLifeDays, fact: 90 } },
+])("rejects invalid managed salience parameters %j", (salienceDecay) => {
+  expect(() =>
+    resolveStartupRetrievalBindings(JSON.stringify({ ...profile, salienceDecay }), ready),
+  ).toThrow("MNEMIC_RETRIEVAL_BINDING_JSON invalid");
+});

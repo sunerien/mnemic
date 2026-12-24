@@ -181,48 +181,59 @@ it.each(["GET", "PUT"] as const)("%s query overrides fail before DB access", asy
   }
 });
 
-it.each([
-  ["neither replay capability", false, false, false, undefined, "flags.read_time_resolution"],
-  ["chat replay only", true, false, false, undefined, "flags.read_time_resolution"],
-  ["recall replay only", false, true, false, undefined, "flags.read_time_resolution"],
-  ["persisted reinforcement", true, true, true, undefined, "flags.read_time_reinforcement"],
-  ["environment reinforcement", true, true, false, "1", "flags.read_time_reinforcement"],
-] as const)(
-  "rejects replay with %s before DB access",
-  async (_label, chat, recall, reinforce, env, path) => {
-    const db = tripwire();
-    const binding = { fusion: { mode: "rrf", threshold: 0.001 }, rerankerProvider: {} };
-    const app = buildApp({
-      db: db.db,
-      authToken: token,
-      masterKey: TEST_MASTER_KEY,
-      modelDailyCallLimit: 100,
-      chatRetrievalBinding: chat ? { ...binding, readTimeResolution: true } : binding,
-      recallBinding: recall ? { ...binding, readTimeResolution: true } : binding,
-      logStream: { write: () => {} },
-    });
-    vi.stubEnv("MNEMIC_READ_REINFORCE", env);
-    try {
-      const r = await app.inject({
-        method: "PUT",
-        url: "/v1/config/flags",
-        headers: { authorization: `Bearer ${token}` },
-        payload: {
-          expected_revision: 0,
-          flags: {
-            ...DEFAULT_FEATURE_FLAGS,
-            read_time_resolution: true,
-            read_time_reinforcement: reinforce,
+for (const flag of ["read_time_resolution", "decay"] as const) {
+  const capability =
+    flag === "decay"
+      ? {
+          salienceDecay: {
+            halfLifeDays: { decision: 28, preference: 14, progress: 7 },
+            weight: 0.5,
           },
-        },
+        }
+      : { readTimeResolution: true };
+  it.each([
+    ["neither capability", false, false, false, undefined, `flags.${flag}`],
+    ["chat only", true, false, false, undefined, `flags.${flag}`],
+    ["recall only", false, true, false, undefined, `flags.${flag}`],
+    ["persisted reinforcement", true, true, true, undefined, "flags.read_time_reinforcement"],
+    ["environment reinforcement", true, true, false, "1", "flags.read_time_reinforcement"],
+  ] as const)(
+    `rejects ${flag} with %s before DB access`,
+    async (_label, chat, recall, reinforce, env, path) => {
+      const db = tripwire();
+      const binding = { fusion: { mode: "rrf", threshold: 0.001 }, rerankerProvider: {} };
+      const app = buildApp({
+        db: db.db,
+        authToken: token,
+        masterKey: TEST_MASTER_KEY,
+        modelDailyCallLimit: 100,
+        chatRetrievalBinding: chat ? { ...binding, ...capability } : binding,
+        recallBinding: recall ? { ...binding, ...capability } : binding,
+        logStream: { write: () => {} },
       });
-      expect(r.statusCode).toBe(400);
-      expect(r.headers["cache-control"]).toBe("no-store");
-      expect(r.json().errors).toEqual([expect.objectContaining({ path })]);
-      expect(db.count()).toBe(0);
-    } finally {
-      vi.unstubAllEnvs();
-      await app.close();
-    }
-  },
-);
+      vi.stubEnv("MNEMIC_READ_REINFORCE", env);
+      try {
+        const r = await app.inject({
+          method: "PUT",
+          url: "/v1/config/flags",
+          headers: { authorization: `Bearer ${token}` },
+          payload: {
+            expected_revision: 0,
+            flags: {
+              ...DEFAULT_FEATURE_FLAGS,
+              [flag]: true,
+              read_time_reinforcement: reinforce,
+            },
+          },
+        });
+        expect(r.statusCode).toBe(400);
+        expect(r.headers["cache-control"]).toBe("no-store");
+        expect(r.json().errors).toEqual([expect.objectContaining({ path })]);
+        expect(db.count()).toBe(0);
+      } finally {
+        vi.unstubAllEnvs();
+        await app.close();
+      }
+    },
+  );
+}

@@ -2,15 +2,18 @@ import { z } from "zod";
 import { parseRuntimeFusion, type RuntimeFusion } from "./runtime-fusion.js";
 import { MAX_RERANK_DOCUMENTS } from "./reranker-input.js";
 import { RerankerProviderSelectionSchema } from "./runtime-reranker.js";
+import { SalienceParameters } from "./runtime-salience.js";
 
 const Binding = z
   .object({
     fusion: z.unknown(),
+    salienceDecay: SalienceParameters.readonly().optional(),
     rerankerProvider: RerankerProviderSelectionSchema,
   })
   .strict();
 export type RecallBinding = Readonly<{
   fusion: RuntimeFusion;
+  salienceDecay?: Readonly<z.infer<typeof SalienceParameters>>;
   rerankerProvider: Readonly<z.infer<typeof RerankerProviderSelectionSchema>>;
 }>;
 
@@ -25,6 +28,7 @@ export function captureRecallBinding(value: unknown): RecallBinding | undefined 
       fusion: Object.freeze(
         fusion.mode === "weighted" ? { ...fusion, weights: Object.freeze(fusion.weights) } : fusion,
       ),
+      ...(input.salienceDecay ? { salienceDecay: input.salienceDecay } : {}),
       rerankerProvider: Object.freeze(input.rerankerProvider),
     });
   } catch {

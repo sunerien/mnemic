@@ -34,9 +34,10 @@ function fail(
 export function registerFeatureFlagRoutes(
   app: FastifyInstance,
   db: PostgresJsDatabase,
-  capabilities: { reranker?: boolean; readTimeResolution?: boolean } = {},
+  capabilities: { decay?: boolean; reranker?: boolean; readTimeResolution?: boolean } = {},
 ): void {
   // Captured from trusted app assembly, never from an HTTP payload.
+  const supportsDecay = capabilities.decay === true;
   const supportsReranker = capabilities.reranker === true;
   const supportsReplay = capabilities.readTimeResolution === true;
   const readQuery = (query: unknown) => Query.safeParse(query);
@@ -74,6 +75,7 @@ export function registerFeatureFlagRoutes(
       const unsupported = UNSUPPORTED_FEATURE_FLAGS.filter(
         (key) =>
           flags[key] &&
+          !(key === "decay" && supportsDecay) &&
           !(key === "reranker" && supportsReranker) &&
           !(key === "read_time_resolution" && supportsReplay),
       );
@@ -89,15 +91,17 @@ export function registerFeatureFlagRoutes(
           })),
         );
       if (
-        flags.read_time_resolution &&
+        (flags.decay || flags.read_time_resolution) &&
         (flags.read_time_reinforcement || process.env.MNEMIC_READ_REINFORCE === "1")
-      )
-        return fail(reply, request.id, 400, "读时消解要求关闭读时强化", [
+      ) {
+        const mode = flags.decay ? "显著性衰减" : "读时消解";
+        return fail(reply, request.id, 400, `${mode}要求关闭读时强化`, [
           {
             path: "flags.read_time_reinforcement",
-            message: "关闭持久化读时强化与 MNEMIC_READ_REINFORCE=1 后再启用读时消解",
+            message: `关闭持久化读时强化与 MNEMIC_READ_REINFORCE=1 后再启用${mode}`,
           },
         ]);
+      }
       try {
         const result = await updateFeatureFlags(db, body.data);
         if (result.kind === "conflict")

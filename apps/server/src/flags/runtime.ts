@@ -28,7 +28,7 @@ export async function captureFeatureFlags(
       ? createFeatureFlagSnapshot(options.flagsSnapshot)
       : undefined;
   const supported: Record<(typeof UNSUPPORTED_FEATURE_FLAGS)[number], boolean> = {
-    decay: writing || (supplied !== undefined && capabilities.decay === true),
+    decay: writing || capabilities.decay === true,
     reranker: writing || capabilities.reranker === true,
     read_time_resolution: writing || capabilities.readTimeResolution === true,
   };
