@@ -66,6 +66,40 @@ input, database errors and inconsistent trace parameters produce exit code 1
 and `SALIENCE_SERIES_FAILED` on stderr with no partial report. To stop running
 the experiment, omit the command. No deployment change is required.
 
+## Verify the managed lifecycle
+
+Run the managed HTTP tests alongside the time-series experiment. The tests
+use an isolated PostgreSQL database and offline model fixtures. From the
+repository root with the [test database](../README.md) available, run
+
+```sh
+DEEPSEEK_API_KEY= DASHSCOPE_API_KEY= pnpm --filter @mnemic/server exec vitest run \
+  test/managed-salience.integration.test.ts test/runtime-time-filter.integration.test.ts \
+  test/salience-confirmation.integration.test.ts test/write-flags.integration.test.ts
+```
+
+The lifecycle test compares progress with one stable fact. Both match the
+same keyword. The fact scores 0.8 throughout. With the seven-day progress
+half-life and weight 0.5, expect the following results.
+
+| Event                                            | Evidence count | Confidence | Projected salience | Score | Rank |
+| ------------------------------------------------ | -------------: | ---------: | -----------------: | ----: | ---: |
+| Initial read                                     |              1 |        0.6 |                0.8 |   0.9 |    1 |
+| One week later, after recall and a chat question |              1 |        0.6 |                0.4 |   0.7 |    2 |
+| A chat update replaces the value                 |              2 |        0.6 |                0.4 |   0.7 |    2 |
+| Another message confirms the replacement         |              3 |        0.7 |                0.8 |   0.9 |    1 |
+
+The durable worker processes each new message. The replacement candidate
+has confidence 0.6 and importance 1. The stored salience stays at 0.8 and
+the age continues from creation until a distinct Observation
+confirms the new value. The test checks that Observation's recording time
+against the confirmation timestamp in PostgreSQL.
+
+Finally the fixture sets `valid_to` on the active version to the database
+clock. With `retrieval_time` still off, a query unique to the expired
+version abstains with an empty trace candidate list. The shared keyword
+returns just the fact. See [default expiration](runtime-time-filter.md).
+
 ## Run a comparison
 
 Use an isolated database with migration 0020 applied. Supply a trusted
