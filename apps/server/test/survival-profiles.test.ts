@@ -104,10 +104,11 @@ it("uses one eligible set across profiles but computes each effect against its o
     "retrieval_vector",
     "retrieval_keyword",
     "retrieval_entity",
+    "retrieval_time",
     "memory_gate",
     "authority_resolution",
   ]);
-  expect(report.unsupportedFlags).toEqual(["retrieval_time", "decay", "reranker"]);
+  expect(report.unsupportedFlags).toEqual(["decay", "reranker"]);
   expect(await compareSurvivalProfiles([[baseline], boost, write, [read]])).toEqual(report);
   await expect(compareSurvivalMatrix([baseline, boost, write, read])).rejects.toThrow(
     "MISMATCHED_SURVIVAL_ABLATION_RUNS",
@@ -178,11 +179,12 @@ it("preserves profile-specific usage deltas, exposure and revisions without answ
   expect(JSON.stringify(result)).not.toMatch(/private-answer|01956fd4|traceId|sourceEvidenceIds/);
 });
 
-it("covers seven distinct switches over 180 probes in independent, reordered batches", async () => {
+it("covers eight distinct switches over 180 probes in independent, reordered batches", async () => {
   const flags = [
     "retrieval_vector",
     "retrieval_keyword",
     "retrieval_entity",
+    "retrieval_time",
     "memory_gate",
     "authority_resolution",
     "read_time_reinforcement",

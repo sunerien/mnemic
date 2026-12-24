@@ -1,9 +1,7 @@
 import { memoryBaselineSuiteOptions } from "./context-baselines.js";
-import { benchmarkFlagOverridesSchema, survivalPairOptions } from "./survival-pair-options.js";
+import { survivalPairOptions } from "./survival-pair-options.js";
 
-export const benchmarkOptions = survivalPairOptions.omit({ topK: true }).extend({
-  mnemicFlagOverrides: benchmarkFlagOverridesSchema.optional(),
-});
+export const benchmarkOptions = survivalPairOptions.omit({ topK: true });
 
 export const suiteOptions = memoryBaselineSuiteOptions.merge(benchmarkOptions);
 

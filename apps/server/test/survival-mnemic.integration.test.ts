@@ -592,6 +592,7 @@ it.each([
   { resolutionExperiment: "read", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { resolutionExperiment: "write", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { mnemicFlagOverrides: { read_time_reinforcement: 1 } },
+  { mnemicFlagOverrides: { retrieval_time: 1 } },
   { mnemicFlagOverrides: { read_time_resolution: true } },
 ])("rejects invalid pair metadata before database writes or model calls (%j)", async (invalid) => {
   const { models, answerModel, deps } = setup([]);
@@ -849,11 +850,83 @@ it("enforces the same shared ceiling before the measured vector answer", async (
   expect(model.embed).toHaveBeenCalledTimes(51);
 });
 
-function oneDecision(models: ReturnType<typeof setup>["models"]) {
+it("compares the effective-time filter on undated probes without changing writes or stored flags", async () => {
+  const stored = await readFeatureFlags(t.db);
+  async function run(enabled: boolean) {
+    const { models, deps } = measuredFixture();
+    decisionsBySession(models, {
+      7: candidate({ valid_time: "2000-01-01" }),
+      20: candidate({ subject: "future-project", valid_time: "2099-01-01" }),
+    });
+    const overrides = { retrieval_time: enabled };
+    const start = Date.now();
+    const pending = runMeasuredSurvivalPair(
+      { ...measuredOptions, maxModelCalls: 106, mnemicFlagOverrides: overrides },
+      deps,
+    );
+    overrides.retrieval_time = !enabled;
+    const pair = await pending;
+    expect(pair.modelCallBudget?.used).toBe(106);
+    expect(pair.mnemicFlagsSnapshot.flags.retrieval_time).toBe(enabled);
+    const row = pair.rows[0]!.mnemic;
+    expect(row.sourceEvidenceIds.slice().sort()).toEqual(
+      enabled ? ["database-s7-message"] : ["database-s20-message", "database-s7-message"],
+    );
+    const [trace] = await t.sql`select query_valid_at, flags_snapshot from retrieval_traces
+      where id=${row.traceId} and project_id=${row.projectId}`;
+    expect(trace!.flags_snapshot).toEqual(pair.mnemicFlagsSnapshot);
+    if (enabled) {
+      expect(Date.parse(trace!.query_valid_at)).toBeGreaterThanOrEqual(start);
+      expect(Date.parse(trace!.query_valid_at)).toBeLessThanOrEqual(Date.now());
+    } else expect(trace!.query_valid_at).toBeNull();
+    expect(await t.sql`select id from beliefs where project_id=${row.projectId}`).toHaveLength(2);
+    return prepareSurvivalReview(pair);
+  }
+  const control = await run(false);
+  const variant = await run(true);
+  expect(compareSurvivalAblation({ control, variant })).toMatchObject({
+    flag: "retrieval_time",
+    usageDelta: { totalTokens: "0", estimatedCost: { currency: "USD", amount: "0.000000000000" } },
+  });
+  expect(await readFeatureFlags(t.db)).toEqual(stored);
+});
+
+it("inherits the stored time filter unless explicitly disabled in standalone RRF replay", async () => {
+  const before = await readFeatureFlags(t.db);
+  try {
+    await t.sql`update feature_flags set flags=jsonb_set(flags,'{retrieval_time}','true')`;
+    const stored = await readFeatureFlags(t.db);
+    for (const inherit of [true, false]) {
+      const { models, deps } = setup([]);
+      decisionsBySession(models, { 7: candidate({ valid_time: "2099-01-01" }) });
+      const report = await runSurvivalMnemic(
+        {
+          questionIds: [at50!.id],
+          inputTokenBudget: 25,
+          resolutionExperiment: "read",
+          ...(inherit ? {} : { mnemicFlagOverrides: { retrieval_time: false } }),
+        },
+        deps,
+      );
+      expect(report.mnemicFlagsSnapshot.flags.retrieval_time).toBe(inherit);
+      expect(report.rows[0]!.retrievalAbstained).toBe(inherit);
+      expect(report.rows[0]!.sourceEvidenceIds).toEqual(inherit ? [] : ["database-s7-message"]);
+    }
+    expect(await readFeatureFlags(t.db)).toEqual(stored);
+  } finally {
+    await t.sql`update feature_flags set flags=${JSON.stringify(before.flags)}::jsonb`;
+  }
+});
+
+function decisionsBySession(
+  models: ReturnType<typeof setup>["models"],
+  decisions: Record<number, ReturnType<typeof candidate>> = { 7: candidate() },
+) {
   const generate = models.generate.getMockImplementation()!;
   let session = 0;
   models.generate.mockImplementation(async () => {
-    models.output(++session === 7 ? [candidate()] : []);
+    const fact = decisions[++session];
+    models.output(fact ? [fact] : []);
     return generate();
   });
 }
@@ -862,7 +935,7 @@ it("compares measured reinforcement across checkpoints without changing confiden
   const stored = await readFeatureFlags(t.db);
   async function run(enabled: boolean) {
     const { models, deps } = measuredFixture();
-    oneDecision(models);
+    decisionsBySession(models);
     const overrides = { read_time_reinforcement: enabled };
     const pending = runMeasuredSurvivalPair(
       {
@@ -911,7 +984,7 @@ it("keeps reinforcement off despite stored and environment flags, and applies op
     expect(stored.flags.read_time_reinforcement).toBe(true);
     for (const enabled of [undefined, false, true]) {
       const { models, deps, answerModel } = setup([]);
-      oneDecision(models);
+      decisionsBySession(models);
       const pair = await runSurvivalPair(
         {
           ...measuredOptions,
@@ -939,7 +1012,7 @@ it("keeps reinforcement off despite stored and environment flags, and applies op
 
 it("does not reinforce a stored belief when standalone Survival retrieval abstains", async () => {
   const { models, deps } = setup([]);
-  oneDecision(models);
+  decisionsBySession(models);
   const report = await runSurvivalMnemic(
     {
       inputTokenBudget: 25,

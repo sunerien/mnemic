@@ -49,15 +49,11 @@ it("measures enabled minus disabled on the same questions for every switch", asy
   expect(report.missingFlags).toEqual([
     "retrieval_vector",
     "retrieval_keyword",
+    "retrieval_time",
     "authority_resolution",
     "read_time_reinforcement",
   ]);
-  expect(report.unsupportedFlags).toEqual([
-    "retrieval_time",
-    "decay",
-    "reranker",
-    "read_time_resolution",
-  ]);
+  expect(report.unsupportedFlags).toEqual(["decay", "reranker", "read_time_resolution"]);
   const early = report.checkpoints[0]!;
   expect(early).toMatchObject({
     checkpoint: 50,
@@ -131,11 +127,12 @@ it("returns null without common grades and keeps negative and zero effects disti
   expect(report.checkpoints[2]!.variants[0]!.contributionPercentagePoints).toBe(0);
 });
 
-it("reports all six supported switches for 180 probes with one shared control", async () => {
+it("reports all seven supported switches for 180 probes with one shared control", async () => {
   const flags = [
     "retrieval_vector",
     "retrieval_keyword",
     "retrieval_entity",
+    "retrieval_time",
     "memory_gate",
     "authority_resolution",
     "read_time_reinforcement",
@@ -166,6 +163,16 @@ it("reports all six supported switches for 180 probes with one shared control", 
     [100, 60, 42],
     [500, 60, 42],
   ]);
+});
+
+it("requires independent traces for a time comparison even with one draft per arm", () => {
+  const control = arm(0)[0]!;
+  const variant = arm(1, "retrieval_time")[0]!;
+  expect(compareSurvivalAblation({ control, variant }).flag).toBe("retrieval_time");
+  variant.pair.rows[0]!.mnemic.traceId = control.pair.rows[0]!.mnemic.traceId;
+  expect(() => compareSurvivalAblation({ control, variant })).toThrow(
+    "INVALID_SURVIVAL_BATCH_REPLAY",
+  );
 });
 
 it("rejects a repeated comparison even with fresh projects and traces", async () => {
