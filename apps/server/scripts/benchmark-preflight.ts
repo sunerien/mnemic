@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { checkResolutionFlags, suiteOptions } from "./benchmark-options.js";
+import { checkBenchmarkReranker, checkResolutionFlags, suiteOptions } from "./benchmark-options.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { benchmarkDecayExperiment } from "./survival-pair-options.js";
 
@@ -8,6 +8,11 @@ const inputSchema = z.object({ options: suiteOptions }).strict();
 export function planMemoryBenchmark(input: unknown) {
   const { options } = inputSchema.parse(input);
   const flags = options.mnemicFlagOverrides;
+  checkBenchmarkReranker(
+    flags?.reranker,
+    options.resolutionExperiment,
+    options.maxModelCalls !== undefined,
+  );
   checkResolutionFlags(options.resolutionExperiment, flags?.read_time_reinforcement === true);
   const decay = benchmarkDecayExperiment("BENCHMARK", options.resolutionExperiment, flags?.decay);
   const dataset = buildMemoryBenchmark();
@@ -41,6 +46,7 @@ export function planMemoryBenchmark(input: unknown) {
       extractionFirstAttempts: messageCount,
       queryEmbeddingsIfEnabled: flags?.retrieval_vector === false ? 0 : questionCount,
       indexEmbeddings: null,
+      ...(flags?.reranker ? { maxRerankCalls: questionCount } : {}),
       maxAnswers: questionCount,
     },
     "no-memory": { maxAnswers: questionCount },

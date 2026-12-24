@@ -860,8 +860,9 @@ Mnemic runs first, followed by the five baselines in the same dataset
 order for reporting. Each prompt gets the same input token budget. Keep
 each method's overflow status even when other methods answered that question.
 
-The optional `maxModelCalls` applies once across the entire run. It covers
-Mnemic extraction and embedding attempts plus calls to the adapter's
+`maxModelCalls` applies once across the entire run. It is required for
+reranking and optional otherwise. It covers Mnemic extraction, embedding
+and Score requests plus calls to the adapter's
 `answer`, `embed`, `extract` and `classify`. Token counting and retries
 inside the injected adapter fall outside the counter. With a limit set,
 `modelCallBudget` reports the limit and calls used. Live adapters may
@@ -908,6 +909,10 @@ and Mnemic index embeddings. More extracted facts can increase usage,
 while overflowing prompts skip generation. The planner cannot read stored
 flags, so set `mnemicFlagOverrides.retrieval_vector` explicitly to match
 the run. Disabling it leaves baseline embeddings unchanged.
+
+With reranking enabled, `calls.mnemic.maxRerankCalls` gives a separate
+upper bound of one Score request per selected question. The three budget
+scenarios assume no Mnemic hits and exclude these conditional calls.
 
 The plan counts invocations only. Use the measured runner below for
 tokens and cost. Planning never starts or changes a run. A valid plan
@@ -957,7 +962,9 @@ This preserves the usage breakdown, `pricingRevision` and `sdkCoverage` alongsid
 
 - For Mnemic, the runner adds the external answer usage to the
   [server usage reports](usage-reports.md) for the fresh replay projects.
-  These include extraction attempts, index embeddings and query embeddings.
+  These include extraction attempts, index embeddings, query embeddings
+  and any Score calls. For reranking, the meter checks each project's
+  successful `qwen-score-api` calls against its non-abstaining retrievals.
   Supply the optional server price table as a JSON string in `pricingJson`.
   Its fingerprint is `pricingRevision`. Omitting it leaves SDK costs unknown.
 - `sdkCoverage` checks the provider and model labels and reconciles the
@@ -978,8 +985,8 @@ and `estimatedCost` for the entire run.
 
 - `answers` counts one adapter call per answered Mnemic question. An
   overflowing prompt skips the answer but can still incur memory costs.
-- `memory` counts SDK calls for extraction (including retries), indexing
-  and query embedding. Incomplete SDK coverage makes this stage null
+- `memory` counts extraction (including retries), indexing, query embedding
+  and reranking. Incomplete SDK coverage makes this stage null
   while preserving the answer receipt.
 
 Older files and standalone reports have no breakdown. The runner also
@@ -1073,7 +1080,8 @@ jq -cs '{run: .[0], review: .[1]}' run.json review.json |
   An overflowing prompt skips its answer but retains the retrieval work.
 
   The remainder must cover at least one Mnemic extraction per replayed
-  message. With complete SDK coverage it must equal the reported memory
+  message and one Score call per non-abstaining retrieval when enabled.
+  With complete SDK coverage it must equal the reported memory
   calls, including retries and embeddings. With incomplete coverage the
   memory stage stays null. Older submissions without a breakdown retain
   their original checks. These offline checks cannot verify provider
@@ -1157,8 +1165,9 @@ Keep the question selection, model versions, seed, input budget, baseline
 settings and optional call limit fixed. Change one effective switch in
 `mnemicFlagOverrides` for the second run. The supported switches are
 `memory_gate`, `authority_resolution`, `retrieval_vector`, `retrieval_keyword`,
-`retrieval_entity`, `retrieval_time`, `read_time_reinforcement` and
-[`decay` with RRF](#compare-salience-decay). For example, compare vector retrieval
+`retrieval_entity`, `retrieval_time`, `read_time_reinforcement`,
+[`decay` with RRF](#compare-salience-decay) and
+[`reranker` with RRF](#compare-reranking). For example, compare vector retrieval
 enabled in the control with `retrieval_vector: false` in the variant.
 
 Grade each run separately. For [measured runs](#measure-usage-during-the-run),
@@ -1379,6 +1388,46 @@ The time filter applies to anchor eligibility. Replay processes the visible
 history and does not search for a historical version at `queryValidAt`.
 Compare usage separately since the read arm can save indexing calls.
 
+#### Compare reranking
+
+Use a dedicated evaluation database and a trusted Score provider. Enabling
+this experiment sends the question and candidate texts to the provider
+and can incur charges. The 100-question runner requires an explicit
+`reranker: true` override, a finite `maxModelCalls`, and a fixed
+`resolutionExperiment` of `"write"` or `"read"`. Pass the stored provider
+UUID through the runner dependencies. The options parser rejects credentials,
+URLs and provider IDs. The offline planner never connects to the provider.
+
+```ts
+const run = (reranker: boolean) =>
+  runMeasuredMemoryBenchmarkSuite(
+    {
+      ...options,
+      maxModelCalls,
+      resolutionExperiment: "write",
+      mnemicFlagOverrides: { ...options.mnemicFlagOverrides, reranker },
+    },
+    { ...deps, rerankerProviderId },
+  );
+const control = await run(false);
+const variant = await run(true);
+```
+
+The enabled run resolves the selected credential and revision once before
+creating projects. A configuration change takes effect on the next run.
+The control skips provider resolution. Both runs use the same RRF settings.
+Each eligible pool gets one request before top-five selection. Empty and
+below-threshold pools cost no Score calls. A failed ranking aborts evaluation
+before answering that question, even when online retrieval would fall back
+to RRF. Earlier writes and usage records can remain.
+
+The enabled arm records `rerankerProfile` (provider ID, revision and model).
+JSON reports include `rerankCalls` for that arm, including any ranking
+before answer context overflow. A zero count means no question exercised
+the model. When comparing another switch with reranking on, keep the same
+provider and revision in both arms. Use the per-arm profile to identify
+the provider and the retrieval traces to inspect ranks and scores.
+
 #### Compare salience decay
 
 Keep `resolutionExperiment` fixed at `"write"` or `"read"` across both runs.
@@ -1475,10 +1524,10 @@ profile needs at least one variant. The example produces two groups.
 Use fresh projects and traces for every submission. Controls must match on
 effective flags, even across profiles. Revisions may differ. Each variant
 must change exactly one flag relative to its own control. A switch can
-appear only once across the report. To cover all nine supported switches,
-use seven default variants, a read-time variant, a write-time variant with
-decay enabled and the two controls. Compare the last two variants against
-`write.json` with decay disabled.
+appear only once across the report. To cover all ten switches, use seven
+default variants, three RRF variants and the two controls. Compare read-time
+resolution, decay and reranking separately against `write.json` with decay
+and reranking disabled. Use the same finite call limit throughout.
 
 Each group lists its control once. Each variant retains the six paired
 metrics and signed effects. Measured pairs compare `usageDelta` and,
@@ -1486,8 +1535,8 @@ when available, `usageDeltaByStage` against that profile's control.
 Compare effects within their profile. Do not add
 effects or count the shared control's usage once per variant.
 `missingFlags` lists supported switches absent from
-the input. `unsupportedFlags` lists switches this runner cannot evaluate
-(`reranker`). Neither list implies a zero effect.
+the input. `unsupportedFlags` is empty for the current ten switches.
+Neither list implies a zero effect.
 
 Each line may contain up to 8 MiB of UTF-8 before the LF. A final newline
 is optional. Blank lines, invalid submissions, mismatched settings or
@@ -1537,9 +1586,11 @@ server clock. The time filter checks the current version only, so a
 historical probe can receive no memory after a correction. Keep that
 outcome when grading. The runner never substitutes a gold fact.
 
-The run inherits stored flags and accepts the [same overrides as Survival](#run-both-methods-together).
-It pins one effective snapshot. The optional `maxModelCalls` covers extraction,
-indexing, query embeddings and answer calls. It excludes work inside
+The run accepts the [Survival overrides](#run-both-methods-together)
+and [explicit reranking](#compare-reranking). Set `reranker: false` for
+the control if the stored flag is on. A stored true value alone fails
+before replay. The run pins one effective snapshot. `maxModelCalls` covers
+extraction, indexing, query embeddings, Score and answer calls. It excludes work inside
 the answer adapter and tokenizer. Exhaustion stops the run with
 `BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED`. Earlier writes can remain.
 

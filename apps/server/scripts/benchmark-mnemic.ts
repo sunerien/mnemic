@@ -24,6 +24,9 @@ async function replayBenchmark(
   const { generationModel, embeddingModel, extractionModel, seed } = options;
   const { db, masterKey, providerName, factory, answerModel } = dependencies;
   const replay = await runMnemicReplay("BENCHMARK", options, {
+    ...(dependencies.rerankerProviderId !== undefined
+      ? { rerankerProviderId: dependencies.rerankerProviderId }
+      : {}),
     db,
     masterKey,
     providerName,

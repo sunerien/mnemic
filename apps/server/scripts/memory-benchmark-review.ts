@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
+import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
 import { z } from "zod";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import { prepareMemoryBaselineBundle } from "./memory-baseline-bundle.js";
@@ -51,7 +52,15 @@ const runSchema = z
         inputTokenBudget: positive,
         resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
         decayProfile: z.literal(benchmarkDecayProfile.id).optional(),
-        mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.refine(({ flags }) => !flags.reranker),
+        rerankerProfile: z
+          .object({
+            providerId: uuid.toLowerCase(),
+            revision: z.number().int().nonnegative().safe(),
+            model: z.literal(QWEN_RERANKER_MODEL),
+          })
+          .strict()
+          .optional(),
+        mnemicFlagsSnapshot: FeatureFlagSnapshotSchema,
         rows: z
           .array(
             z.discriminatedUnion("status", [
@@ -69,9 +78,23 @@ export function prepareMemoryBenchmarkReview(input: unknown) {
   return reviewRun(runSchema.parse(input)).draft;
 }
 
+export function benchmarkScoreUsage({
+  rerankerProfile,
+  rows,
+}: z.infer<typeof runSchema>["mnemic"]) {
+  return rerankerProfile
+    ? { rerankerProfile, rerankCalls: rows.filter((row) => !row.retrievalAbstained).length }
+    : {};
+}
+
 function reviewRun(run: z.infer<typeof runSchema>) {
   const { mnemic } = run;
   const flags = mnemic.mnemicFlagsSnapshot.flags;
+  if (
+    flags.reranker !== !!mnemic.rerankerProfile ||
+    (flags.reranker && (!mnemic.resolutionProfile || !run.modelCallBudget))
+  )
+    throw Error("INVALID_BENCHMARK_RERANKER");
   if (
     flags.decay !== (mnemic.decayProfile !== undefined) ||
     (flags.decay && !mnemic.resolutionProfile)
@@ -151,6 +174,12 @@ function reviewRun(run: z.infer<typeof runSchema>) {
     };
   });
   if (new Set(projects.values()).size !== projects.size) throw Error("REUSED_BENCHMARK_PROJECT");
+  if (mnemic.rerankerProfile && run.modelCallBudget) {
+    const answers = rows.filter((row) => row.status === "answered").length;
+    const scores = rows.filter((row) => !row.retrievalAbstained).length;
+    if (run.modelCallBudget.used < calls.baseline + answers + calls.messageCount + scores)
+      throw Error("INCONSISTENT_BENCHMARK_METERING");
+  }
   return { draft: { ...run, suite, mnemic: { ...mnemic, rows, writes: null } }, calls };
 }
 
@@ -284,6 +313,7 @@ export function buildMemoryBenchmarkReport(input: unknown) {
     schemaVersion: 1,
     settings: benchmarkSettings(draft),
     flagsSnapshot: draft.mnemic.mnemicFlagsSnapshot,
+    ...benchmarkScoreUsage(draft.mnemic),
     ...(draft.mnemic.decayProfile ? { decayProfile: draft.mnemic.decayProfile } : {}),
     callsUsed: draft.modelCallBudget?.used ?? null,
     metering,

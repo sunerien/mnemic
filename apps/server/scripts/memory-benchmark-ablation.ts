@@ -1,7 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
-import { benchmarkSettings, validateMemoryBenchmarkSubmission } from "./memory-benchmark-review.js";
+import {
+  benchmarkScoreUsage,
+  benchmarkSettings,
+  validateMemoryBenchmarkSubmission,
+} from "./memory-benchmark-review.js";
 import {
   analyzeCorrectionPairs,
   analyzePostDeletion,
@@ -9,13 +13,12 @@ import {
   scoreMemoryMetricRun,
 } from "./memory-metrics.js";
 import { selectionExposure, usageDifference } from "./memory-run-comparison.js";
-import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
+import { suiteFlagOverrides } from "./benchmark-options.js";
 
 const pair = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
 const flags = FeatureFlagsSchema.keyof().options;
 const supported = flags.filter(
-  (flag) =>
-    flag === "read_time_resolution" || benchmarkFlagOverridesSchema.keyof().safeParse(flag).success,
+  (flag) => flag === "read_time_resolution" || suiteFlagOverrides.keyof().safeParse(flag).success,
 );
 
 function replayRegistry() {
@@ -63,6 +66,7 @@ function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
     outcomes,
     summary: {
       flagsSnapshot: mnemic.mnemicFlagsSnapshot,
+      ...benchmarkScoreUsage(mnemic),
       ...(mnemic.decayProfile ? { decayProfile: mnemic.decayProfile } : {}),
       callsUsed: modelCallBudget?.used ?? null,
       usage: { totalTokens, estimatedCost },
@@ -156,7 +160,12 @@ function compareQuestionOutcomes(control: Arm, variant: Arm, variantEnabled: boo
 }
 
 function compareArms(control: Arm, variant: Arm) {
-  if (!isDeepStrictEqual(control.settings, variant.settings)) {
+  if (
+    !isDeepStrictEqual(control.settings, variant.settings) ||
+    (control.summary.rerankerProfile &&
+      variant.summary.rerankerProfile &&
+      !isDeepStrictEqual(control.summary.rerankerProfile, variant.summary.rerankerProfile))
+  ) {
     throw Error("MISMATCHED_BENCHMARK_SETTINGS");
   }
   const before = control.summary.flagsSnapshot.flags;
