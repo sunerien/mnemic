@@ -117,15 +117,34 @@ it.each(
     expect(result.flags.reranker).toBe(true);
   },
 );
-it.each(["decay"] as const)("write scope never bypasses unsupported %s", async (key) => {
+it("writes record decay without acquiring a retrieval capability", async () => {
   const input = createFeatureFlagSnapshot({
     schema_version: 1,
-    revision: 0,
-    flags: { ...DEFAULT_FEATURE_FLAGS, reranker: true, [key]: true },
+    revision: 13,
+    flags: { ...DEFAULT_FEATURE_FLAGS, decay: true, reranker: true, read_time_resolution: true },
   });
+  const snapshot = await captureFeatureFlags(
+    db,
+    { flagsSnapshot: input },
+    { operation: "memory_write" },
+  );
+  expect(snapshot).toEqual(input);
+  expect(Object.isFrozen(snapshot.flags)).toBe(true);
   await expect(
-    captureFeatureFlags(db, { flagsSnapshot: input }, { operation: "memory_write" }),
+    captureFeatureFlags(
+      db,
+      { flagsSnapshot: snapshot },
+      { reranker: true, readTimeResolution: true },
+    ),
   ).rejects.toThrow("unsupported feature flag enabled");
+});
+
+it("write scope still validates the supplied decay flag before accessing the database", async () => {
+  const invalid = { schema_version: 1 as const, revision: 0, flags: { ...DEFAULT_FEATURE_FLAGS } };
+  Object.assign(invalid.flags, { decay: "true" });
+  await expect(
+    captureFeatureFlags(db, { flagsSnapshot: invalid }, { operation: "memory_write" }),
+  ).rejects.toMatchObject({ name: "ZodError" });
 });
 
 it("write scope records read-time resolution without requiring or executing a read capability", async () => {

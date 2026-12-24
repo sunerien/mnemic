@@ -6,6 +6,7 @@ import { processCandidate } from "../src/gate/pipeline.js";
 import * as gate from "../src/gate/gate.js";
 import { retryPendingGroup } from "../src/gate/lifecycle.js";
 import { createPending } from "../src/gate/pending-repository.js";
+import { retrieve } from "../src/retrieval/search.js";
 import { ingestCandidate } from "../src/ingest/ingest.js";
 import { attachAuthority } from "../src/extraction/authority.js";
 import { runExtractionWriteback } from "../src/chat/writeback.js";
@@ -16,12 +17,10 @@ import { createProvider } from "../src/providers/repository.js";
 import { setupTestDb, type TestDb } from "./db-helper.js";
 import { TEST_MASTER_KEY } from "./test-keys.js";
 import { candidate, durableModels } from "./fixtures/durable-models.js";
-let t: TestDb, saved: Awaited<ReturnType<typeof readFeatureFlags>>;
-const models = durableModels();
+let t: TestDb;
+let models: ReturnType<typeof durableModels>;
 beforeAll(async () => {
-  t = await setupTestDb();
-  saved = await readFeatureFlags(t.db);
-  await t.sql`delete from provider_configs`;
+  t = await setupTestDb({ isolated: true });
   await createProvider(t.db, TEST_MASTER_KEY, {
     name: "write-flags",
     protocol: "openai-compatible",
@@ -32,20 +31,16 @@ beforeAll(async () => {
 }, 180000);
 beforeEach(async () => {
   vi.stubEnv("MNEMIC_READ_REINFORCE", undefined);
-  models.generate.mockClear();
-  models.embedding.mockClear();
-  models.output([candidate()]);
-  await t.sql`update feature_flags set flags=${JSON.stringify(DEFAULT_FEATURE_FLAGS)}::jsonb,revision=0 where scope='server'`;
+  models = durableModels();
+  await t.sql`insert into feature_flags(id, flags) values(${uuidv7()}, ${JSON.stringify(DEFAULT_FEATURE_FLAGS)}::jsonb)
+    on conflict(scope) do update set flags=excluded.flags,revision=0`;
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 afterAll(async () => {
-  if (t) {
-    await t.sql`update feature_flags set flags=${JSON.stringify(saved.flags)}::jsonb,revision=${saved.revision} where scope='server'`;
-    await t.close();
-  }
+  await t?.close();
 });
 async function configure(over: Partial<typeof DEFAULT_FEATURE_FLAGS>) {
   const now = await readFeatureFlags(t.db);
@@ -260,6 +255,7 @@ it.each(["legacy", "durable"])(
         { signal: new AbortController().signal, checkpoint: () => {} },
       );
     }
+    expect(models.generate).toHaveBeenCalledTimes(1);
     const observations = await t.sql`select * from observations where evidence_id=${id}`;
     expect(observations).toHaveLength(1);
     const [trace] =
@@ -270,10 +266,10 @@ it.each(["legacy", "durable"])(
   },
 );
 it.each(["legacy", "durable"])(
-  "%s rejects unsupported flags before any SDK invocation or business effect",
+  "%s rejects missing configuration before any SDK invocation or business effect",
   async (mode) => {
     const f = await seed();
-    await configure({ decay: true });
+    await t.sql`delete from feature_flags where scope='server'`;
     if (mode === "legacy")
       await expect(
         runExtractionWriteback(
@@ -282,7 +278,7 @@ it.each(["legacy", "durable"])(
           { projectId: f.p, text: "decision", evidenceId: f.m },
           { factory: models.factory },
         ),
-      ).rejects.toThrow("unsupported feature flag enabled");
+      ).rejects.toThrow("invalid feature flag configuration");
     else {
       await enqueueExtraction(t.db, f.p, f.m);
       const [task] = await claimTasks(t.db, { projectId: f.p, types: ["EXTRACT"], leaseMs: 10000 });
@@ -291,16 +287,16 @@ it.each(["legacy", "durable"])(
           task!,
           { signal: new AbortController().signal, checkpoint: () => {} },
         ),
-      ).rejects.toThrow("unsupported feature flag enabled");
+      ).rejects.toThrow("invalid feature flag configuration");
     }
     expect(models.generate).not.toHaveBeenCalled();
     expect(await t.sql`select * from observations where evidence_id=${f.m}`).toHaveLength(0);
   },
 );
 
-it("unsupported memory config preserves existing no-memory chat degradation without extraction calls", async () => {
+it("missing memory config preserves existing no-memory chat degradation without extraction calls", async () => {
   const f = await seed();
-  await configure({ decay: true });
+  await t.sql`delete from feature_flags where scope='server'`;
   const { buildApp } = await import("../src/app.js");
   const app = buildApp({
     auth: false,
@@ -332,3 +328,103 @@ it("unsupported memory config preserves existing no-memory chat degradation with
     await t.sql`select * from model_usage where project_id=${f.p} and purpose='extraction'`,
   ).toHaveLength(0);
 });
+
+it("stored decay still blocks unbound retrieval before query embedding or trace creation", async () => {
+  const f = await seed();
+  await configure({ decay: true, retrieval_vector: true });
+  await expect(
+    retrieve(t.db, TEST_MASTER_KEY, f.p, "PostgreSQL", { factory: models.factory }),
+  ).rejects.toThrow("unsupported feature flag enabled");
+  expect(await t.sql`select id from retrieval_traces where project_id=${f.p}`).toHaveLength(0);
+  expect(models.embedding).not.toHaveBeenCalled();
+  expect(await t.sql`select id from model_usage where project_id=${f.p}`).toHaveLength(0);
+});
+
+it.each([
+  ["extend", "PostgreSQL original details"],
+  ["supersede", "PostgreSQL replacement"],
+] as const)(
+  "decay writes preserve a confirmed interval across redelivery, reads and %s",
+  async (relation, value) => {
+    const f = await seed();
+    const snapshot = await configure({ decay: true, retrieval_vector: false });
+    const progress = fact({
+      type: "progress",
+      value: "PostgreSQL original",
+      importance: 0.8,
+      confidence: 0.6,
+    });
+    const first = await ingestCandidate(t.db, f.p, progress, f.m);
+    const evidence = await message(f);
+    expect((await ingestCandidate(t.db, f.p, progress, evidence)).relation).toBe("strengthen");
+    const [clock] = await t.sql`select
+      to_char((recorded_at at time zone 'UTC') + interval '7 days','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as week,
+      to_char((recorded_at at time zone 'UTC') + interval '14 days','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as fortnight
+      from observations where evidence_id=${evidence}`;
+    const state = async () =>
+      (
+        await t.sql`select current_version_id, evidence_count, last_confirmed_at::text as confirmed,
+          salience::float8 as salience, confidence::float8 as confidence from beliefs where id=${first.beliefId}`
+      )[0]!;
+    const confirmed = await state();
+    expect(confirmed).toMatchObject({
+      evidence_count: 2,
+      confidence: 0.7,
+      salience: 0.8,
+      confirmed: expect.any(String),
+    });
+    expect((await ingestCandidate(t.db, f.p, progress, evidence)).route).toBe("skipped");
+    async function hit(asOf: string) {
+      const result = await retrieve(t.db, TEST_MASTER_KEY, f.p, "PostgreSQL", {
+        flagsSnapshot: snapshot,
+        fusion: {
+          mode: "weighted",
+          weights: { keyword: 1, vector: 0, entity: 0, time: 0 },
+          threshold: 0,
+        },
+        salienceDecay: {
+          asOf,
+          weight: 1,
+          halfLifeDays: { decision: 28, preference: 14, progress: 7 },
+        },
+      });
+      expect(result.candidates).toHaveLength(1);
+      return result.candidates[0]!;
+    }
+    for (let i = 0; i < 3; i++)
+      expect(await hit(clock!.week)).toMatchObject({
+        beliefVersionId: confirmed.current_version_id,
+        fusedScore: 0.4,
+      });
+    expect(await state()).toEqual(confirmed);
+    const next = await ingestCandidate(
+      t.db,
+      f.p,
+      fact({
+        type: "fact",
+        value,
+        importance: 1,
+        confidence: 0.7,
+        source_type: "USER_CORRECTION",
+        assertion_intent: "CORRECT",
+        valid_time: "2026-11-01",
+      }),
+      await message(f),
+    );
+    expect(next.relation).toBe(relation);
+    const replaced = await state();
+    expect(replaced.current_version_id).not.toBe(confirmed.current_version_id);
+    expect(replaced).toEqual({
+      ...confirmed,
+      current_version_id: replaced.current_version_id,
+      evidence_count: 3,
+    });
+    expect(await hit(clock!.week)).toMatchObject({
+      beliefVersionId: replaced.current_version_id,
+      fusedScore: 0.4,
+    });
+    expect((await hit(clock!.fortnight)).fusedScore).toBe(0.2);
+    expect(await state()).toEqual(replaced);
+    expect(models.embedding).not.toHaveBeenCalled();
+  },
+);

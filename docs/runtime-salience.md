@@ -95,8 +95,11 @@ The numbers are illustrative. Use a fresh snapshot with `decay: false` for
 the control. With the flag off, retrieval uses the original SQL ranking
 and stored salience for budget selection. To roll back, turn off the flag
 in the experiment and remove `salienceDecay`. Do not change the singleton
-in PostgreSQL. The management API rejects persisted activation and memory
-writes still reject an enabled decay flag.
+in PostgreSQL. The management API still rejects activation. If an internal
+experiment already has decay enabled, [memory writes](write-feature-flag-scope.md)
+retain the flag in their snapshots and can process new evidence. Extraction
+and indexing may incur their usual model costs. Reads still require an explicit
+snapshot, fusion settings and a decay policy.
 
 ## Clocks and type
 

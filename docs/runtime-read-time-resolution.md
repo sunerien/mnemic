@@ -12,8 +12,9 @@ fail before database or model access. Configuration cannot come from HTTP or mod
 
 The experiment accepts an optional trusted `memoryBudget` with a synchronous tokenizer.
 Read-time reinforcement is still rejected, including an enabled reinforcement bit in the
-snapshot: silently reinforcing the old shortlist would be inappropriate. Existing APIs and
-write paths continue to reject `read_time_resolution=true`; `decay` remains unsupported.
+snapshot. See [management requirements](feature-flags.md#read-time-resolution) for activation.
+[Memory writes](write-feature-flag-scope.md) retain the flag without replaying history.
+[Salience decay](runtime-salience.md) requires its own retrieval policy.
 
 ## Two distinct result stages
 
