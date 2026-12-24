@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { checkResolutionFlags } from "./benchmark-options.js";
-import { survivalDecayExperiment, survivalPairOptions } from "./survival-pair-options.js";
+import { benchmarkDecayExperiment, survivalPairOptions } from "./survival-pair-options.js";
 
 const unitCost = z.number().int().nonnegative().safe();
 const inputSchema = z
@@ -25,7 +25,8 @@ export function planSurvivalRun(input: unknown) {
     options.resolutionExperiment,
     options.mnemicFlagOverrides?.read_time_reinforcement === true,
   );
-  const decay = survivalDecayExperiment(
+  const decay = benchmarkDecayExperiment(
+    "SURVIVAL",
     options.resolutionExperiment,
     options.mnemicFlagOverrides?.decay,
   );

@@ -147,6 +147,15 @@ async function replayFixture() {
 type ReplayRun = Awaited<ReturnType<typeof replayFixture>>;
 it.each<[string, (run: ReplayRun) => void]>([
   ["missing profile", (r) => Reflect.deleteProperty(r.mnemic, "resolutionProfile")],
+  ["decay without policy", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.decay = true)],
+  ["policy without decay", (r) => Object.assign(r.mnemic, { decayProfile: "idle-30d-v1" })],
+  [
+    "unknown policy",
+    (r) => {
+      r.mnemic.mnemicFlagsSnapshot.flags.decay = true;
+      Object.assign(r.mnemic, { decayProfile: "other" });
+    },
+  ],
   ["unknown profile", (r) => (r.mnemic.resolutionProfile = "other")],
   ["missing replay", (r) => Reflect.deleteProperty(r.mnemic.rows[1]!, "replay")],
   ["disabled replay", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.read_time_resolution = false)],
@@ -282,6 +291,13 @@ it.each<[string, (r: Run) => void]>([
   ],
   ["unavailable replay", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.read_time_resolution = true)],
   ["unavailable decay", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.decay = true)],
+  [
+    "decay outside RRF",
+    (r) => {
+      r.mnemic.mnemicFlagsSnapshot.flags.decay = true;
+      Object.assign(r.mnemic, { decayProfile: "idle-30d-v1" });
+    },
+  ],
   ["unavailable reranker", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.reranker = true)],
   ["incomplete baseline", (r) => r.suite.rows.pop()],
   ["missing question", (r) => r.mnemic.rows.pop()],
@@ -2186,9 +2202,10 @@ it("groups contributions by matched control and keeps exact pair metrics in stab
       "retrieval_keyword",
       "retrieval_entity",
       "retrieval_time",
+      "decay",
       "authority_resolution",
     ],
-    unsupportedFlags: ["decay", "reranker"],
+    unsupportedFlags: ["reranker"],
     groups: [
       {
         profile: "default",
@@ -2225,8 +2242,13 @@ it("groups contributions by matched control and keeps exact pair metrics in stab
   );
 });
 
-it("measures all eight supported flags once without filling in unavailable metrics", async () => {
+it("measures all nine supported flags once without filling in unavailable metrics", async () => {
   const { control, gate, reinforce, write, read } = await matrixArms();
+  const decay = await graded();
+  toggle(decay, "decay");
+  for (const side of [decay.run, decay.review]) {
+    Object.assign(side.mnemic, { resolutionProfile: "rrf-v1", decayProfile: "idle-30d-v1" });
+  }
   const variants = [];
   for (const flag of [
     "retrieval_keyword",
@@ -2246,9 +2268,20 @@ it("measures all eight supported flags once without filling in unavailable metri
     reinforce,
     write,
     read,
+    decay,
   ]);
   expect(report.missingFlags).toEqual([]);
-  expect(report.groups.flatMap((group) => group.variants)).toHaveLength(8);
+  expect(report.groups.flatMap((group) => group.variants)).toHaveLength(9);
+  expect(report.groups[1]!.variants[0]).toMatchObject({
+    flag: "decay",
+    variant: { decayProfile: "idle-30d-v1" },
+  });
+  expect(report.groups[1]!.control).not.toHaveProperty("decayProfile");
+  expect(report.settings).not.toHaveProperty("decayProfile");
+  expect(compareMemoryBenchmarkAblation({ control: decay, variant: write })).toMatchObject({
+    flag: "decay",
+    control: { decayProfile: "idle-30d-v1" },
+  });
   expect(
     report.groups[0]!.variants[0]!.metrics.temporalAccuracy.contributionPercentagePoints,
   ).toBeNull();

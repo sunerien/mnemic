@@ -1157,7 +1157,8 @@ Keep the question selection, model versions, seed, input budget, baseline
 settings and optional call limit fixed. Change one effective switch in
 `mnemicFlagOverrides` for the second run. The supported switches are
 `memory_gate`, `authority_resolution`, `retrieval_vector`, `retrieval_keyword`,
-`retrieval_entity`, `retrieval_time` and `read_time_reinforcement`. For example, compare vector retrieval
+`retrieval_entity`, `retrieval_time`, `read_time_reinforcement` and
+[`decay` with RRF](#compare-salience-decay). For example, compare vector retrieval
 enabled in the control with `retrieval_vector: false` in the variant.
 
 Grade each run separately. For [measured runs](#measure-usage-during-the-run),
@@ -1378,6 +1379,45 @@ The time filter applies to anchor eligibility. Replay processes the visible
 history and does not search for a historical version at `queryValidAt`.
 Compare usage separately since the read arm can save indexing calls.
 
+#### Compare salience decay
+
+Keep `resolutionExperiment` fixed at `"write"` or `"read"` across both runs.
+Use fresh evaluation projects with identical question IDs, models, budgets
+and seed. For example, use the following options with the measured runner.
+
+```ts
+const run = (decay: boolean) =>
+  runMeasuredMemoryBenchmarkSuite(
+    {
+      ...options,
+      resolutionExperiment: "write",
+      mnemicFlagOverrides: { ...options.mnemicFlagOverrides, decay },
+    },
+    deps,
+  );
+const control = await run(false);
+const variant = await run(true);
+```
+
+The planner, standalone Mnemic runner and six-method suite share the
+[Survival decay policy](#survival-decay). Only the enabled arm records
+`decayProfile: "idle-30d-v1"`. A stored enabled flag alone cannot choose
+the policy. Set `decay: false` for the control even on a database where
+the flag is enabled. RRF rejects reinforcement in both runs.
+
+At each session cutoff, all probes for that project share the same salience
+projection time, 30 days after the database clock sampled at the end of
+writeback. Their effective dates stay independent. For example, the
+historical and after-correction questions share a cutoff but retain their
+January 15 and February 5 query dates when time filtering is enabled.
+
+Grade each run as usual. The report, ablation and matrix retain the policy
+identifier alongside the enabled arm's flags. Review rejects missing,
+unknown and contradictory policy identifiers. Interpret the contribution
+as the effect of weighting RRF scores by projected salience with these
+illustrative parameters. Verify accuracy with graded answers before drawing
+conclusions about the half-lives.
+
 #### Read-time reinforcement
 
 Run the control with `mnemicFlagOverrides: { read_time_reinforcement: false }`
@@ -1435,8 +1475,10 @@ profile needs at least one variant. The example produces two groups.
 Use fresh projects and traces for every submission. Controls must match on
 effective flags, even across profiles. Revisions may differ. Each variant
 must change exactly one flag relative to its own control. A switch can
-appear only once across the report. To cover all eight supported switches,
-use seven default variants, one read-time variant and the two controls.
+appear only once across the report. To cover all nine supported switches,
+use seven default variants, a read-time variant, a write-time variant with
+decay enabled and the two controls. Compare the last two variants against
+`write.json` with decay disabled.
 
 Each group lists its control once. Each variant retains the six paired
 metrics and signed effects. Measured pairs compare `usageDelta` and,
@@ -1445,7 +1487,7 @@ Compare effects within their profile. Do not add
 effects or count the shared control's usage once per variant.
 `missingFlags` lists supported switches absent from
 the input. `unsupportedFlags` lists switches this runner cannot evaluate
-(`decay` and `reranker`). Neither list implies a zero effect.
+(`reranker`). Neither list implies a zero effect.
 
 Each line may contain up to 8 MiB of UTF-8 before the LF. A final newline
 is optional. Blank lines, invalid submissions, mismatched settings or
@@ -1495,8 +1537,7 @@ server clock. The time filter checks the current version only, so a
 historical probe can receive no memory after a correction. Keep that
 outcome when grading. The runner never substitutes a gold fact.
 
-The run inherits stored flags and accepts the [Survival overrides](#run-both-methods-together)
-except for the Survival-specific decay option.
+The run inherits stored flags and accepts the [same overrides as Survival](#run-both-methods-together).
 It pins one effective snapshot. The optional `maxModelCalls` covers extraction,
 indexing, query embeddings and answer calls. It excludes work inside
 the answer adapter and tokenizer. Exhaustion stops the run with

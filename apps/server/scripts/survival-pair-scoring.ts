@@ -11,7 +11,7 @@ import { scoreMemorySurvival } from "./memory-survival-scoring.js";
 import {
   benchmarkResolutionProfile,
   survivalCallBudgetSchema,
-  survivalDecayProfile,
+  benchmarkDecayProfile,
 } from "./survival-pair-options.js";
 
 const methods = ["mnemic", "vector-memory"] as const;
@@ -54,7 +54,7 @@ const pairSchema = z
     topK: positiveInteger,
     inputTokenBudget: positiveInteger,
     resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
-    decayProfile: z.literal(survivalDecayProfile.id).optional(),
+    decayProfile: z.literal(benchmarkDecayProfile.id).optional(),
     modelCallBudget: survivalCallBudgetSchema.optional(),
     metering: meteringSchema.optional(),
     mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.optional(),

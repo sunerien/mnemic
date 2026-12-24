@@ -488,6 +488,11 @@ it.each([
   { generationModel: " " },
   { seed: 1.5 },
   { resolutionExperiment: "on" },
+  { mnemicFlagOverrides: { decay: true } },
+  {
+    resolutionExperiment: "write",
+    mnemicFlagOverrides: { decay: true, read_time_reinforcement: true },
+  },
   { resolutionExperiment: "read", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { resolutionExperiment: "write", mnemicFlagOverrides: { read_time_reinforcement: true } },
   { maxModelCalls: 0 },
@@ -803,6 +808,83 @@ it("reconciles shared prefixes, NOOP decisions, an empty Mem0 cutoff and a skipp
   submission.mnemicUsageBreakdown!.memory!.calls--;
   expect(() => buildMemoryBenchmarkReport(submission)).toThrow("INCONSISTENT_BENCHMARK_METERING");
 });
+
+it.each(["write", "read"])(
+  "separates the idle clock from dated questions in measured %s runs",
+  async (resolutionExperiment) => {
+    const stored = await readFeatureFlags(t.db);
+    async function arm(enabled: boolean) {
+      const { deps, models } = measuredFixture();
+      const generate = models.generate.getMockImplementation()!;
+      const outputs = [
+        [candidate({ type: "progress", valid_time: "2026-01-01" })],
+        [],
+        [candidate({ type: "fact", subject: "stable-project", valid_time: "2026-02-01" })],
+      ];
+      models.generate.mockImplementation(async () => {
+        models.output(outputs.shift() ?? []);
+        return generate();
+      });
+      const overrides = { decay: enabled, retrieval_time: true, retrieval_keyword: false };
+      const pending = runMeasuredMemoryBenchmarkSuite(
+        {
+          ...measuredOptions,
+          questionIds: ids.slice(1, 3),
+          resolutionExperiment,
+          mnemicFlagOverrides: overrides,
+          maxModelCalls: 100,
+        },
+        deps,
+      );
+      overrides.decay = !enabled;
+      const measured = await pending;
+      const { run } = measured;
+      expect(run.mnemic.mnemicFlagsSnapshot.flags.decay).toBe(enabled);
+      const [recent, historical] = run.mnemic.rows;
+      const both = ["database-decision-message", "database-correction-message"];
+      expect(recent!.sourceEvidenceIds).toEqual(enabled ? [...both].reverse() : both);
+      expect(historical!.sourceEvidenceIds).toEqual([both[0]]);
+      const clocks = new Set<string>();
+      for (const [index, row] of run.mnemic.rows.entries()) {
+        const [trace] =
+          await t.sql`select query_valid_at, flags_snapshot, candidates from retrieval_traces
+        where project_id=${row.projectId} and id=${row.traceId}`;
+        expect(trace!.flags_snapshot).toEqual(run.mnemic.mnemicFlagsSnapshot);
+        expect(trace!.query_valid_at).toEqual(database.questions[index + 1]!.queryValidAt);
+        for (const item of trace!.candidates) {
+          if (enabled) {
+            expect(item.salienceDecay.elapsedDays).toBeCloseTo(30, 3);
+            clocks.add(item.salienceDecay.asOf);
+          } else expect(item).not.toHaveProperty("salienceDecay");
+        }
+      }
+      expect(clocks.size).toBe(enabled ? 1 : 0);
+      const review = prepareMemoryBenchmarkReview(run);
+      const writes = await t.sql`select id from observations where project_id=${recent!.projectId}`;
+      expect(writes).toHaveLength(2);
+      Object.assign(review.mnemic, { writes: writes.map(({ id }) => ({ id, label: "relevant" })) });
+      for (const row of [...review.mnemic.rows, ...review.suite.rows]) {
+        Object.assign(row.annotation!, { observed: "abstain", recalledFactIds: [] });
+      }
+      for (const write of review.suite.mem0Writes) Object.assign(write, { label: "neutral" });
+      return { ...measured, review };
+    }
+    const control = await arm(false);
+    const variant = await arm(true);
+    expect(buildMemoryBenchmarkReport(control)).not.toHaveProperty("decayProfile");
+    expect(buildMemoryBenchmarkReport(variant)).toMatchObject({ decayProfile: "idle-30d-v1" });
+    const comparison = compareMemoryBenchmarkAblation({ control, variant });
+    expect(comparison).toMatchObject({
+      flag: "decay",
+      settings: { resolutionProfile: "rrf-v1" },
+      variant: { decayProfile: "idle-30d-v1" },
+      usageDelta: { totalTokens: "0" },
+    });
+    expect(comparison.control.callsUsed).toBeGreaterThan(0);
+    expect(comparison.variant.callsUsed).toBe(comparison.control.callsUsed);
+    expect(await readFeatureFlags(t.db)).toEqual(stored);
+  },
+);
 
 it("compares measured reinforcement runs across a correction with no extra model calls", async () => {
   async function arm(enabled: boolean) {
@@ -1187,14 +1269,19 @@ it("counts calls across all 100 probes, including cached vector writes only once
 }, 60_000);
 
 it("compares measured 100-question replays in a pair and a matrix without baseline costs", async () => {
-  async function submission(vector: boolean, keyword = true) {
+  async function submission(overrides: {
+    retrieval_vector?: boolean;
+    retrieval_keyword?: boolean;
+    decay?: boolean;
+  }) {
     const { deps, model } = measuredFixture();
     model.extract.mockReturnValue({ value: [], usage: usage("7") });
     model.answer.mockResolvedValue({ value: "Insufficient evidence", usage: usage("1") });
     const measured = await runMeasuredMemoryBenchmarkSuite(
       {
         ...suiteOptions,
-        mnemicFlagOverrides: { retrieval_vector: vector, retrieval_keyword: keyword },
+        ...(overrides.decay === undefined ? {} : { resolutionExperiment: "write" }),
+        mnemicFlagOverrides: { retrieval_vector: true, retrieval_keyword: true, ...overrides },
         maxModelCalls: 1040,
       },
       deps,
@@ -1206,8 +1293,8 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
     }
     return { ...measured, review };
   }
-  const control = await submission(true);
-  const variant = await submission(false);
+  const control = await submission({});
+  const variant = await submission({ retrieval_vector: false });
   const result = spawnSync(
     process.execPath,
     ["--import", "tsx", "scripts/compare-memory-benchmark-ablation.ts"],
@@ -1280,13 +1367,17 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
       noiseRate: { contributionPercentagePoints: null },
     },
   });
-  const keywordOff = await submission(true, false);
+  const keywordOff = await submission({ retrieval_keyword: false });
+  const write = await submission({ decay: false });
+  const decay = await submission({ decay: true });
   const matrix = spawnSync(
     process.execPath,
     ["--import", "tsx", "scripts/compare-memory-benchmark-matrix.ts"],
     {
       cwd: fileURLToPath(new URL("..", import.meta.url)),
-      input: [control, keywordOff, variant].map((arm) => JSON.stringify(arm)).join("\n") + "\n",
+      input:
+        [control, keywordOff, write, variant, decay].map((arm) => JSON.stringify(arm)).join("\n") +
+        "\n",
       encoding: "utf8",
     },
   );
@@ -1323,6 +1414,19 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
             correctionPairs: report.correctionPairs,
             temporalPairs: report.temporalPairs,
             postDeletion: report.postDeletion,
+          },
+        ],
+      },
+      {
+        profile: "rrf-v1",
+        control: { callsUsed: 1040, flagsSnapshot: { flags: { decay: false } } },
+        variants: [
+          {
+            flag: "decay",
+            variant: { callsUsed: 1040, decayProfile: "idle-30d-v1" },
+            questionOutcomes: report.questionOutcomes,
+            usageDelta: usage("0", "0.000000000000"),
+            metrics: report.metrics,
           },
         ],
       },

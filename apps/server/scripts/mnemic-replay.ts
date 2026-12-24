@@ -22,7 +22,7 @@ import type { ModelCallBudget } from "./benchmark-call-budget.js";
 import { checkResolutionFlags } from "./benchmark-options.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
-import { benchmarkResolutionProfile, survivalDecayExperiment } from "./survival-pair-options.js";
+import { benchmarkDecayExperiment, benchmarkResolutionProfile } from "./survival-pair-options.js";
 
 type Dataset = {
   schemaVersion: 1;
@@ -150,8 +150,7 @@ export async function runMnemicReplay(
   const experiment = options.resolutionExperiment;
   const readTime = experiment === "read";
   checkResolutionFlags(experiment, reinforce);
-  const decay =
-    scope === "SURVIVAL" ? survivalDecayExperiment(experiment, overrides.decay) : undefined;
+  const decay = benchmarkDecayExperiment(scope, experiment, overrides.decay);
   const stored = await readFeatureFlags(db);
   const mnemicFlagsSnapshot = await captureFeatureFlags(
     db,

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { checkResolutionFlags, suiteOptions } from "./benchmark-options.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
+import { benchmarkDecayExperiment } from "./survival-pair-options.js";
 
 const inputSchema = z.object({ options: suiteOptions }).strict();
 
@@ -8,6 +9,7 @@ export function planMemoryBenchmark(input: unknown) {
   const { options } = inputSchema.parse(input);
   const flags = options.mnemicFlagOverrides;
   checkResolutionFlags(options.resolutionExperiment, flags?.read_time_reinforcement === true);
+  const decay = benchmarkDecayExperiment("BENCHMARK", options.resolutionExperiment, flags?.decay);
   const dataset = buildMemoryBenchmark();
   const requested = options.questionIds && new Set(options.questionIds);
   const projects = dataset.projects.flatMap((project) => {
@@ -77,6 +79,7 @@ export function planMemoryBenchmark(input: unknown) {
   return {
     schemaVersion: dataset.schemaVersion,
     datasetId: dataset.datasetId,
+    ...(decay ? { decayProfile: decay.id } : {}),
     options,
     projectCount: projects.length,
     questionCount,
