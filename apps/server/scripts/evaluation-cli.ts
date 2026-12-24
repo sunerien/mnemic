@@ -1,7 +1,7 @@
 export const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 
 export async function runEvaluation<T extends object>(
-  score: (input: unknown) => T,
+  score: (input: unknown) => T | Promise<T>,
   errorCode: string,
   csv?: (report: T) => string,
 ) {
@@ -19,7 +19,7 @@ export async function runEvaluation<T extends object>(
       chunks.push(bytes);
     }
     const input = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size));
-    const report = score(JSON.parse(input));
+    const report = await score(JSON.parse(input));
     process.stdout.write(csv && args.length ? csv(report) : JSON.stringify(report) + "\n");
   } catch {
     process.stderr.write(errorCode + "\n");

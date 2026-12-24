@@ -5,6 +5,63 @@ Issue #10 uses the [decay curve](salience-decay.md) and the
 candidates. This experiment runs in the server's internal `retrieve` function.
 The default path, startup configuration and HTTP API stay unchanged.
 
+## Reproduce the ranking time series
+
+Run `eval:salience-series` against an isolated local PostgreSQL test database
+with pgvector and migrations through 0020 already applied. It reads one JSON
+object from stdin (up to 8 MiB). From the repository root, substitute your
+local test connection for this example.
+
+```sh
+export MNEMIC_SALIENCE_TEST_URL='postgres://postgres@127.0.0.1:5432/mnemic_test'
+printf '%s\n' '{"halfLifeDays":{"decision":28,"preference":14,"progress":7},"weight":0.5,"confirmDay":7,"sampleDays":[0,7,14]}' |
+  pnpm --filter @mnemic/server --silent run eval:salience-series --csv
+```
+
+Omit `--csv` for JSON. The command requires an explicit user, a loopback host
+(`127.0.0.1`, `[::1]` or `localhost`) and a database named `mnemic_test`,
+`test` or `mnemic_isolated_` followed by 32 lowercase hexadecimal digits.
+URL queries and fragments are rejected. It does not load `.env`, fall back
+to `DATABASE_URL`, run migrations or call a model.
+
+Use positive integer half-lives in days with decision > preference > progress,
+and a weight in (0, 1]. Supply 3–64 strictly increasing integer sample days
+from 0 through 36500. Start at 0 and include the confirmation day strictly
+between the first and last samples.
+
+Each run creates a temporary project inside one transaction. Four memories
+match the keyword `Redis` equally. Their initial salience values are 0.60
+(fact), 0.70 (decision), 0.75 (preference) and 0.80 (progress). At every
+sample the command runs retrieval with decay off and on, with reinforcement
+disabled in both arms. The control scores tie at 1, so their rank reflects
+the version ID tie-break. The experiment reads the projection from the
+retrieval trace and the actual order from the returned candidates.
+
+On the confirmation day, a distinct message corroborates the progress item
+through ingestion and the Resolver. The same instant is sampled twice, once
+on each side of that write. The synthetic creation time is offset from the
+transaction clock in 24-hour days. This projects a controlled sequence from
+current rows without rewriting Observation timestamps.
+
+| Progress sample           | Age (days) | Evidence | Confidence | Projected salience | Score | Rank |
+| ------------------------- | ---------: | -------: | ---------: | -----------------: | ----: | ---: |
+| Day 0                     |          0 |        1 |        0.6 |                0.8 |   0.9 |    1 |
+| Day 7 before confirmation |          7 |        1 |        0.6 |                0.4 |   0.7 |    4 |
+| Day 7 after confirmation  |          0 |        2 |        0.7 |                0.8 |   0.9 |    1 |
+| Day 14                    |          7 |        2 |        0.7 |                0.4 |   0.7 |    3 |
+
+The stored progress salience stays at 0.8. Only the new evidence raises
+confidence. The final rank differs from day 7 because the other items also
+aged. This fixture checks ranking mechanics and cannot establish retrieval
+quality or calibrate production half-lives.
+
+Reports contain four rows per sample, plus four for the extra confirmation
+read. Rows follow the type order above. A fact has an empty half-life cell in
+CSV. The transaction rolls back before output, including on failures. Invalid
+input, database errors and inconsistent trace parameters produce exit code 1
+and `SALIENCE_SERIES_FAILED` on stderr with no partial report. To stop running
+the experiment, omit the command. No deployment change is required.
+
 ## Run a comparison
 
 Use an isolated database with migration 0020 applied. Supply a trusted
