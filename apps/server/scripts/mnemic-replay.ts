@@ -175,8 +175,7 @@ export async function runMnemicReplay(
   const provider = overrides.reranker
     ? z.string().uuid().safeParse(dependencies.rerankerProviderId)
     : undefined;
-  if (provider && (!provider.success || scope !== "BENCHMARK"))
-    throw Error("INVALID_BENCHMARK_RERANKER");
+  if (provider && !provider.success) throw Error("INVALID_BENCHMARK_RERANKER");
   const stored = await readFeatureFlags(db);
   const mnemicFlagsSnapshot = await captureFeatureFlags(
     db,

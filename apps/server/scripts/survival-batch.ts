@@ -9,7 +9,9 @@ import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import {
   checkSurvivalUsage,
   replayScope,
-  scoreSurvivalPair,
+  scoreValidatedSurvivalPair,
+  validateParsedSurvivalPair,
+  survivalScoreUsage,
   survivalSubmissionSchema,
 } from "./survival-pair-scoring.js";
 
@@ -148,14 +150,16 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
   const totalModelCalls = batches.every(({ modelCallBudget }) => modelCallBudget)
     ? batches.reduce((sum, batch) => sum + BigInt(batch.modelCallBudget!.used), 0n).toString()
     : null;
+  const validated = validateParsedSurvivalPair({
+    pair: { ...settings, mnemicFlagsSnapshot, rows: parts.flatMap(({ rows }) => rows) },
+    grades: parts.flatMap(({ grades }) => grades),
+  });
   return {
     settings,
     metering,
-    submission: {
-      pair: { ...settings, mnemicFlagsSnapshot, rows: parts.flatMap(({ rows }) => rows) },
-      grades: parts.flatMap(({ grades }) => grades),
-    },
+    validated,
     metadata: {
+      ...survivalScoreUsage(validated.pair),
       mnemicFlags: flags,
       batches,
       totalModelCalls,
@@ -165,9 +169,9 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
 }
 
 export function scoreSurvivalBatch(input: unknown) {
-  const { submission, metadata } = prepareSurvivalBatch(input);
+  const { validated, metadata } = prepareSurvivalBatch(input);
   // Only flag values are shared. Revisions belong to the individual batches.
-  const { mnemicFlagsSnapshot: _snapshot, ...score } = scoreSurvivalPair(submission);
+  const { mnemicFlagsSnapshot: _snapshot, ...score } = scoreValidatedSurvivalPair(validated);
   return { ...score, ...metadata };
 }
 

@@ -13,12 +13,13 @@ import {
   scoreMemoryMetricRun,
 } from "./memory-metrics.js";
 import { selectionExposure, usageDifference } from "./memory-run-comparison.js";
-import { suiteFlagOverrides } from "./benchmark-options.js";
+import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
 
 const pair = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
 const flags = FeatureFlagsSchema.keyof().options;
 const supported = flags.filter(
-  (flag) => flag === "read_time_resolution" || suiteFlagOverrides.keyof().safeParse(flag).success,
+  (flag) =>
+    flag === "read_time_resolution" || benchmarkFlagOverridesSchema.keyof().safeParse(flag).success,
 );
 
 function replayRegistry() {

@@ -12,6 +12,7 @@ import {
   benchmarkResolutionProfile,
   survivalCallBudgetSchema,
   benchmarkDecayProfile,
+  benchmarkRerankerProfileSchema,
 } from "./survival-pair-options.js";
 
 const methods = ["mnemic", "vector-memory"] as const;
@@ -55,6 +56,7 @@ const pairSchema = z
     inputTokenBudget: positiveInteger,
     resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
     decayProfile: z.literal(benchmarkDecayProfile.id).optional(),
+    rerankerProfile: benchmarkRerankerProfileSchema.optional(),
     modelCallBudget: survivalCallBudgetSchema.optional(),
     metering: meteringSchema.optional(),
     mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.optional(),
@@ -80,7 +82,10 @@ const pairSchema = z
       .max(180),
   })
   .strict()
-  .refine(({ metering, modelCallBudget }) => !metering || !!modelCallBudget);
+  .refine(
+    ({ metering, rerankerProfile, modelCallBudget }) =>
+      (!metering && !rerankerProfile) || !!modelCallBudget,
+  );
 
 export const survivalSubmissionSchema = z
   .object({
@@ -155,14 +160,27 @@ function selectedEvidence(
   return evidenceIds;
 }
 
+type SurvivalPair = z.infer<typeof pairSchema>;
+
+export function survivalScoreUsage({
+  rerankerProfile,
+  rows,
+}: Pick<SurvivalPair, "rerankerProfile" | "rows">) {
+  return rerankerProfile
+    ? {
+        rerankerProfile,
+        rerankCalls: rows.filter((row) => row.mnemic.retrievalAbstained === false).length,
+      }
+    : undefined;
+}
+
 // Check each original receipt before batch assembly drops the per-run budget.
 export function checkSurvivalUsage(
-  { metering, modelCallBudget, rows }: z.infer<typeof pairSchema>,
+  pair: SurvivalPair,
   projects: ReturnType<typeof buildMemorySurvivalDataset>["projects"],
 ) {
-  if (!metering?.mnemicUsageBreakdown) return;
-  const { mnemicUsageBreakdown, usage, sdkCoverage, pricingRevision } = metering;
-  const { answers, memory } = mnemicUsageBreakdown;
+  const { metering, modelCallBudget, rows } = pair;
+  if (!metering?.mnemicUsageBreakdown && !pair.rerankerProfile) return;
   const selected = new Set(rows.map((row) => row.questionId));
   // The vector baseline embeds each visible session once, even across repeated probes.
   const sessions = projects.reduce(
@@ -173,30 +191,36 @@ export function checkSurvivalUsage(
   );
   const vectorCalls =
     sessions + rows.length + rows.filter((row) => row.vectorMemory.status === "answered").length;
+  const answerCalls = rows.filter((row) => row.mnemic.status === "answered").length;
+  if (!modelCallBudget) throw Error("INCONSISTENT_SURVIVAL_METERING");
+  const sdkCalls = modelCallBudget.used - vectorCalls - answerCalls;
+  // Each visible session requires one extraction. Score runs before prompt budgeting.
+  if (sdkCalls < sessions + (survivalScoreUsage(pair)?.rerankCalls ?? 0))
+    throw Error("INCONSISTENT_SURVIVAL_METERING");
+  if (!metering?.mnemicUsageBreakdown) return;
+  const { mnemicUsageBreakdown, usage, sdkCoverage, pricingRevision } = metering;
+  const { answers, memory } = mnemicUsageBreakdown;
   if (
-    !modelCallBudget ||
-    answers.calls !== rows.filter((row) => row.mnemic.status === "answered").length ||
+    answers.calls !== answerCalls ||
+    (memory && memory.calls !== sdkCalls) ||
     !matchesUsageBreakdown(mnemicUsageBreakdown, usage.mnemic, sdkCoverage, pricingRevision)
   )
-    throw Error("INCONSISTENT_SURVIVAL_METERING");
-
-  const sdkCalls = modelCallBudget.used - vectorCalls - answers.calls;
-  // Survival v1 has one extraction per session, plus retries and optional embeddings.
-  if (sdkCalls < sessions || (memory && memory.calls !== sdkCalls))
     throw Error("INCONSISTENT_SURVIVAL_METERING");
 }
 
 function validatePair(pair: z.infer<typeof pairSchema>) {
   const dataset = buildMemorySurvivalDataset();
   if (pair.datasetId !== dataset.datasetId) throw Error("UNKNOWN_SURVIVAL_DATASET");
-  checkSurvivalUsage(pair, dataset.projects);
+  // Combined drafts have already had each individual receipt checked.
+  if (pair.modelCallBudget) checkSurvivalUsage(pair, dataset.projects);
 
   const flags = pair.mnemicFlagsSnapshot?.flags;
   if (
     (flags?.decay === true) !== (pair.decayProfile !== undefined) ||
+    (flags?.reranker === true) !== (pair.rerankerProfile !== undefined) ||
     (pair.resolutionProfile
-      ? !flags || flags.read_time_reinforcement || flags.reranker
-      : flags?.read_time_resolution || flags?.decay)
+      ? !flags || flags.read_time_reinforcement
+      : flags?.read_time_resolution || flags?.decay || flags?.reranker)
   )
     throw Error("INVALID_SURVIVAL_ABLATION_FLAG");
 
@@ -314,7 +338,14 @@ export function prepareSurvivalReview(input: unknown) {
 }
 
 export function validateGradedSurvivalPair(input: unknown) {
-  const { pair, grades } = survivalSubmissionSchema.parse(input);
+  return validateParsedSurvivalPair(survivalSubmissionSchema.parse(input));
+}
+
+// Batch assembly combines parsed rows without synthesizing a shared call limit.
+export function validateParsedSurvivalPair({
+  pair,
+  grades,
+}: z.infer<typeof survivalSubmissionSchema>) {
   const { probes, checkpoints } = validatePair(pair);
   const rows = new Map(probes.map(({ row }) => [row.questionId, row] as const));
 
@@ -474,7 +505,12 @@ function checkpointDiagnostics(reviews: ProbeReviews) {
 }
 
 export function scoreSurvivalPair(input: unknown) {
-  const validated = validateGradedSurvivalPair(input);
+  return scoreValidatedSurvivalPair(validateGradedSurvivalPair(input));
+}
+
+export function scoreValidatedSurvivalPair(
+  validated: ReturnType<typeof validateGradedSurvivalPair>,
+) {
   const { pair, outcomes } = validated;
   const runs = methods.map((method) => ({
     method,
@@ -503,6 +539,7 @@ export function scoreSurvivalPair(input: unknown) {
     topK: pair.topK,
     ...(pair.resolutionProfile ? { resolutionProfile: pair.resolutionProfile } : {}),
     ...(pair.decayProfile ? { decayProfile: pair.decayProfile } : {}),
+    ...survivalScoreUsage(pair),
     ...(pair.modelCallBudget ? { modelCallBudget: pair.modelCallBudget } : {}),
     ...(pair.metering ? { metering: pair.metering } : {}),
     ...(pair.mnemicFlagsSnapshot ? { mnemicFlagsSnapshot: pair.mnemicFlagsSnapshot } : {}),

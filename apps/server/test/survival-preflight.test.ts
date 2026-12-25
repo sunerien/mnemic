@@ -93,6 +93,38 @@ it.each([{ read_time_reinforcement: true }, { retrieval_time: true }, { retrieva
   },
 );
 
+it.each(["read", "write"])(
+  "plans Score calls and exact nominal cost for %s RRF",
+  (resolutionExperiment) => {
+    const request = {
+      ...options,
+      resolutionExperiment,
+      maxModelCalls: 30000,
+      mnemicFlagOverrides: { reranker: true },
+    };
+    const costs = { extraction: 2, embedding: 3, answer: 5 };
+    const unpriced = planSurvivalRun({ options: request });
+    expect(unpriced.calls.mnemic).toMatchObject({ maxRerankCalls: 180 });
+    expect(unpriced.nominalEstimateUsd).toBeNull();
+    expect(() => planSurvivalRun({ options: request, unitCostMicroUsd: costs })).toThrow();
+    const priced = planSurvivalRun({
+      options: request,
+      unitCostMicroUsd: { ...costs, reranker: 7 },
+    });
+    expect(priced.nominalEstimateUsd).toEqual({
+      mnemic: "0.022700",
+      vectorMemory: "0.031440",
+      total: "0.054140",
+    });
+    const off = planSurvivalRun({
+      options: { ...request, mnemicFlagOverrides: { reranker: false } },
+      unitCostMicroUsd: { ...costs, reranker: 7 },
+    });
+    expect(off.calls.mnemic).not.toHaveProperty("maxRerankCalls");
+    expect(off.nominalEstimateUsd?.total).toBe("0.052880");
+  },
+);
+
 it.each(["write", "read"])("plans a matched %s RRF decay comparison", (resolutionExperiment) => {
   const run = (decay: boolean) =>
     planSurvivalRun({
@@ -121,6 +153,15 @@ it.each([
   { ...options, mnemicFlagOverrides: { read_time_reinforcement: "true" } },
   { ...options, mnemicFlagOverrides: { read_time_resolution: true } },
   { ...options, mnemicFlagOverrides: { reranker: true } },
+  { ...options, resolutionExperiment: "write", mnemicFlagOverrides: { reranker: true } },
+  { ...options, maxModelCalls: 500, mnemicFlagOverrides: { reranker: true } },
+  {
+    ...options,
+    maxModelCalls: 500,
+    resolutionExperiment: "write",
+    rerankerProviderId: "private",
+    mnemicFlagOverrides: { reranker: true },
+  },
   { ...options, mnemicFlagOverrides: { retrieval_keyword: "false" } },
   { ...options, mnemicFlagOverrides: { retrieval_time: "true" } },
 ])("rejects a run plan the paired runner cannot execute (%j)", (invalid) => {

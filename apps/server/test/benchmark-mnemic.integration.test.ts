@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:http";
+import { withScore } from "./fixtures/score-provider.js";
 import { randomUUID } from "node:crypto";
 import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
-import { createRerankerProvider, updateProviderRerankerConfig } from "../src/providers/reranker.js";
+import { updateProviderRerankerConfig } from "../src/providers/reranker.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
@@ -736,44 +736,6 @@ function measuredFixture(fixture = setup()) {
   return { deps: { ...replay, model, pricingJson }, model, models: fixture.models };
 }
 
-async function withScore(test: (id: string, requests: string[][]) => Promise<void>, fail = false) {
-  const requests: string[][] = [];
-  const server = createServer(async (req, res) => {
-    let body = "";
-    for await (const part of req) body += part;
-    const { text_2: docs } = JSON.parse(body) as { text_2: string[] };
-    requests.push(docs);
-    res.writeHead(fail ? 503 : 200, { "content-type": "application/json" });
-    res.end(
-      JSON.stringify({
-        object: "list",
-        model: QWEN_RERANKER_MODEL,
-        data: docs.map((_, index) => ({
-          object: "score",
-          index,
-          score: (1 + index) / (1 + docs.length),
-        })),
-        usage: { prompt_tokens: 9, completion_tokens: 4, total_tokens: 13 },
-      }),
-    );
-  });
-  await new Promise<void>((resolve, reject) =>
-    server.once("error", reject).listen(0, "127.0.0.1", resolve),
-  );
-  try {
-    const address = server.address();
-    if (!address || typeof address === "string") throw Error("Expected TCP");
-    const stored = await createRerankerProvider(t.db, TEST_MASTER_KEY, {
-      name: randomUUID(),
-      base_url: "http://127.0.0.1:" + address.port,
-      api_key: "offline-score-private",
-      config: { endpoint_path: "/score", timeout_ms: 5000 },
-    });
-    await test(stored.provider_id, requests);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}
 const scoreOptions = {
   ...options,
   questionIds: [ids[0]],
@@ -785,7 +747,7 @@ const scoreOptions = {
 it.each(["write", "read"])(
   "reranks %s anchors through a pinned Score provider and counts its receipt once",
   async (resolutionExperiment) => {
-    await withScore(async (id, requests) => {
+    await withScore(t, async (id, requests) => {
       const stored = await readFeatureFlags(t.db);
       async function arm(reranker: boolean) {
         const { deps, models } = measuredFixture();
@@ -870,7 +832,7 @@ it.each(["write", "read"])(
 it.each(["wrong model", "wrong status", "replaced slot"])(
   "clears native totals for a Score receipt with %s",
   async (fault) => {
-    await withScore(async (id, requests) => {
+    await withScore(t, async (id, requests) => {
       const { deps, model } = measuredFixture(decisions());
       model.answer.mockImplementationOnce(async () => {
         const [receipt] =
@@ -914,7 +876,7 @@ it("requires a trusted binding and a finite budget before creating a project", a
 });
 
 it("spends no Score budget for empty pools and rejects a disabled binding", async () => {
-  await withScore(async (id, requests) => {
+  await withScore(t, async (id, requests) => {
     const deps = { ...setup().deps, rerankerProviderId: id };
     const result = await runBenchmarkMnemic(scoreOptions, deps);
     expect(result.rows[0]!.retrievalAbstained).toBe(true);
@@ -927,7 +889,7 @@ it("spends no Score budget for empty pools and rejects a disabled binding", asyn
 });
 
 it("denies Score before network I/O when prior extractions and embeddings exhausted the cap", async () => {
-  await withScore(async (id, requests) => {
+  await withScore(t, async (id, requests) => {
     const { deps, answerModel } = decisions();
     await expect(
       runBenchmarkMnemic(
@@ -941,14 +903,18 @@ it("denies Score before network I/O when prior extractions and embeddings exhaus
 });
 
 it("does not grade fallback rankings or retry a failed Score request", async () => {
-  await withScore(async (id, requests) => {
-    const { deps, answerModel } = decisions();
-    await expect(
-      runBenchmarkMnemic(scoreOptions, { ...deps, rerankerProviderId: id }),
-    ).rejects.toThrow("BENCHMARK_RERANK_FAILED");
-    expect(requests).toHaveLength(1);
-    expect(answerModel.answer).not.toHaveBeenCalled();
-  }, true);
+  await withScore(
+    t,
+    async (id, requests) => {
+      const { deps, answerModel } = decisions();
+      await expect(
+        runBenchmarkMnemic(scoreOptions, { ...deps, rerankerProviderId: id }),
+      ).rejects.toThrow("BENCHMARK_RERANK_FAILED");
+      expect(requests).toHaveLength(1);
+      expect(answerModel.answer).not.toHaveBeenCalled();
+    },
+    true,
+  );
 });
 
 it("accounts for indexing, retrieval, writes and answers in the six-method review bundle", async () => {

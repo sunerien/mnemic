@@ -4,6 +4,11 @@ import { expect, it } from "vitest";
 import type { FeatureFlags } from "@mnemic/shared/flags";
 import { compareSurvivalMatrix, compareSurvivalProfiles } from "../scripts/survival-matrix.js";
 import { projects, submission, uuid } from "./fixtures/survival-submission.js";
+import { compareSurvivalAblation } from "../scripts/survival-ablation.js";
+import { scoreSurvivalBatch } from "../scripts/survival-batch.js";
+import { scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
+
+const scoreProfile = { providerId: uuid(900000), revision: 2, model: "Qwen/Qwen3-Reranker-0.6B" };
 
 function run(n: number, rrf: boolean, flag?: keyof FeatureFlags, count = 1) {
   return projects.slice(0, count).map((_, index) => {
@@ -14,6 +19,7 @@ function run(n: number, rrf: boolean, flag?: keyof FeatureFlags, count = 1) {
     pair.mnemicFlagsSnapshot.revision = n;
     if (rrf) Object.assign(pair, { resolutionProfile: "rrf-v1" });
     if (flag === "decay") Object.assign(pair, { decayProfile: "idle-30d-v1" });
+    if (flag === "reranker") Object.assign(pair, { rerankerProfile: { ...scoreProfile } });
     const base = 10000 * n + 100 * index;
     for (const [i, { mnemic }] of pair.rows.entries()) {
       mnemic.projectId = uuid(base);
@@ -24,6 +30,80 @@ function run(n: number, rrf: boolean, flag?: keyof FeatureFlags, count = 1) {
     return draft;
   });
 }
+
+it("checks Score calls in each original budget, including overflow, before combining projects", async () => {
+  const scored = run(3, true, "reranker", 2);
+  const a = scored[0]!;
+  Object.assign(a.pair.rows[0]!.mnemic, {
+    retrievalAbstained: false,
+    beliefVersionIds: [uuid(700000)],
+    sourceEvidenceIds: ["database-s7-message"],
+  });
+  // 500 extractions + 500 session embeddings + 9 queries + 18 answers + 1 Score.
+  a.pair.modelCallBudget.used = 1028;
+  expect(scoreSurvivalPair(a)).toMatchObject({ rerankerProfile: scoreProfile, rerankCalls: 1 });
+  expect(scoreSurvivalBatch(scored)).toMatchObject({
+    rerankerProfile: scoreProfile,
+    rerankCalls: 1,
+    totalModelCalls: "2129",
+  });
+  const control = run(2, true, undefined, 2);
+  const matrix = await compareSurvivalMatrix([control, scored]);
+  expect(matrix.variants[0]).toMatchObject({
+    flag: "reranker",
+    rerankerProfile: scoreProfile,
+    rerankCalls: 1,
+  });
+  a.pair.modelCallBudget.used--;
+  expect(() => scoreSurvivalBatch(scored)).toThrow("INCONSISTENT_SURVIVAL_METERING");
+  await expect(compareSurvivalMatrix([control, scored])).rejects.toThrow(
+    "INCONSISTENT_SURVIVAL_METERING",
+  );
+  Object.assign(a.pair.rows[0]!.mnemic, { status: "context-overflow", inputTokens: 51 });
+  Reflect.deleteProperty(a.pair.rows[0]!.mnemic, "answer");
+  a.grades.shift();
+  expect(scoreSurvivalBatch(scored)).toMatchObject({ rerankCalls: 1 });
+  a.pair.modelCallBudget.used--;
+  expect(() => scoreSurvivalPair(a)).toThrow("INCONSISTENT_SURVIVAL_METERING");
+});
+
+it.each([
+  "missing budget",
+  "unknown model",
+  "extra credential",
+  "no profile",
+  "disabled",
+  "no RRF",
+])("rejects a malformed Score arm with %s", (kind) => {
+  const scored = run(1, true, "reranker");
+  const pair = scored[0]!.pair;
+  if (kind === "missing budget") Reflect.deleteProperty(pair, "modelCallBudget");
+  if (kind === "unknown model")
+    Object.assign(pair, { rerankerProfile: { ...scoreProfile, model: "unknown" } });
+  if (kind === "extra credential")
+    Object.assign(pair, { rerankerProfile: { ...scoreProfile, key: "PRIVATE" } });
+  if (kind === "no profile") Reflect.deleteProperty(pair, "rerankerProfile");
+  if (kind === "disabled") pair.mnemicFlagsSnapshot.flags.reranker = false;
+  if (kind === "no RRF") Reflect.deleteProperty(pair, "resolutionProfile");
+  expect(() => scoreSurvivalPair(scored[0])).toThrow();
+  expect(() => scoreSurvivalBatch(scored)).toThrow();
+});
+
+it("keeps one Score configuration across batches and matched non-Score variants", async () => {
+  const control = run(1, true, "reranker", 2);
+  const variant = run(2, true, "reranker", 2);
+  for (const { pair } of variant) pair.mnemicFlagsSnapshot.flags.memory_gate = false;
+  expect(compareSurvivalAblation({ control, variant }).flag).toBe("memory_gate");
+  Object.assign(variant[0]!.pair, { rerankerProfile: { ...scoreProfile, revision: 3 } });
+  expect(() => scoreSurvivalBatch(variant)).toThrow("MISMATCHED_SURVIVAL_BATCH_SETTINGS");
+  Object.assign(variant[1]!.pair, { rerankerProfile: { ...scoreProfile, revision: 3 } });
+  expect(() => compareSurvivalAblation({ control: control[0], variant: variant[0] })).toThrow(
+    "MISMATCHED_SURVIVAL_ABLATION_RUNS",
+  );
+  await expect(compareSurvivalMatrix([control, variant])).rejects.toThrow(
+    "MISMATCHED_SURVIVAL_ABLATION_RUNS",
+  );
+});
 
 function runs() {
   return {
@@ -108,9 +188,10 @@ it("uses one eligible set across profiles but computes each effect against its o
     "retrieval_time",
     "memory_gate",
     "decay",
+    "reranker",
     "authority_resolution",
   ]);
-  expect(report.unsupportedFlags).toEqual(["reranker"]);
+  expect(report.unsupportedFlags).toEqual([]);
   expect(await compareSurvivalProfiles([[baseline], boost, write, [read]])).toEqual(report);
   await expect(compareSurvivalMatrix([baseline, boost, write, read])).rejects.toThrow(
     "MISMATCHED_SURVIVAL_ABLATION_RUNS",
@@ -181,7 +262,7 @@ it("preserves profile-specific usage deltas, exposure and revisions without answ
   expect(JSON.stringify(result)).not.toMatch(/private-answer|01956fd4|traceId|sourceEvidenceIds/);
 });
 
-it("covers nine distinct switches over 180 probes in independent, reordered batches", async () => {
+it("covers ten distinct switches over 180 probes in independent, reordered batches", async () => {
   const flags = [
     "retrieval_vector",
     "retrieval_keyword",
@@ -196,12 +277,14 @@ it("covers nine distinct switches over 180 probes in independent, reordered batc
     run(2, true, undefined, 20).reverse(),
     run(3, true, "read_time_resolution", 20),
     run(11, true, "decay", 20),
+    run(12, true, "reranker", 20).reverse(),
     ...flags.map((flag, i) => run(i + 4, false, flag, 20)).reverse(),
   ]);
   expect(report.missingFlags).toEqual([]);
   expect(report.groups.flatMap((g) => g.variants.map((v) => v.flag))).toEqual([
     ...flags,
     "decay",
+    "reranker",
     "read_time_resolution",
   ]);
   expect(report.groups[1]!.variants[0]).toMatchObject({
@@ -209,6 +292,13 @@ it("covers nine distinct switches over 180 probes in independent, reordered batc
     decayProfile: "idle-30d-v1",
   });
   expect(report.groups[1]!.control).not.toHaveProperty("decayProfile");
+  expect(report.groups[1]!.variants[1]).toMatchObject({
+    flag: "reranker",
+    rerankerProfile: scoreProfile,
+    rerankCalls: 0,
+  });
+  expect(report.groups[1]!.control).not.toHaveProperty("rerankerProfile");
+  expect(report.settings).not.toHaveProperty("rerankerProfile");
   expect(report.checkpoints.map((c) => [c.checkpoint, c.jointlyGradedQuestions])).toEqual([
     [50, 60],
     [100, 60],

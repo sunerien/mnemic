@@ -8,7 +8,7 @@ import {
   survivalExposure,
 } from "./survival-ablation.js";
 import { createMatchedBatchReader, survivalUsageDelta } from "./survival-batch.js";
-import { summarizeSurvivalProbes, validateGradedSurvivalPair } from "./survival-pair-scoring.js";
+import { summarizeSurvivalProbes } from "./survival-pair-scoring.js";
 
 const flags = FeatureFlagsSchema.keyof().options;
 
@@ -16,12 +16,11 @@ function readArm(read: ReturnType<typeof createMatchedBatchReader>, input: unkno
   const {
     settings: armSettings,
     metadata,
-    submission,
+    validated,
     metering,
   } = read(Array.isArray(input) ? input : [input]);
-  // The fixed decay policy belongs to the enabled arm, not the common RRF settings.
-  const { decayProfile, ...settings } = armSettings;
-  const validated = validateGradedSurvivalPair(submission);
+  // Decay and Score metadata belong to their enabled arms.
+  const { decayProfile, rerankerProfile: _reranker, ...settings } = armSettings;
   const { checkpoints, probes, pair } = validated;
   // Do not keep answers, evidence or the parsed submission while reading the next line.
   const probesByCheckpoint = checkpoints.map((checkpoint) => ({
@@ -129,6 +128,12 @@ async function collectGroups(inputs: Inputs, mode: "single" | "both") {
       byProfile.set(resolutionProfile, { profile: resolutionProfile, control: arm, variants: [] });
       continue;
     }
+    if (
+      group.control.metadata.rerankerProfile &&
+      arm.metadata.rerankerProfile &&
+      !isDeepStrictEqual(group.control.metadata.rerankerProfile, arm.metadata.rerankerProfile)
+    )
+      throw Error("MISMATCHED_SURVIVAL_ABLATION_RUNS");
     const flag = survivalAblationFlag(
       group.control.metadata.mnemicFlags,
       arm.metadata.mnemicFlags,

@@ -1,13 +1,7 @@
-import { FeatureFlagsSchema } from "@mnemic/shared/flags";
 import { memoryBaselineSuiteOptions } from "./context-baselines.js";
-import { benchmarkFlagOverridesSchema, survivalPairOptions } from "./survival-pair-options.js";
+import { survivalPairOptions } from "./survival-pair-options.js";
 
-export const suiteFlagOverrides = benchmarkFlagOverridesSchema.extend({
-  reranker: FeatureFlagsSchema.shape.reranker.optional(),
-});
-export const benchmarkOptions = survivalPairOptions.omit({ topK: true }).extend({
-  mnemicFlagOverrides: suiteFlagOverrides.optional(),
-});
+export const benchmarkOptions = survivalPairOptions.omit({ topK: true });
 
 export function checkBenchmarkReranker(
   enabled: boolean | undefined,

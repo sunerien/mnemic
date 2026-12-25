@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FeatureFlagsSchema } from "@mnemic/shared/flags";
+import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
 import { baselineOptions } from "./benchmark-answer.js";
 
 const callLimit = z.number().int().positive().safe();
@@ -11,9 +12,18 @@ export const benchmarkFlagOverridesSchema = FeatureFlagsSchema.pick({
   retrieval_time: true,
   memory_gate: true,
   decay: true,
+  reranker: true,
   authority_resolution: true,
   read_time_reinforcement: true,
 }).partial();
+
+export const benchmarkRerankerProfileSchema = z
+  .object({
+    providerId: z.string().uuid().toLowerCase(),
+    revision: z.number().int().nonnegative().safe(),
+    model: z.literal(QWEN_RERANKER_MODEL),
+  })
+  .strict();
 // Both resolution arms use exactly the same anchor scoring path, including the control.
 export const benchmarkResolutionProfile = Object.freeze({
   id: "rrf-v1",

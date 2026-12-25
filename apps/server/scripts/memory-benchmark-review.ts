@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
-import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
 import { z } from "zod";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import { prepareMemoryBaselineBundle } from "./memory-baseline-bundle.js";
@@ -16,6 +15,7 @@ import {
 import { assessPreparedScale } from "./memory-scale-acceptance.js";
 import {
   benchmarkDecayProfile,
+  benchmarkRerankerProfileSchema,
   benchmarkResolutionProfile,
   survivalCallBudgetSchema,
 } from "./survival-pair-options.js";
@@ -52,14 +52,7 @@ const runSchema = z
         inputTokenBudget: positive,
         resolutionProfile: z.literal(benchmarkResolutionProfile.id).optional(),
         decayProfile: z.literal(benchmarkDecayProfile.id).optional(),
-        rerankerProfile: z
-          .object({
-            providerId: uuid.toLowerCase(),
-            revision: z.number().int().nonnegative().safe(),
-            model: z.literal(QWEN_RERANKER_MODEL),
-          })
-          .strict()
-          .optional(),
+        rerankerProfile: benchmarkRerankerProfileSchema.optional(),
         mnemicFlagsSnapshot: FeatureFlagSnapshotSchema,
         rows: z
           .array(
