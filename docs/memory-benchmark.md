@@ -141,6 +141,10 @@ one US dollar. The numbers above are illustrative. The estimate assumes
 every answer fits. It includes Mnemic query embeddings unless the run sets
 `mnemicFlagOverrides.retrieval_vector` to false. Candidate-dependent
 Mnemic indexing, retries and any remote work in the tokenizer are excluded.
+For [reranking](#survival-reranking), the planner exposes
+`calls.mnemic.maxRerankCalls` (one per selected probe). If you request
+a cost estimate, include `reranker` in `unitCostMicroUsd`. The estimate
+assumes every probe reaches Score. Empty and below-threshold pools skip it.
 Use provider usage records to measure actual cost. The planner itself runs
 without a database, credentials, or model calls.
 
@@ -168,7 +172,8 @@ and `read_time_reinforcement`. For example,
 that run. Redaction still applies. Overrides leave the stored flags unchanged.
 Only an explicit `read_time_reinforcement: true` enables [reinforcement](#survival-reinforcement).
 Use the separate `resolutionExperiment` option for a [resolution comparison](#survival-resolution).
-Use the RRF profile for the [decay comparison](#survival-decay). The runner rejects enabled flags that require
+Use the RRF profile for [decay](#survival-decay) and
+[reranking](#survival-reranking). The runner rejects enabled flags that require
 unsupported capabilities before replay starts.
 
 To measure time filtering, run the same probes twice with
@@ -190,7 +195,8 @@ revision in the artifact, grading draft and score report. Keep the flags
 alongside the model versions and seed when comparing runs. Older artifacts
 can still be scored without this field.
 
-Set the optional positive integer `maxModelCalls` to cap a single paired run.
+Set a positive integer `maxModelCalls` to cap a single paired run.
+Reranking requires this cap. Each Score request spends one call.
 The counter reserves one call before each Mnemic SDK invocation, including
 write indexing and SDK retries. It also reserves a call before each injected
 `answer` or `embed` invocation. Use a local tokenizer and account for any
@@ -235,7 +241,8 @@ Use the exact extraction and embedding model IDs in the run options.
 Save the whole pair for review. Its `metering.usage` has two entries.
 
 - `mnemic` combines adapter answers with SDK usage from each fresh replay
-  project, including extraction retries, index embeddings and query embeddings.
+  project, including extraction retries, index embeddings, query embeddings
+  and any Score requests.
 - `vector-memory` counts adapter embeddings and answers. Both methods
   retain work performed before a context overflow skips generation.
 
@@ -640,8 +647,48 @@ planned selection and the answer stays ungraded.
 Omit `resolutionExperiment` for the original ranking path. Use one profile
 per comparison in `eval:survival-ablation` and `eval:survival-matrix`.
 The original path supports reinforcement. The `rrf-v1` profile supports
-resolution and decay. Both RRF arms reject reinforcement. To report these effects
+resolution, decay and reranking. Both RRF arms reject reinforcement. To report these effects
 together, use the [two-profile report](#compare-survival-across-retrieval-profiles).
+
+#### Survival reranking
+
+Use a dedicated evaluation database and a trusted Qwen Score provider.
+Scoring sends probe and candidate text to the provider and may incur
+charges. Supply the stored provider ID through the paired runner's
+dependencies. Pass the same finite call limit to both arms.
+
+```ts
+const run = (reranker: boolean) =>
+  runMeasuredSurvivalPair(
+    {
+      ...options,
+      maxModelCalls,
+      resolutionExperiment: "write",
+      mnemicFlagOverrides: { ...options.mnemicFlagOverrides, reranker },
+    },
+    { ...deps, rerankerProviderId },
+  );
+const control = await run(false);
+const variant = await run(true);
+```
+
+You can also use `runSurvivalPair` or hold `resolutionExperiment` at
+`"read"` for both arms. Only an explicit true override enables scoring.
+Use false for the control even when the database flag is on. The enabled
+arm pins the credential and revision once before replay. If a Score request
+fails, the run stops before generating an answer from the fallback order.
+
+The review preserves `rerankerProfile` (provider ID, revision and model).
+Scores report `rerankCalls` for non-abstaining retrievals, including those
+whose prompts overflowed. Zero means no probe exercised the model.
+The measured runner reconciles this count against successful usage records.
+The offline scorer checks that each batch's own budget covers the calls,
+even without an itemized receipt. It cannot independently verify the provider.
+
+Single-pair comparisons put these fields in `controlReranking` or
+`variantReranking`. Batch and matrix reports keep them on the corresponding
+arm. Use one provider revision across all batches and keep it fixed when
+comparing other flags with reranking enabled.
 
 #### Survival decay
 
@@ -741,7 +788,7 @@ snapshots and a shared call limit.
 ### Compare Survival module contributions
 
 Use one shared control to compare up to seven switches on the original path
-or eight with RRF on the same questions.
+or nine with RRF on the same questions.
 Supply one graded review or an array of graded reviews per JSONL line.
 Start with the control, then provide one variant per switch. For example,
 with the gate enabled and entity retrieval disabled in the control, run
@@ -807,10 +854,12 @@ The first run for each profile is its control. Both controls must have
 identical effective flags. Database revisions may differ. Use fresh projects,
 trace IDs, versions and observations across runs. Each profile needs at least
 one variant. Each variant flips one switch relative to its own control.
-Measure a switch only once across the report. For all nine supported
+Measure a switch only once across the report. For all ten supported
 switches, add the six default variants for vector, keyword, entity, time,
-Gate and authority to the four runs above. Run one more write experiment
-on fresh projects, changing only `mnemicFlagOverrides.decay` to `true`. Check `missingFlags` and `unsupportedFlags`
+Gate and authority to the four runs above. Add two independent write
+experiments on fresh projects, enabling only `decay` in one and only
+`reranker` in the other relative to the write control. Use identical finite
+limits for corresponding batches. Check `missingFlags` and `unsupportedFlags`
 before interpreting the result.
 
 Each checkpoint uses the intersection of graded Mnemic answers that fit

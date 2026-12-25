@@ -13,6 +13,9 @@ import { createProvider } from "../src/providers/repository.js";
 import { setupTestDb, type TestDb } from "./db-helper.js";
 import { durableModels, candidate } from "./fixtures/durable-models.js";
 import { TEST_MASTER_KEY } from "./test-keys.js";
+import { withScore } from "./fixtures/score-provider.js";
+import { compareSurvivalMatrix } from "../scripts/survival-matrix.js";
+import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
 
 const [first, second] = buildMemorySurvivalDataset().projects;
 const [at50, at100, at500] = first!.questions.filter(({ kind }) => kind === "current-choice");
@@ -935,6 +938,120 @@ function decisionsBySession(
     return generate();
   });
 }
+
+it.each(["write", "read"])(
+  "reranks Survival %s probes and meters each successful Score request exactly once",
+  async (resolutionExperiment) => {
+    await withScore(t, async (id, requests) => {
+      const stored = await readFeatureFlags(t.db);
+      async function execute(reranker: boolean) {
+        const { models, deps } = measuredFixture();
+        decisionsBySession(models, {
+          7: candidate(),
+          20: candidate({ subject: "second-project", value: "SQLite" }),
+        });
+        const sources = { ...deps, rerankerProviderId: id };
+        const pending = runMeasuredSurvivalPair(
+          {
+            ...measuredOptions,
+            questionIds: [first!.questions[0]!.id, at50!.id],
+            resolutionExperiment,
+            maxModelCalls: 112,
+            mnemicFlagOverrides: { reranker, retrieval_keyword: false },
+          },
+          sources,
+        );
+        sources.rerankerProviderId = "mutated";
+        const pair = await pending;
+        expect(pair.modelCallBudget?.used).toBe(reranker ? 112 : 110);
+        expect(pair.metering.sdkCoverage).toBe("complete");
+        expect(pair.metering.mnemicUsageBreakdown?.memory?.calls).toBe(reranker ? 56 : 54);
+        for (const { mnemic } of pair.rows) {
+          const sources = ["database-s7-message", "database-s20-message"];
+          expect(mnemic.sourceEvidenceIds).toEqual(reranker ? sources.reverse() : sources);
+          const [trace] =
+            await t.sql`select candidates,flags_snapshot from retrieval_traces where id=${mnemic.traceId} and project_id=${mnemic.projectId}`;
+          expect(trace!.flags_snapshot).toEqual(pair.mnemicFlagsSnapshot);
+          if (reranker)
+            expect(trace!.candidates[0].reranker).toMatchObject({ status: "applied", rank: 1 });
+          else expect(trace!.candidates[0]).not.toHaveProperty("reranker");
+        }
+        return prepareSurvivalReview(pair);
+      }
+      const control = await execute(false);
+      expect(requests).toHaveLength(0);
+      const variant = await execute(true);
+      expect(requests.map((a) => a.length)).toEqual([2, 2]);
+      const summary = {
+        rerankerProfile: { providerId: id, model: QWEN_RERANKER_MODEL, revision: 0 },
+        rerankCalls: 2,
+      };
+      expect(scoreSurvivalPair(variant)).toMatchObject(summary);
+      expect(compareSurvivalAblation({ control, variant })).toMatchObject({
+        flag: "reranker",
+        variantReranking: summary,
+        usageDelta: { totalTokens: "26", estimatedCost: null },
+      });
+      expect(compareSurvivalAblation({ control: [variant], variant: [control] })).toMatchObject({
+        control: summary,
+        usageDelta: { totalTokens: "-26" },
+      });
+      const matrix = await compareSurvivalMatrix([control, variant]);
+      expect(matrix.variants[0]).toMatchObject({ ...summary, flag: "reranker" });
+      expect(matrix.control).not.toHaveProperty("rerankerProfile");
+      expect(JSON.stringify([variant, matrix])).not.toMatch(/offline-score-private|127\.0\.0\.1/);
+      expect(await readFeatureFlags(t.db)).toEqual(stored);
+    });
+  },
+);
+
+it("requires a capped Survival Score experiment and an explicit provider before replay", async () => {
+  const { models, deps } = measuredFixture();
+  const request = {
+    ...measuredOptions,
+    resolutionExperiment: "write",
+    mnemicFlagOverrides: { reranker: true },
+  };
+  await expect(runMeasuredSurvivalPair(request, deps)).rejects.toThrow(
+    "INVALID_BENCHMARK_RERANKER",
+  );
+  const plain = setup([]);
+  await expect(
+    runSurvivalMnemic(
+      {
+        inputTokenBudget: 10,
+        resolutionExperiment: "read",
+        mnemicFlagOverrides: { reranker: true },
+      },
+      plain.deps,
+    ),
+  ).rejects.toThrow("INVALID_BENCHMARK_RERANKER");
+  expect(models.generate).not.toHaveBeenCalled();
+  expect(plain.models.generate).not.toHaveBeenCalled();
+});
+
+it("stops on failed Survival Score without grading the fallback", async () => {
+  await withScore(
+    t,
+    async (id, requests) => {
+      const { models, deps, model } = measuredFixture();
+      decisionsBySession(models);
+      await expect(
+        runMeasuredSurvivalPair(
+          {
+            ...measuredOptions,
+            resolutionExperiment: "write",
+            mnemicFlagOverrides: { reranker: true },
+          },
+          { ...deps, rerankerProviderId: id },
+        ),
+      ).rejects.toThrow("BENCHMARK_RERANK_FAILED");
+      expect(requests).toHaveLength(1);
+      expect(model.answer).not.toHaveBeenCalled();
+    },
+    true,
+  );
+});
 
 it("requires an explicit experiment when the stored decay switch is enabled", async () => {
   const before = await readFeatureFlags(t.db);

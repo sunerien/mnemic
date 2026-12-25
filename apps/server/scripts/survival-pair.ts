@@ -47,6 +47,7 @@ export async function runMeasuredSurvivalPair(
     replay,
     {
       rows: pair.rows.map((row) => row.mnemic),
+      ...(pair.rerankerProfile ? { rerankerProfile: pair.rerankerProfile } : {}),
       extractionModel: pair.extractionModel,
       embeddingModel: pair.embeddingModel,
     },
@@ -127,6 +128,7 @@ async function executePair(
     topK,
     ...(mnemic.resolutionProfile ? { resolutionProfile: mnemic.resolutionProfile } : {}),
     ...(mnemic.decayProfile ? { decayProfile: mnemic.decayProfile } : {}),
+    ...(mnemic.rerankerProfile ? { rerankerProfile: mnemic.rerankerProfile } : {}),
     mnemicFlagsSnapshot: mnemic.mnemicFlagsSnapshot,
     ...(callBudget ? { modelCallBudget: callBudget.summary() } : {}),
     rows,

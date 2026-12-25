@@ -1,9 +1,14 @@
+import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagsSchema, type FeatureFlags } from "@mnemic/shared/flags";
 import { z } from "zod";
 import { selectionExposure } from "./memory-run-comparison.js";
 import { createMatchedBatchReader, summarizeUsage, survivalUsageDelta } from "./survival-batch.js";
 import { benchmarkFlagOverridesSchema } from "./survival-pair-options.js";
-import { summarizeSurvivalProbes, validateGradedSurvivalPair } from "./survival-pair-scoring.js";
+import {
+  summarizeSurvivalProbes,
+  validateGradedSurvivalPair,
+  survivalScoreUsage,
+} from "./survival-pair-scoring.js";
 
 const inputSchema = z.object({ control: z.unknown(), variant: z.unknown() }).strict();
 const matchedFields = [
@@ -21,7 +26,8 @@ const matchedFields = [
 type Profile = ReturnType<typeof validateGradedSurvivalPair>["pair"]["resolutionProfile"];
 export function supportedSurvivalFlags(profile: Profile) {
   return FeatureFlagsSchema.keyof().options.filter((flag) => {
-    if (flag === "read_time_resolution" || flag === "decay") return !!profile;
+    if (flag === "read_time_resolution" || flag === "decay" || flag === "reranker")
+      return !!profile;
     if (flag === "read_time_reinforcement") return !profile;
     return benchmarkFlagOverridesSchema.keyof().safeParse(flag).success;
   });
@@ -106,8 +112,8 @@ export function compareSurvivalAblation(input: unknown) {
     Array.isArray(parsed.control) || Array.isArray(parsed.variant)
       ? { control: read(parsed.control), variant: read(parsed.variant) }
       : null;
-  const control = validateGradedSurvivalPair(batches?.control.submission ?? parsed.control);
-  const variant = validateGradedSurvivalPair(batches?.variant.submission ?? parsed.variant);
+  const control = batches?.control.validated ?? validateGradedSurvivalPair(parsed.control);
+  const variant = batches?.variant.validated ?? validateGradedSurvivalPair(parsed.variant);
   const { pair, probes } = control;
   const controlFlags = batches?.control.metadata.mnemicFlags ?? pair.mnemicFlagsSnapshot?.flags;
   const variantFlags =
@@ -118,6 +124,9 @@ export function compareSurvivalAblation(input: unknown) {
 
   if (
     matchedFields.some((field) => pair[field] !== variant.pair[field]) ||
+    (pair.rerankerProfile &&
+      variant.pair.rerankerProfile &&
+      !isDeepStrictEqual(pair.rerankerProfile, variant.pair.rerankerProfile)) ||
     pair.modelCallBudget?.limit !== variant.pair.modelCallBudget?.limit ||
     probes.length === 0 ||
     probes.length !== variant.probes.length ||
@@ -196,6 +205,10 @@ export function compareSurvivalAblation(input: unknown) {
       ? { control: batches.control.metadata, variant: batches.variant.metadata }
       : {
           modelCallLimit: pair.modelCallBudget?.limit ?? null,
+          ...(pair.rerankerProfile ? { controlReranking: survivalScoreUsage(pair) } : {}),
+          ...(variant.pair.rerankerProfile
+            ? { variantReranking: survivalScoreUsage(variant.pair) }
+            : {}),
           controlFlagsSnapshot: pair.mnemicFlagsSnapshot,
           variantFlagsSnapshot: variant.pair.mnemicFlagsSnapshot,
           ...(pair.metering ? { controlMetering: pair.metering } : {}),

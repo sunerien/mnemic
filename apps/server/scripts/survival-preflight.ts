@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
-import { checkResolutionFlags } from "./benchmark-options.js";
+import { checkBenchmarkReranker, checkResolutionFlags } from "./benchmark-options.js";
 import { benchmarkDecayExperiment, survivalPairOptions } from "./survival-pair-options.js";
 
 const unitCost = z.number().int().nonnegative().safe();
@@ -8,7 +8,12 @@ const inputSchema = z
   .object({
     options: survivalPairOptions,
     unitCostMicroUsd: z
-      .object({ extraction: unitCost, embedding: unitCost, answer: unitCost })
+      .object({
+        extraction: unitCost,
+        embedding: unitCost,
+        answer: unitCost,
+        reranker: unitCost.optional(),
+      })
       .strict()
       .optional(),
   })
@@ -21,6 +26,8 @@ function formatUsd(microUsd: bigint) {
 
 export function planSurvivalRun(input: unknown) {
   const { options, unitCostMicroUsd } = inputSchema.parse(input);
+  const rerank = options.mnemicFlagOverrides?.reranker;
+  checkBenchmarkReranker(rerank, options.resolutionExperiment, options.maxModelCalls !== undefined);
   checkResolutionFlags(
     options.resolutionExperiment,
     options.mnemicFlagOverrides?.read_time_reinforcement === true,
@@ -65,11 +72,14 @@ export function planSurvivalRun(input: unknown) {
     const extraction = BigInt(unitCostMicroUsd.extraction);
     const embedding = BigInt(unitCostMicroUsd.embedding);
     const answer = BigInt(unitCostMicroUsd.answer);
+    const scorePrice = rerank ? unitCostMicroUsd.reranker : 0;
+    if (scorePrice === undefined) throw Error("MISSING_SURVIVAL_RERANK_PRICE");
     const questionCost = BigInt(questionCount) * (embedding + answer);
     const mnemicQueryCost =
       options.mnemicFlagOverrides?.retrieval_vector === false ? 0n : embedding;
     const mnemic =
-      BigInt(messages) * extraction + BigInt(questionCount) * (mnemicQueryCost + answer);
+      BigInt(messages) * extraction +
+      BigInt(questionCount) * (mnemicQueryCost + answer + BigInt(scorePrice));
     const vectorMemory = BigInt(sessions) * embedding + questionCost;
     nominalEstimateUsd = {
       mnemic: formatUsd(mnemic),
@@ -95,6 +105,7 @@ export function planSurvivalRun(input: unknown) {
         extractionFirstAttempts: messages,
         queryEmbeddingsIfEnabled: questionCount,
         indexEmbeddings: null,
+        ...(rerank ? { maxRerankCalls: questionCount } : {}),
         maxAnswers: questionCount,
       },
       vectorMemory: {
