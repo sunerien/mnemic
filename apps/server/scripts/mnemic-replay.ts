@@ -2,12 +2,20 @@ import type { FeatureFlags } from "@mnemic/shared/flags";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { uuidv7 } from "uuidv7";
+import { z } from "zod";
 import { answerMemories, type AnswerMemory } from "../src/chat/answer-memory.js";
 import { buildChatSystemPrompt } from "../src/chat/prompt.js";
 import { enterMessage } from "../src/chat/respond.js";
 import { createConversation } from "../src/chat/service.js";
 import { runExtractionWriteback } from "../src/chat/writeback.js";
-import { beliefs, beliefVersions, observations, projects } from "../src/db/schema.js";
+import {
+  beliefs,
+  beliefVersions,
+  observations,
+  projects,
+  retrievalTraces,
+} from "../src/db/schema.js";
+import { resolveProviderRerankerConfig } from "../src/providers/reranker.js";
 import { readFeatureFlags } from "../src/flags/repository.js";
 import { captureFeatureFlags } from "../src/flags/runtime.js";
 import { extractCandidates } from "../src/extraction/extractor.js";
@@ -19,7 +27,7 @@ import type { ProviderFactory } from "../src/providers/factory.js";
 import { retrieve, type RetrievalCandidate } from "../src/retrieval/search.js";
 import { answerWithBudget, type ContextModel } from "./benchmark-answer.js";
 import type { ModelCallBudget } from "./benchmark-call-budget.js";
-import { checkResolutionFlags } from "./benchmark-options.js";
+import { checkBenchmarkReranker, checkResolutionFlags } from "./benchmark-options.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import { benchmarkDecayExperiment, benchmarkResolutionProfile } from "./survival-pair-options.js";
@@ -41,7 +49,19 @@ export type ReplayDependencies = {
   factory: ProviderFactory;
   answerModel: ContextModel;
   callBudget?: ModelCallBudget;
+  /** Only trusted benchmark callers can select a stored Score capability. */
+  rerankerProviderId?: string;
 };
+
+// The online path tolerates Score failures. A benchmark must never grade the
+// fallback order as a successful intervention. One request ranks the entire pool.
+async function requireAppliedScore(db: PostgresJsDatabase, projectId: string, traceId: string) {
+  const [trace] = await db
+    .select({ status: sql<string>`${retrievalTraces.candidates} #>> '{0,reranker,status}'` })
+    .from(retrievalTraces)
+    .where(and(eq(retrievalTraces.projectId, projectId), eq(retrievalTraces.id, traceId)));
+  if (trace?.status !== "applied") throw Error("BENCHMARK_RERANK_FAILED");
+}
 
 async function selectedSources(
   db: PostgresJsDatabase,
@@ -151,6 +171,12 @@ export async function runMnemicReplay(
   const readTime = experiment === "read";
   checkResolutionFlags(experiment, reinforce);
   const decay = benchmarkDecayExperiment(scope, experiment, overrides.decay);
+  checkBenchmarkReranker(overrides.reranker, experiment, !!callBudget);
+  const provider = overrides.reranker
+    ? z.string().uuid().safeParse(dependencies.rerankerProviderId)
+    : undefined;
+  if (provider && (!provider.success || scope !== "BENCHMARK"))
+    throw Error("INVALID_BENCHMARK_RERANKER");
   const stored = await readFeatureFlags(db);
   const mnemicFlagsSnapshot = await captureFeatureFlags(
     db,
@@ -165,8 +191,12 @@ export async function runMnemicReplay(
         },
       },
     },
-    { readTimeResolution: readTime, decay: !!decay },
+    { readTimeResolution: readTime, decay: !!decay, reranker: !!provider },
   );
+  // Pin one credential and revision across all project cutoffs. Only the public
+  // identity below leaves this run, even if a provider changes during replay.
+  const score = provider ? await resolveProviderRerankerConfig(db, masterKey, provider.data) : null;
+  if (provider && !score) throw Error("RERANKER_PROVIDER_UNCONFIGURED");
   const models = {
     providerName,
     factory,
@@ -237,6 +267,7 @@ export async function runMnemicReplay(
       }
       const result = await retrieve(db, masterKey, projectId, question.text, {
         ...models,
+        ...(score ? { reranker: score.config } : {}),
         ...(decay
           ? {
               salienceDecay: {
@@ -254,8 +285,13 @@ export async function runMnemicReplay(
             }
           : {}),
         ...(question.queryValidAt != null ? { validAt: question.queryValidAt } : {}),
+      }).catch((error: unknown) => {
+        // Score wraps admission errors. Preserve the shared budget failure.
+        callBudget?.throwIfDenied();
+        throw error;
       });
       callBudget?.throwIfDenied();
+      if (score && !result.abstained) await requireAppliedScore(db, projectId, result.traceId);
       if (readTime && !result.readTimeContext) throw Error("MISSING_BENCHMARK_REPLAY");
       const { memories } = answerMemories(result, projectId);
       rows[offset + index] = {
@@ -291,6 +327,15 @@ export async function runMnemicReplay(
     method: "mnemic" as const,
     ...(experiment ? { resolutionProfile: benchmarkResolutionProfile.id } : {}),
     ...(decay ? { decayProfile: decay.id } : {}),
+    ...(score
+      ? {
+          rerankerProfile: {
+            providerId: score.providerId,
+            revision: score.revision,
+            model: score.modelId,
+          },
+        }
+      : {}),
     inputTokenBudget,
     mnemicFlagsSnapshot,
     rows,

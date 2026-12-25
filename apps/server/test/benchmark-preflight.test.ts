@@ -125,7 +125,23 @@ it.each(["write", "read"])("keeps baseline embeddings with the native route off 
   });
 });
 
+it.each(["write", "read"])(
+  "bounds opt-in Score requests for %s without assuming hits",
+  (resolutionExperiment) => {
+    const base = { ...options, resolutionExperiment, maxModelCalls: 1400 };
+    const control = planMemoryBenchmark({ options: base });
+    const enabled = planMemoryBenchmark({
+      options: { ...base, mnemicFlagOverrides: { reranker: true } },
+    });
+    expect(enabled.calls.mnemic).toEqual({ ...control.calls.mnemic, maxRerankCalls: 100 });
+    expect(enabled.budget).toEqual(control.budget);
+  },
+);
+
 it.each([
+  { resolutionExperiment: "write", mnemicFlagOverrides: { reranker: true } },
+  { maxModelCalls: 100, mnemicFlagOverrides: { reranker: true } },
+  { resolutionExperiment: "read", maxModelCalls: 100, rerankerProviderId: "private" },
   { questionIds: [] },
   { questionIds: ["database-historical", "unknown"] },
   { questionIds: ["database-historical", "database-historical"] },

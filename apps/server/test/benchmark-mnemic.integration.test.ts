@@ -1,4 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
+import { createRerankerProvider, updateProviderRerankerConfig } from "../src/providers/reranker.js";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Message } from "../scripts/benchmark-answer.js";
@@ -731,6 +735,221 @@ function measuredFixture(fixture = setup()) {
   };
   return { deps: { ...replay, model, pricingJson }, model, models: fixture.models };
 }
+
+async function withScore(test: (id: string, requests: string[][]) => Promise<void>, fail = false) {
+  const requests: string[][] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { text_2: docs } = JSON.parse(body) as { text_2: string[] };
+    requests.push(docs);
+    res.writeHead(fail ? 503 : 200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        object: "list",
+        model: QWEN_RERANKER_MODEL,
+        data: docs.map((_, index) => ({
+          object: "score",
+          index,
+          score: (1 + index) / (1 + docs.length),
+        })),
+        usage: { prompt_tokens: 9, completion_tokens: 4, total_tokens: 13 },
+      }),
+    );
+  });
+  await new Promise<void>((resolve, reject) =>
+    server.once("error", reject).listen(0, "127.0.0.1", resolve),
+  );
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw Error("Expected TCP");
+    const stored = await createRerankerProvider(t.db, TEST_MASTER_KEY, {
+      name: randomUUID(),
+      base_url: "http://127.0.0.1:" + address.port,
+      api_key: "offline-score-private",
+      config: { endpoint_path: "/score", timeout_ms: 5000 },
+    });
+    await test(stored.provider_id, requests);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+const scoreOptions = {
+  ...options,
+  questionIds: [ids[0]],
+  maxModelCalls: 20,
+  resolutionExperiment: "write",
+  mnemicFlagOverrides: { reranker: true },
+};
+
+it.each(["write", "read"])(
+  "reranks %s anchors through a pinned Score provider and counts its receipt once",
+  async (resolutionExperiment) => {
+    await withScore(async (id, requests) => {
+      const stored = await readFeatureFlags(t.db);
+      async function arm(reranker: boolean) {
+        const { deps, models } = measuredFixture();
+        const generate = models.generate.getMockImplementation()!;
+        const outputs = [[candidate()], [], [candidate({ subject: "other", value: "SQLite" })]];
+        models.generate.mockImplementation(async () => {
+          if (reranker && outputs.length === 3)
+            await updateProviderRerankerConfig(t.db, id, { expected_revision: 0, config: null });
+          models.output(outputs.shift() ?? []);
+          return generate();
+        });
+        const prices = JSON.parse(pricingJson);
+        prices.rates.push({
+          ...prices.rates[0],
+          slot: "reranker",
+          provider_name: "qwen-score-api",
+          model_id: QWEN_RERANKER_MODEL,
+        });
+        const sources = { ...deps, rerankerProviderId: id, pricingJson: JSON.stringify(prices) };
+        const promise = runMeasuredMemoryBenchmarkSuite(
+          {
+            ...measuredOptions,
+            resolutionExperiment,
+            questionIds: [ids[1]],
+            maxModelCalls: 100,
+            mnemicFlagOverrides: { reranker },
+          },
+          sources,
+        );
+        sources.rerankerProviderId = randomUUID();
+        const measured = await promise;
+        const review = prepareMemoryBenchmarkReview(measured.run);
+        const [row] = review.mnemic.rows;
+        const writes = await t.sql`select id from observations where project_id=${row!.projectId}`;
+        Object.assign(review.mnemic, {
+          writes: writes.map(({ id }) => ({ id, label: "relevant" })),
+        });
+        for (const r of [...review.mnemic.rows, ...review.suite.rows])
+          Object.assign(r.annotation!, { observed: "abstain", recalledFactIds: [] });
+        for (const w of review.suite.mem0Writes) Object.assign(w, { label: "neutral" });
+        return { ...measured, review };
+      }
+      const control = await arm(false);
+      expect(requests).toHaveLength(0);
+      const variant = await arm(true);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toHaveLength(2);
+      expect(variant.sdkCoverage).toBe("complete");
+      const [row] = variant.run.mnemic.rows;
+      expect(row!.sourceEvidenceIds).toEqual([
+        "database-correction-message",
+        "database-decision-message",
+      ]);
+      expect(control.run.mnemic.rows[0]!.sourceEvidenceIds).toEqual(
+        [...row!.sourceEvidenceIds].reverse(),
+      );
+      const [trace] =
+        await t.sql`select candidates,flags_snapshot from retrieval_traces where id=${row!.traceId}`;
+      expect(trace!.flags_snapshot.flags.reranker).toBe(true);
+      expect(trace!.candidates[0].reranker).toMatchObject({ status: "applied", rank: 1 });
+      const summary = {
+        rerankerProfile: { model: QWEN_RERANKER_MODEL, providerId: id, revision: 0 },
+        rerankCalls: 1,
+      };
+      expect(buildMemoryBenchmarkReport(variant)).toMatchObject(summary);
+      const comparison = compareMemoryBenchmarkAblation({ control, variant });
+      expect(comparison).toMatchObject({
+        flag: "reranker",
+        variant: summary,
+        usageDelta: {
+          totalTokens: "13",
+          estimatedCost: { currency: "USD", amount: "0.000017000000" },
+        },
+      });
+      expect(comparison.variant.callsUsed).toBe(comparison.control.callsUsed! + 1);
+      expect(JSON.stringify(variant)).not.toMatch(/offline-score-private|127\.0\.0\.1/);
+      expect(await readFeatureFlags(t.db)).toEqual(stored);
+    });
+  },
+);
+
+it.each(["wrong model", "wrong status", "replaced slot"])(
+  "clears native totals for a Score receipt with %s",
+  async (fault) => {
+    await withScore(async (id, requests) => {
+      const { deps, model } = measuredFixture(decisions());
+      model.answer.mockImplementationOnce(async () => {
+        const [receipt] =
+          await t.sql`select id from model_usage where slot='reranker' order by id desc limit 1`;
+        if (fault === "wrong model")
+          await t.sql`update model_usage set model_id='other' where id=${receipt!.id}`;
+        else if (fault === "wrong status")
+          await t.sql`update model_usage set status='error' where id=${receipt!.id}`;
+        else
+          await t.sql`update model_usage set slot='embedding',purpose='embedding_query',model_id=${options.embeddingModel},provider_name=${providerName} where id=${receipt!.id}`;
+        return { value: "answer", usage: usage("1") };
+      });
+      const result = await runMeasuredMemoryBenchmarkSuite(
+        { ...measuredOptions, ...scoreOptions, maxModelCalls: 30 },
+        { ...deps, rerankerProviderId: id },
+      );
+      expect(result.sdkCoverage).toBe("incomplete");
+      expect(result.usage.mnemic).toEqual(unknownUsage);
+      expect(result.mnemicUsageBreakdown?.memory).toBeNull();
+      expect(requests).toHaveLength(1);
+    });
+  },
+);
+
+it("requires a trusted binding and a finite budget before creating a project", async () => {
+  const { deps, models } = decisions();
+  const count = () => t.sql`select count(*) from projects`;
+  const before = await count();
+  await expect(runBenchmarkMnemic(scoreOptions, deps)).rejects.toThrow(
+    "INVALID_BENCHMARK_RERANKER",
+  );
+  const bound = { ...deps, rerankerProviderId: randomUUID() };
+  await expect(
+    runBenchmarkMnemic({ ...scoreOptions, maxModelCalls: undefined }, bound),
+  ).rejects.toThrow("INVALID_BENCHMARK_RERANKER");
+  await expect(runBenchmarkMnemic(scoreOptions, bound)).rejects.toThrow(
+    "RERANKER_PROVIDER_NOT_FOUND",
+  );
+  expect(await count()).toEqual(before);
+  expect(models.generate).not.toHaveBeenCalled();
+});
+
+it("spends no Score budget for empty pools and rejects a disabled binding", async () => {
+  await withScore(async (id, requests) => {
+    const deps = { ...setup().deps, rerankerProviderId: id };
+    const result = await runBenchmarkMnemic(scoreOptions, deps);
+    expect(result.rows[0]!.retrievalAbstained).toBe(true);
+    await updateProviderRerankerConfig(t.db, id, { expected_revision: 0, config: null });
+    await expect(runBenchmarkMnemic(scoreOptions, deps)).rejects.toThrow(
+      "RERANKER_PROVIDER_UNCONFIGURED",
+    );
+    expect(requests).toHaveLength(0);
+  });
+});
+
+it("denies Score before network I/O when prior extractions and embeddings exhausted the cap", async () => {
+  await withScore(async (id, requests) => {
+    const { deps, answerModel } = decisions();
+    await expect(
+      runBenchmarkMnemic(
+        { ...scoreOptions, maxModelCalls: 4 },
+        { ...deps, rerankerProviderId: id },
+      ),
+    ).rejects.toThrow("BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED");
+    expect(requests).toHaveLength(0);
+    expect(answerModel.answer).not.toHaveBeenCalled();
+  });
+});
+
+it("does not grade fallback rankings or retry a failed Score request", async () => {
+  await withScore(async (id, requests) => {
+    const { deps, answerModel } = decisions();
+    await expect(
+      runBenchmarkMnemic(scoreOptions, { ...deps, rerankerProviderId: id }),
+    ).rejects.toThrow("BENCHMARK_RERANK_FAILED");
+    expect(requests).toHaveLength(1);
+    expect(answerModel.answer).not.toHaveBeenCalled();
+  }, true);
+});
 
 it("accounts for indexing, retrieval, writes and answers in the six-method review bundle", async () => {
   const { deps } = measuredFixture(decisions());

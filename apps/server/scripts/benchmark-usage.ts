@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
 import type { UsagePricing } from "../src/usage/pricing.js";
 import { readUsageReport } from "../src/usage/read.js";
 import type { BaselineModel } from "./context-baselines.js";
@@ -88,7 +89,8 @@ export function createReplayMeter(model: MeasuredVectorModel) {
 
 type ReplaySource = Pick<ReplayDependencies, "db" | "providerName">;
 type ReplaySummary = {
-  rows: readonly { projectId: string }[];
+  rows: readonly { projectId: string; retrievalAbstained: boolean }[];
+  rerankerProfile?: { model: string };
   extractionModel: string;
   embeddingModel: string;
 };
@@ -109,16 +111,32 @@ async function addReplayUsage(
     const report = await readUsageReport(
       db,
       project,
-      { group_by: "model", group_limit: 2, from, to },
+      { group_by: "model", group_limit: run.rerankerProfile ? 3 : 2, from, to },
       prices,
     ).catch(() => null);
     if (!report || report.groups_truncated) return null;
-    for (const { key } of report.groups) {
+    let scores = run.rerankerProfile
+      ? run.rows.filter((row) => row.projectId === project && !row.retrievalAbstained).length
+      : 0;
+    for (const { key, totals } of report.groups) {
+      if (key.slot === "reranker") {
+        if (
+          !scores ||
+          key.provider_name !== "qwen-score-api" ||
+          key.model_id !== QWEN_RERANKER_MODEL ||
+          totals.calls !== scores ||
+          totals.success_calls !== scores
+        )
+          return null;
+        scores = 0;
+        continue;
+      }
       if (key.provider_name !== providerName) return null;
       if (key.slot === "embedding" && key.model_id === run.embeddingModel) continue;
       if (key.slot === "extraction" && key.model_id === run.extractionModel) continue;
       return null;
     }
+    if (scores) return null;
     const { calls, total_tokens, estimated_cost } = report.totals;
     if (!calls) continue;
     matched += calls;

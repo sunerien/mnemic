@@ -298,7 +298,7 @@ it.each<[string, (r: Run) => void]>([
       Object.assign(r.mnemic, { decayProfile: "idle-30d-v1" });
     },
   ],
-  ["unavailable reranker", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.reranker = true)],
+  ["missing reranker profile", (r) => (r.mnemic.mnemicFlagsSnapshot.flags.reranker = true)],
   ["incomplete baseline", (r) => r.suite.rows.pop()],
   ["missing question", (r) => r.mnemic.rows.pop()],
   ["changed order", (r) => r.mnemic.rows.reverse()],
@@ -2203,9 +2203,10 @@ it("groups contributions by matched control and keeps exact pair metrics in stab
       "retrieval_entity",
       "retrieval_time",
       "decay",
+      "reranker",
       "authority_resolution",
     ],
-    unsupportedFlags: ["reranker"],
+    unsupportedFlags: [],
     groups: [
       {
         profile: "default",
@@ -2242,8 +2243,50 @@ it("groups contributions by matched control and keeps exact pair metrics in stab
   );
 });
 
-it("measures all nine supported flags once without filling in unavailable metrics", async () => {
+function scoredArm(arm: Graded, providerId = randomUUID()) {
+  toggle(arm, "reranker");
+  for (const side of [arm.run, arm.review]) {
+    Object.assign(side.mnemic, {
+      resolutionProfile: "rrf-v1",
+      rerankerProfile: { providerId, revision: 0, model: "Qwen/Qwen3-Reranker-0.6B" },
+    });
+  }
+  return arm;
+}
+
+it.each(["profile", "budget", "disabled", "model", "secret"])(
+  "rejects inconsistent Score metadata (%s)",
+  async (kind) => {
+    const { run } = scoredArm(await graded());
+    if (kind === "profile") Reflect.deleteProperty(run.mnemic, "resolutionProfile");
+    if (kind === "budget") Reflect.deleteProperty(run, "modelCallBudget");
+    if (kind === "disabled") run.mnemic.mnemicFlagsSnapshot.flags.reranker = false;
+    if (kind === "model" || kind === "secret")
+      Object.assign(Reflect.get(run.mnemic, "rerankerProfile"), { [kind]: "PRIVATE" });
+    expect(() => prepareMemoryBenchmarkReview(run)).toThrow();
+  },
+);
+
+it("rejects changing Score providers while testing a different switch", async () => {
+  const a = scoredArm(await graded()),
+    b = scoredArm(await graded());
+  toggle(b, "memory_gate");
+  expect(() => compareMemoryBenchmarkAblation({ control: a, variant: b })).toThrow(
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  );
+});
+
+it("requires a Score admission per non-abstaining probe even without itemized receipts", async () => {
+  const arm = scoredArm(await graded());
+  // 12 answers, 5 vector calls, 11 Mem0 calls, 3 extractions and 2 Score calls.
+  expect(buildMemoryBenchmarkReport(arm).callsUsed).toBe(33);
+  for (const side of [arm.run, arm.review]) side.modelCallBudget!.used = 32;
+  expect(() => buildMemoryBenchmarkReport(arm)).toThrow("INCONSISTENT_BENCHMARK_METERING");
+});
+
+it("measures all ten supported flags once without filling in unavailable metrics", async () => {
   const { control, gate, reinforce, write, read } = await matrixArms();
+  const reranked = scoredArm(await graded());
   const decay = await graded();
   toggle(decay, "decay");
   for (const side of [decay.run, decay.review]) {
@@ -2269,9 +2312,15 @@ it("measures all nine supported flags once without filling in unavailable metric
     write,
     read,
     decay,
+    reranked,
   ]);
   expect(report.missingFlags).toEqual([]);
-  expect(report.groups.flatMap((group) => group.variants)).toHaveLength(9);
+  expect(report.groups.flatMap((group) => group.variants)).toHaveLength(10);
+  expect(report.groups[1]!.variants[1]).toMatchObject({
+    flag: "reranker",
+    variant: { rerankerProfile: { revision: 0 }, rerankCalls: 2 },
+  });
+  expect(report.groups[1]!.control).not.toHaveProperty("rerankerProfile");
   expect(report.groups[1]!.variants[0]).toMatchObject({
     flag: "decay",
     variant: { decayProfile: "idle-30d-v1" },
