@@ -46,6 +46,66 @@ Keep the dataset ID and source commit with a run. This dataset provides a
 repeatable synthetic reference for baseline development. Real project traces,
 live baseline execution, and cost measurements are separate evaluation work.
 
+## Plan a ten-switch ablation
+
+Use `eval:ablation-plan` to generate the twelve runs for either
+[the benchmark matrix](#build-a-module-contribution-matrix) or
+[the Survival profiles](#compare-survival-across-retrieval-profiles).
+Planning reads a JSON object from stdin. It requires no database, credentials
+or network access. The following example selects one Survival probe.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:ablation-plan > plan.json <<'JSON'
+{
+  "suite": "survival",
+  "options": {
+    "questionIds": ["database-at-50-current-choice"],
+    "inputTokenBudget": 4096,
+    "generationModel": "answer-v1",
+    "extractionModel": "extract-v1",
+    "embeddingModel": "embed-v1",
+    "seed": 12,
+    "topK": 3,
+    "maxModelCalls": 150
+  }
+}
+JSON
+jq -c '.options as $common | .runs[] | $common + .settings' plan.json
+```
+
+For `"suite": "benchmark"`, supply [six-method options](#plan-the-six-method-call-budget-offline)
+including the Mem0 model labels, candidate limit and window size. Use question
+IDs from that dataset. Omit `questionIds` for the full suite. For batched
+Survival, generate one plan per batch and keep the same control settings.
+
+The shared `options` must include a positive `maxModelCalls` for **each** run.
+The example's `maxModelCallsTotal` is the exact decimal string `"1800"`,
+the sum of twelve independent limits. A run cannot borrow unused calls
+from another run. Check per-run requirements with the corresponding
+preflight command before spending any budget. The sum says nothing about
+how many calls will be needed or whether the limit will suffice.
+
+Each profile starts with a control (`flag: null`). Each remaining run flips
+one flag against that control. Both controls use the shared feature defaults.
+An optional top-level `control` object can override any of the four retrieval
+flags, `memory_gate` and `authority_resolution` for both. For example,
+`"control": {"retrieval_entity": true}` measures disabling entity retrieval.
+The planner owns `resolutionExperiment` and `mnemicFlagOverrides`. It puts
+reinforcement and the six common switches on the default path. The RRF
+control uses write-time resolution. Its variants separately enable decay,
+reranking and read-time resolution.
+
+Pass `{ ...plan.options, ...run.settings }` to the corresponding measured
+runner for each run, preserving order and using fresh evaluation projects.
+Keep stored `read_time_resolution` off in the isolated evaluation database
+for the default path. Supply the trusted Score provider ID through the runner
+dependencies for the reranker arm. Planning never fetches provider settings
+or changes flags. Grade the resulting submissions before comparing them.
+A complete plan alone establishes no quality or cost result.
+
+Invalid inputs, extra arguments and requests over 8 MiB produce
+`INVALID_MEMORY_ABLATION_PLAN` on stderr and exit 1 without a partial plan.
+
 ## Memory Survival Test
 
 ```bash

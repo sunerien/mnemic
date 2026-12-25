@@ -1,3 +1,4 @@
+import { planMemoryAblation } from "../scripts/ablation-plan.js";
 import { spawnSync } from "node:child_process";
 import { withScore } from "./fixtures/score-provider.js";
 import { randomUUID } from "node:crypto";
@@ -15,7 +16,10 @@ import {
   runMeasuredMemoryBenchmarkSuite,
 } from "../scripts/benchmark-mnemic.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
-import { compareMemoryBenchmarkAblation } from "../scripts/memory-benchmark-ablation.js";
+import {
+  compareMemoryBenchmarkAblation,
+  compareMemoryBenchmarkMatrix,
+} from "../scripts/memory-benchmark-ablation.js";
 import {
   prepareMemoryBenchmarkReview,
   buildMemoryBenchmarkBundle,
@@ -736,6 +740,21 @@ function measuredFixture(fixture = setup()) {
   return { deps: { ...replay, model, pricingJson }, model, models: fixture.models };
 }
 
+async function gradeScoreArm(
+  measured: Awaited<ReturnType<typeof runMeasuredMemoryBenchmarkSuite>>,
+) {
+  const review = prepareMemoryBenchmarkReview(measured.run);
+  const [row] = review.mnemic.rows;
+  const writes = await t.sql`select id from observations where project_id=${row!.projectId}`;
+  Object.assign(review.mnemic, {
+    writes: writes.map(({ id }) => ({ id, label: "relevant" })),
+  });
+  for (const r of [...review.mnemic.rows, ...review.suite.rows])
+    Object.assign(r.annotation!, { observed: "abstain", recalledFactIds: [] });
+  for (const w of review.suite.mem0Writes) Object.assign(w, { label: "neutral" });
+  return { ...measured, review };
+}
+
 const scoreOptions = {
   ...options,
   questionIds: [ids[0]],
@@ -779,16 +798,7 @@ it.each(["write", "read"])(
         );
         sources.rerankerProviderId = randomUUID();
         const measured = await promise;
-        const review = prepareMemoryBenchmarkReview(measured.run);
-        const [row] = review.mnemic.rows;
-        const writes = await t.sql`select id from observations where project_id=${row!.projectId}`;
-        Object.assign(review.mnemic, {
-          writes: writes.map(({ id }) => ({ id, label: "relevant" })),
-        });
-        for (const r of [...review.mnemic.rows, ...review.suite.rows])
-          Object.assign(r.annotation!, { observed: "abstain", recalledFactIds: [] });
-        for (const w of review.suite.mem0Writes) Object.assign(w, { label: "neutral" });
-        return { ...measured, review };
+        return gradeScoreArm(measured);
       }
       const control = await arm(false);
       expect(requests).toHaveLength(0);
@@ -1619,3 +1629,41 @@ it("compares measured 100-question replays in a pair and a matrix without baseli
   });
   expect(matrix.stdout).not.toMatch(/Insufficient evidence|projectId|traceId|sourceEvidenceIds/);
 }, 60_000);
+
+it("runs the planned ten-switch matrix through measured benchmark replay and both trace tables", async () => {
+  await withScore(t, async (rerankerProviderId, requests) => {
+    const before = await readFeatureFlags(t.db);
+    const plan = planMemoryAblation({
+      suite: "benchmark",
+      options: { ...measuredOptions, questionIds: [ids[1]], maxModelCalls: 100 },
+    });
+    const arms = [];
+    for (const { settings, flag } of plan.runs) {
+      const { deps } = measuredFixture(decisions());
+      const measured = await runMeasuredMemoryBenchmarkSuite(
+        { ...plan.options, ...settings },
+        { ...deps, rerankerProviderId },
+      );
+      const { mnemic } = measured.run;
+      const row = mnemic.rows[0]!;
+      const snapshot = mnemic.mnemicFlagsSnapshot;
+      expect(snapshot.flags).toEqual({
+        ...settings.mnemicFlagOverrides,
+        read_time_resolution: flag === "read_time_resolution",
+      });
+      expect(
+        await t.sql`select flags_snapshot from retrieval_traces where id=${row.traceId}`,
+      ).toEqual([{ flags_snapshot: snapshot }]);
+      const writes =
+        await t.sql`select flags_snapshot from resolution_traces where project_id=${row.projectId}`;
+      expect(writes).toEqual(flag === "read_time_resolution" ? [] : [{ flags_snapshot: snapshot }]);
+      arms.push(await gradeScoreArm(measured));
+    }
+    const report = await compareMemoryBenchmarkMatrix(arms);
+    expect(report.missingFlags).toEqual([]);
+    expect(report.unsupportedFlags).toEqual([]);
+    expect(report.groups.map((group) => group.variants.length)).toEqual([7, 3]);
+    expect(requests).toHaveLength(1);
+    expect(await readFeatureFlags(t.db)).toEqual(before);
+  });
+}, 60000);
