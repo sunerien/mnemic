@@ -1,3 +1,4 @@
+import { planMemoryAblation } from "../scripts/ablation-plan.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -14,7 +15,7 @@ import { setupTestDb, type TestDb } from "./db-helper.js";
 import { durableModels, candidate } from "./fixtures/durable-models.js";
 import { TEST_MASTER_KEY } from "./test-keys.js";
 import { withScore } from "./fixtures/score-provider.js";
-import { compareSurvivalMatrix } from "../scripts/survival-matrix.js";
+import { compareSurvivalMatrix, compareSurvivalProfiles } from "../scripts/survival-matrix.js";
 import { QWEN_RERANKER_MODEL } from "@mnemic/shared/management";
 
 const [first, second] = buildMemorySurvivalDataset().projects;
@@ -1450,3 +1451,44 @@ it("round trips measured pairs through the review and score commands without exp
   expect(rejected.stdout).toBe("");
   expect(rejected.stderr).toBe("INVALID_MEMORY_SURVIVAL_PAIR\n");
 });
+
+it("runs the planned ten-switch matrix through measured Survival replay and matched grading", async () => {
+  await withScore(t, async (rerankerProviderId, requests) => {
+    const before = await readFeatureFlags(t.db);
+    const plan = planMemoryAblation({
+      suite: "survival",
+      options: { ...measuredOptions, maxModelCalls: 120 },
+    });
+    const arms = [];
+    for (const { settings, flag } of plan.runs) {
+      const { deps, models } = measuredFixture();
+      decisionsBySession(models);
+      const pair = await runMeasuredSurvivalPair(
+        { ...plan.options, ...settings },
+        { ...deps, rerankerProviderId },
+      );
+      const snapshot = pair.mnemicFlagsSnapshot;
+      expect(snapshot.flags).toEqual({
+        ...settings.mnemicFlagOverrides,
+        read_time_resolution: flag === "read_time_resolution",
+      });
+      expect(
+        await t.sql`select flags_snapshot from retrieval_traces where id=${pair.rows[0]!.mnemic.traceId}`,
+      ).toEqual([{ flags_snapshot: snapshot }]);
+      const draft = prepareSurvivalReview(pair);
+      for (const grade of draft.grades) Object.assign(grade, { outcome: "incorrect" });
+      arms.push(draft);
+    }
+    const report = await compareSurvivalProfiles(arms);
+    expect(report.missingFlags).toEqual([]);
+    expect(report.unsupportedFlags).toEqual([]);
+    expect(report.groups.map((group) => group.variants.length)).toEqual([7, 3]);
+    expect(report.checkpoints).toMatchObject([
+      { checkpoint: 50, jointlyGradedQuestions: 1 },
+      { checkpoint: 100, jointlyGradedQuestions: 0 },
+      { checkpoint: 500, jointlyGradedQuestions: 0 },
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(await readFeatureFlags(t.db)).toEqual(before);
+  });
+}, 60000);

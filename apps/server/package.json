@@ -14,6 +14,7 @@
     "eval:salience": "node --import tsx scripts/export-salience-curves.ts",
     "eval:salience-series": "node --import tsx scripts/evaluate-salience-series.ts",
     "eval:memory": "node --import tsx scripts/evaluate-memory.ts",
+    "eval:ablation-plan": "node --import tsx scripts/plan-memory-ablation.ts",
     "eval:benchmark-plan": "node --import tsx scripts/plan-memory-benchmark.ts",
     "eval:benchmark-review": "node --import tsx scripts/prepare-memory-benchmark-review.ts",
     "eval:benchmark-report": "node --import tsx scripts/report-memory-benchmark.ts",
