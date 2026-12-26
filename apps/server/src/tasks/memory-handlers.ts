@@ -1,3 +1,4 @@
+import { lockMemoryProject } from "../db/memory-lock.js";
 import { captureFeatureFlags } from "../flags/runtime.js";
 import { and, eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -19,12 +20,6 @@ import { emitDebugTrace, type DebugEvent } from "../debug/trace.js";
 import { completeTaskWith, enqueueTask, type ClaimedTask } from "./repository.js";
 import type { TaskHandler } from "./worker.js";
 
-/** Same order for all durable memory commits. Provider calls must never run under this lock. */
-async function projectLock(db: PostgresJsDatabase, projectId: string) {
-  await db.execute(
-    sql`select pg_advisory_xact_lock(hashtext('mnemic.memory.tasks'), hashtext(${projectId}))`,
-  );
-}
 async function source(db: PostgresJsDatabase, task: Readonly<ClaimedTask>) {
   const id = task.payload.evidence_id;
   if (task.type !== "EXTRACT" || !id) throw Error("invalid extraction task");
@@ -86,7 +81,7 @@ export function createMemoryTaskHandlers(
         phase = "ingest";
         const events: DebugEvent[] = [];
         await db.transaction(async (tx) => {
-          await projectLock(tx, task.projectId);
+          await lockMemoryProject(tx, task.projectId);
           await tx
             .select({ id: conversations.id })
             .from(conversations)
@@ -195,7 +190,7 @@ export function createMemoryTaskHandlers(
       );
       context.checkpoint();
       await db.transaction(async (tx) => {
-        await projectLock(tx, task.projectId);
+        await lockMemoryProject(tx, task.projectId);
         await tx
           .select({ id: beliefVersions.id })
           .from(beliefVersions)

@@ -2471,6 +2471,38 @@
                   "type": "object",
                   "properties": {
                     "actor": { "type": "string", "enum": ["server"] },
+                    "action": { "type": "string", "enum": ["belief.hard_delete"] },
+                    "target": { "type": "string", "format": "uuid" },
+                    "decision": { "type": "string", "enum": ["deleted"] },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "version": { "type": "number", "enum": [1] },
+                        "project_id": { "type": "string", "format": "uuid" }
+                      },
+                      "required": ["version", "project_id"],
+                      "additionalProperties": false
+                    },
+                    "id": { "type": "string", "format": "uuid" },
+                    "ts": { "type": "string", "format": "date-time" },
+                    "metadata_omitted": { "type": "boolean", "enum": [false] }
+                  },
+                  "required": [
+                    "actor",
+                    "action",
+                    "target",
+                    "decision",
+                    "meta",
+                    "id",
+                    "ts",
+                    "metadata_omitted"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "actor": { "type": "string", "enum": ["server"] },
                     "action": { "type": "string", "enum": ["belief.restore"] },
                     "target": { "type": "string", "format": "uuid" },
                     "decision": { "type": "string", "enum": ["updated"] },
@@ -6428,6 +6460,7 @@
                 "provider.update",
                 "flags.update",
                 "belief.delete",
+                "belief.hard_delete",
                 "belief.restore",
                 "usage.export",
                 "memory.export",

@@ -21,6 +21,7 @@ export const AuditQuerySchema = z
         "provider.update",
         "flags.update",
         "belief.delete",
+        "belief.hard_delete",
         "belief.restore",
         "usage.export",
         "memory.export",

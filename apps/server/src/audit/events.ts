@@ -119,6 +119,15 @@ export const PlatformEventSchema = z
     z
       .object({
         ...base,
+        action: z.literal("belief.hard_delete"),
+        target: uuid,
+        decision: z.literal("deleted"),
+        meta: z.object({ ...version, project_id: uuid }).strict(),
+      })
+      .strict(),
+    z
+      .object({
+        ...base,
         action: z.literal("belief.restore"),
         target: uuid,
         decision: z.literal("updated"),

@@ -182,6 +182,22 @@ export const retiredObservations = pgTable("retired_observations", {
   beliefId: uuid("belief_id").notNull(),
 });
 
+/** Belief owner (#11). ID-only linkage outlives the source rows; #41 consumes profileDirty. */
+export const beliefDeletions = pgTable("belief_deletions", {
+  beliefId: uuid("belief_id").primaryKey(),
+  projectId: uuid("project_id")
+    .notNull()
+    .references(() => projects.id),
+  profileDirty: boolean("profile_dirty").notNull(),
+  deletedAt: ts("deleted_at").notNull().defaultNow(),
+});
+export const retiredBeliefVersions = pgTable("retired_belief_versions", {
+  versionId: uuid("version_id").primaryKey(),
+  beliefId: uuid("belief_id")
+    .notNull()
+    .references(() => beliefDeletions.beliefId),
+});
+
 /** Belief：当前信念（project_id+subject+attribute 唯一逻辑实体） */
 export const beliefs = pgTable(
   "beliefs",

@@ -363,7 +363,10 @@ it("audit log exposes safe typed variants and opaque history with explicit null 
     }
   >;
   const variants = schemas.AuditLogPage!.properties.items!.items!.anyOf!;
-  expect(variants).toHaveLength(12);
+  expect(variants).toHaveLength(13);
+  expect(
+    variants.filter((v) => v.properties?.action?.enum?.includes("belief.hard_delete")),
+  ).toHaveLength(1);
   expect(
     variants
       .flatMap((v) => v.properties?.action?.enum ?? [])
