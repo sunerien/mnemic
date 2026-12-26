@@ -2445,3 +2445,23 @@ it.each([
     prepareMemoryBenchmarkReview({ ...run, tokenCounter: { ...tokenCounter, ...change } }),
   ).toThrow();
 });
+
+it("carries missing-rate sensitivity through the reviewed benchmark CLI without exposing grades", async () => {
+  const submission = await graded();
+  const result = command("report-memory-benchmark", submission);
+  expect(result.status).toBe(0);
+  const { scale } = JSON.parse(result.stdout);
+  expect(scale.quality).toMatchObject({
+    status: "insufficient-data",
+    baselineMethod: "full-context",
+    sensitivity: {
+      scoreRanges: [
+        { method: "mnemic", minPercent: 300 / 6, maxPercent: 400 / 6 },
+        { method: "full-context", minPercent: 0, maxPercent: 400 / 6 },
+      ],
+      comparisonPercentagePoints: { min: 0, max: 400 / 6 },
+      shortfallPercentagePoints: { min: 0, max: 370 / 6 },
+    },
+  });
+  expect(result.stdout).not.toMatch(/PRIVATE|PostgreSQL|database-initial|write-1|traceId/);
+});
