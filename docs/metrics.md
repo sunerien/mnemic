@@ -318,6 +318,9 @@ its original population. The score uses `1 − Noise Rate` and
 | All selected questions overflow  | Mnemic leads the strongest of the other four baselines by at least 10 percentage points.         | Unused in this regime.                                              |
 | Some selected questions overflow | Report `insufficient-data`. Whole-run write metrics and usage totals need a run for each regime. | Unassessed.                                                         |
 
+Before a measured run, [split the questions by full-context budget](memory-benchmark.md#split-questions-by-full-context-budget)
+to plan separate runs and account for repeated history.
+
 The Token threshold uses the exact integer counts in `totalTokens`.
 `estimatedCost` in the comparison report remains the separate monetary
 estimate. Outcomes preserve the compared baseline, the observed quality

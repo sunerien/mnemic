@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   answerWithBudget,
   baselineOptions,
+  measurePrompt,
   type ContextModel,
   type Message,
 } from "./benchmark-answer.js";
@@ -54,15 +55,9 @@ function sessionContext(baseline: Baseline, sessions: readonly Session[]): Conte
   };
 }
 
-async function runBaselines<SourceSession extends Session>(
+function* selectedQuestions<SourceSession extends Session>(
   benchmark: Benchmark<SourceSession>,
   options: z.infer<typeof baselineOptions>,
-  modelFor: (method: BaselineMethod) => ContextModel,
-  contextsFor: (
-    visible: readonly SourceSession[],
-    question: string,
-    projectId: string,
-  ) => Context[] | Promise<Context[]>,
 ) {
   const cases = benchmark.projects.flatMap((project) =>
     project.questions.map((question) => ({ project, question })),
@@ -74,23 +69,54 @@ async function runBaselines<SourceSession extends Session>(
   if (options.questionIds && selected.length !== ids.size)
     throw Error("UNKNOWN_BENCHMARK_QUESTION");
 
-  const rows: ResultRow[] = [];
   for (const { project, question } of selected) {
     const cutoff = project.sessions.findIndex((session) => session.id === question.untilSessionId);
     if (cutoff < 0) throw Error("UNKNOWN_BENCHMARK_CUTOFF");
     const visible = project.sessions.slice(0, cutoff + 1);
+    yield { project, question, visible };
+  }
+}
+
+function baselinePrompt(history: Message[], question: string): Message[] {
+  return [{ role: "system", content: prompt }, ...history, { role: "user", content: question }];
+}
+
+export async function measureFullContext(
+  options: z.infer<typeof baselineOptions>,
+  counter: Pick<ContextModel, "countInputTokens">,
+) {
+  const prompts = [];
+  for (const { question, visible } of selectedQuestions(buildMemoryBenchmark(), options)) {
+    const { history } = sessionContext("full-context", visible);
+    const { inputTokens, overflow } = await measurePrompt(
+      counter,
+      baselinePrompt(history, question.text),
+      options.inputTokenBudget,
+    );
+    prompts.push({ questionId: question.id, inputTokens, overflow });
+  }
+  return prompts;
+}
+
+async function runBaselines<SourceSession extends Session>(
+  benchmark: Benchmark<SourceSession>,
+  options: z.infer<typeof baselineOptions>,
+  modelFor: (method: BaselineMethod) => ContextModel,
+  contextsFor: (
+    visible: readonly SourceSession[],
+    question: string,
+    projectId: string,
+  ) => Context[] | Promise<Context[]>,
+) {
+  const rows: ResultRow[] = [];
+  for (const { project, question, visible } of selectedQuestions(benchmark, options)) {
     for (const { history, ...refs } of await contextsFor(visible, question.text, project.id)) {
-      const inputMessages: Message[] = [
-        { role: "system", content: prompt },
-        ...history,
-        { role: "user", content: question.text },
-      ];
       rows.push({
         questionId: question.id,
         ...refs,
         ...(await answerWithBudget(
           modelFor(refs.baseline),
-          inputMessages,
+          baselinePrompt(history, question.text),
           options.inputTokenBudget,
         )),
       });

@@ -17,8 +17,8 @@ export const baselineOptions = z
   })
   .strict();
 
-export async function answerWithBudget(
-  model: ContextModel,
+export async function measurePrompt(
+  model: Pick<ContextModel, "countInputTokens">,
   inputMessages: readonly Message[],
   inputTokenBudget: number,
 ) {
@@ -27,7 +27,20 @@ export async function answerWithBudget(
   if (!Number.isSafeInteger(inputTokens) || inputTokens <= 0) {
     throw Error("INVALID_CONTEXT_TOKEN_COUNT");
   }
-  if (inputTokens > inputTokenBudget) {
+  return { messages, inputTokens, overflow: inputTokens > inputTokenBudget };
+}
+
+export async function answerWithBudget(
+  model: ContextModel,
+  inputMessages: readonly Message[],
+  inputTokenBudget: number,
+) {
+  const { messages, inputTokens, overflow } = await measurePrompt(
+    model,
+    inputMessages,
+    inputTokenBudget,
+  );
+  if (overflow) {
     return { status: "context-overflow" as const, inputTokens };
   }
   return { status: "answered" as const, inputTokens, answer: await model.answer(messages) };

@@ -1,7 +1,12 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { planMemoryBenchmark } from "../scripts/benchmark-preflight.js";
+import { writeBudgetTokenizerFixture } from "./fixtures/budget-tokenizer.js";
 
 const options = {
   generationModel: "offline-answer",
@@ -167,14 +172,22 @@ it.each([
   expect(() => planMemoryBenchmark({ options: { ...options, ...invalid } })).toThrow();
 });
 
-function planFromStdin(input: string | Buffer) {
-  return spawnSync(process.execPath, ["--import", "tsx", "scripts/plan-memory-benchmark.ts"], {
-    cwd: fileURLToPath(new URL("..", import.meta.url)),
-    env: { DATABASE_URL: "unusable", MNEMIC_MASTER_KEY: "unusable" },
-    encoding: "utf8",
-    input,
-    timeout: 10_000,
-  });
+function planFromStdin(input: string | Buffer, args: string[] = [], tokenizer?: string) {
+  return spawnSync(
+    process.execPath,
+    ["--import", "tsx", "scripts/plan-memory-benchmark.ts", ...args],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      env: {
+        DATABASE_URL: "unusable",
+        MNEMIC_MASTER_KEY: "unusable",
+        MNEMIC_EVAL_TOKENIZER_JSON: tokenizer,
+      },
+      encoding: "utf8",
+      input,
+      timeout: 10_000,
+    },
+  );
 }
 
 it("returns an offline JSON plan even when the limit cannot cover the minimum", () => {
@@ -206,4 +219,135 @@ it.each([
   expect(result.status).toBe(1);
   expect(result.stdout).toBe("");
   expect(result.stderr).toBe("INVALID_MEMORY_BENCHMARK_PLAN\n");
+});
+
+describe("eval:benchmark-plan --split-context", () => {
+  let dir: string;
+  let binding: string;
+  const split = ["--split-context"];
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "mnemic-plan-"));
+    binding = JSON.stringify({
+      ...writeBudgetTokenizerFixture(dir),
+      modelId: options.generationModel,
+      perMessageTokens: 3,
+      replyTokens: 2,
+    });
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("partitions in dataset order and accounts for duplicated project prefixes under one limit", () => {
+    const request = {
+      options: {
+        ...options,
+        questionIds: [
+          "database-unrecorded",
+          "database-after-deletion",
+          "database-after-correction",
+          "database-before-correction",
+        ],
+        inputTokenBudget: 99,
+        maxModelCalls: 20,
+      },
+    };
+    const result = planFromStdin(JSON.stringify(request), split, binding);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).not.toMatch(
+      /tokenizer\.json|mnemic-plan-|PostgreSQL|What choice|unusable/,
+    );
+    const { fullContext, ...original } = JSON.parse(result.stdout);
+    expect(original).toEqual(planMemoryBenchmark(request));
+    // WordPiece gives one token per word and role, plus three per message and two per reply.
+    expect(fullContext).toEqual({
+      tokenCounter: {
+        algorithm: "role-content-v1",
+        tokenizerSha256: createHash("sha256")
+          .update(readFileSync(join(dir, "tokenizer.json")))
+          .digest("hex"),
+        tokenizerConfigSha256: createHash("sha256").update("{}").digest("hex"),
+        perMessageTokens: 3,
+        replyTokens: 2,
+      },
+      prompts: [
+        { questionId: "database-before-correction", inputTokens: 76 },
+        { questionId: "database-after-correction", inputTokens: 104 },
+        { questionId: "database-after-deletion", inputTokens: 127 },
+        { questionId: "database-unrecorded", inputTokens: 99 },
+      ],
+      fit: { questionIds: ["database-before-correction", "database-unrecorded"], minimumCalls: 11 },
+      overflow: {
+        questionIds: ["database-after-correction", "database-after-deletion"],
+        minimumCalls: 14,
+      },
+      splitMinimum: { calls: 25, additionalCalls: 9, shortfall: 5 },
+    });
+  });
+
+  it.each([
+    [4096, "fit", "overflow"],
+    [1, "overflow", "fit"],
+  ] as const)(
+    "plans all 100 questions at budget %i without an empty second run",
+    (inputTokenBudget, populated, empty) => {
+      const result = planFromStdin(
+        JSON.stringify({ options: { ...options, inputTokenBudget } }),
+        split,
+        binding,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const { fullContext, projects } = JSON.parse(result.stdout);
+      expect(fullContext.prompts).toHaveLength(100);
+      expect(fullContext[populated]).toEqual({
+        questionIds: projects.flatMap((p: { questionIds: string[] }) => p.questionIds),
+        minimumCalls: 340,
+      });
+      expect(fullContext[empty]).toBeNull();
+      expect(fullContext.splitMinimum).toEqual({ calls: 340, additionalCalls: 0, shortfall: null });
+    },
+  );
+
+  it("does not charge for shared history when the two groups use disjoint projects", () => {
+    const questionIds = ["database-unrecorded", "package-manager-before-correction"];
+    const result = planFromStdin(
+      JSON.stringify({
+        options: { ...options, questionIds, inputTokenBudget: 98, maxModelCalls: 17 },
+      }),
+      split,
+      binding,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).fullContext).toMatchObject({
+      fit: { questionIds: [questionIds[1]], minimumCalls: 7 },
+      overflow: { questionIds: [questionIds[0]], minimumCalls: 10 },
+      splitMinimum: { calls: 17, additionalCalls: 0, shortfall: 0 },
+    });
+  });
+
+  it("keeps default plans independent of tokenizer settings", () => {
+    const result = planFromStdin(JSON.stringify({ options }), [], "unusable");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(planMemoryBenchmark({ options }));
+  });
+
+  it.each([
+    ["missing", split],
+    ["mismatch", split],
+    ["unreadable", split],
+    ["duplicate", [...split, ...split]],
+    ["typo", ["--split-contents"]],
+  ] as const)("fails without a partial plan or private diagnostics on %s", (problem, args) => {
+    const token =
+      problem === "missing"
+        ? undefined
+        : JSON.stringify({
+            ...JSON.parse(binding),
+            ...(problem === "mismatch" ? { modelId: "unusable" } : {}),
+            ...(problem === "unreadable" ? { tokenizerFile: join(dir, "does-not-exist") } : {}),
+          });
+    const result = planFromStdin(JSON.stringify({ options }), [...args], token);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("INVALID_MEMORY_BENCHMARK_PLAN\n");
+  });
 });
