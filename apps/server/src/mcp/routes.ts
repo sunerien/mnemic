@@ -1,7 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { uuidv7 } from "uuidv7";
 import {
   ErrorCode,
   problem,
@@ -13,14 +12,14 @@ import {
 import { writePlatformAudit } from "../audit/events.js";
 import { badRequest, conflict } from "../beliefs/problem-responses.js";
 import { softDeleteBelief } from "../beliefs/read-routes.js";
+import { createMcpEvidence } from "../chat/service.js";
 import { applyExtraction } from "../chat/writeback.js";
 import { ProjectParamsSchema } from "../contracts/memory.js";
 import { lockMemoryProject } from "../db/memory-lock.js";
-import { projects, beliefs, conversations, messages } from "../db/schema.js";
+import { projects, beliefs } from "../db/schema.js";
 import { emitDebugTrace, type DebugEvent } from "../debug/trace.js";
 import { extractCandidates } from "../extraction/extractor.js";
 import { captureFeatureFlags } from "../flags/runtime.js";
-import { writeAuditLog } from "../gate/audit.js";
 import { sanitizeText } from "../gate/secrets.js";
 import { resolveModel, type ResolveOptions } from "../providers/slots.js";
 import { enqueueTask } from "../tasks/repository.js";
@@ -67,11 +66,11 @@ async function retain(
   const result = await extractCandidates(model, clean.text, { propagateQuotaErrors: true });
   if (result.degraded) throw Error("MCP extraction failed");
 
-  const evidenceId = uuidv7(),
-    conversationId = uuidv7(),
-    now = new Date();
-  const events: DebugEvent[] = [
-    {
+  const events: DebugEvent[] = [];
+  const receipt = await db.transaction(async (tx) => {
+    await lockMemoryProject(tx, projectId);
+    const { evidenceId, conversationId } = await createMcpEvidence(tx, projectId, clean);
+    events.push({
       event: "memory.extraction.completed",
       target_id: evidenceId,
       detail: {
@@ -82,29 +81,7 @@ async function retain(
         dropped_count: result.droppedCount,
         degraded: false,
       },
-    },
-  ];
-  const receipt = await db.transaction(async (tx) => {
-    await lockMemoryProject(tx, projectId);
-    await tx
-      .insert(conversations)
-      .values({ id: conversationId, projectId, title: "MCP retain", startedAt: now, endedAt: now });
-    await tx.insert(messages).values({
-      id: evidenceId,
-      conversationId,
-      speaker: "tool",
-      rawText: clean.text,
-      msgTime: now,
-      extractedAt: now,
     });
-    for (const hit of clean.hits)
-      await writeAuditLog(tx, {
-        actor: "gate",
-        action: "redact",
-        target: evidenceId,
-        decision: "redacted",
-        meta: { pattern: hit.pattern, count: hit.count },
-      });
     const decisions: McpDecision[] = [];
     await applyExtraction(
       tx,

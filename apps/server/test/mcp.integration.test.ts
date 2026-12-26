@@ -11,6 +11,9 @@ import { Ajv } from "ajv";
 import type { OpenApiDocument } from "../scripts/openapi.js";
 import { uuidv7 } from "uuidv7";
 import { buildApp } from "../src/app.js";
+import { createMcpEvidence } from "../src/chat/service.js";
+import { sanitizeText } from "../src/gate/secrets.js";
+import { sql } from "drizzle-orm";
 import { createProvider } from "../src/providers/repository.js";
 import { setupTestDb, type TestDb } from "./db-helper.js";
 import { TEST_MASTER_KEY } from "./test-keys.js";
@@ -75,6 +78,40 @@ async function receipt(response: Response) {
   return McpReceiptSchema.parse(data);
 }
 const accepted = { text: "database PostgreSQL " + secret, confirm: true };
+it("Chat creates closed, already extracted tool evidence and redaction in the caller transaction", async () => {
+  const p = await project();
+  let target: string | undefined;
+  const rollback = new Error("rollback after evidence");
+  await expect(
+    t.db.transaction(async (tx) => {
+      const { evidenceId, conversationId } = await createMcpEvidence(
+        tx,
+        p,
+        sanitizeText(accepted.text),
+      );
+      target = evidenceId;
+      const rows = await tx.execute(sql`
+      select c.title, m.speaker, m.raw_text, a.decision,
+        c.started_at = c.ended_at and c.ended_at = m.msg_time and m.msg_time = m.extracted_at as complete
+      from conversations c join messages m on m.conversation_id = c.id
+      join audit_log a on a.target = m.id::text and a.action = 'redact'
+      where c.project_id = ${p} and c.id = ${conversationId} and m.id = ${evidenceId}
+    `);
+      expect(rows).toEqual([
+        {
+          title: "MCP retain",
+          speaker: "tool",
+          raw_text: "database PostgreSQL [REDACTED]",
+          decision: "redacted",
+          complete: true,
+        },
+      ]);
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+  expect(await t.sql`select id from conversations where project_id=${p}`).toEqual([]);
+  expect(await t.sql`select id from audit_log where target=${target!}`).toEqual([]);
+});
 it.each(["retain", "delete_memory"])(
   "audits denied %s without reading payloads or touching memory",
   async (op) => {

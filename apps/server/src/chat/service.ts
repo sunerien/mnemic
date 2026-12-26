@@ -2,6 +2,9 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { enqueueConversationExtraction } from "../tasks/extraction-outbox.js";
 import { uuidv7 } from "uuidv7";
+import type { MemoryTransaction } from "../db/memory-lock.js";
+import { writeAuditLog } from "../gate/audit.js";
+import type { SanitizeResult } from "../gate/secrets.js";
 import { conversations, messages, projects } from "../db/schema.js";
 import type { ResolveOptions } from "../providers/slots.js";
 import { claimMessageForExtraction, runExtractionWriteback } from "./writeback.js";
@@ -43,6 +46,37 @@ export async function createConversation(
     .values({ id: uuidv7(), projectId: input.projectId, title: input.title ?? null })
     .returning();
   return toApi(row!);
+}
+
+/** Persist an already extracted tool message in the same transaction as its memory effects. */
+export async function createMcpEvidence(
+  tx: MemoryTransaction,
+  projectId: string,
+  clean: SanitizeResult,
+) {
+  const evidenceId = uuidv7(),
+    conversationId = uuidv7(),
+    now = new Date();
+  await tx
+    .insert(conversations)
+    .values({ id: conversationId, projectId, title: "MCP retain", startedAt: now, endedAt: now });
+  await tx.insert(messages).values({
+    id: evidenceId,
+    conversationId,
+    speaker: "tool",
+    rawText: clean.text,
+    msgTime: now,
+    extractedAt: now,
+  });
+  for (const hit of clean.hits)
+    await writeAuditLog(tx, {
+      actor: "gate",
+      action: "redact",
+      target: evidenceId,
+      decision: "redacted",
+      meta: { pattern: hit.pattern, count: hit.count },
+    });
+  return { evidenceId, conversationId };
 }
 
 export type CommitResult =
