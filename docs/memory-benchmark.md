@@ -1182,6 +1182,53 @@ tokens and cost. Planning never starts or changes a run. A valid plan
 exits 0 even with a shortfall. Invalid input exits 1 with
 `INVALID_MEMORY_BENCHMARK_PLAN` and no partial plan.
 
+#### Split questions by full-context budget
+
+A mixed run cannot support separate [scale checks](metrics.md#check-scale-thresholds)
+because its writes and usage belong to the entire run. Before paying for
+generation, set only the [local tokenizer binding](#run-a-plan-with-a-saved-provider)
+(`MNEMIC_EVAL_TOKENIZER_JSON`) and run the planner with the same input:
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:benchmark-plan --split-context < benchmark-plan.json > split.json
+jq '.fullContext | {fit, overflow, splitMinimum}' split.json
+```
+
+The original plan still describes one run. The additional `fullContext`
+section counts the system instruction, every visible message through the
+question's cutoff, the question and framing. Check `prompts` for each
+question ID and input count in dataset order. A prompt exactly at
+`inputTokenBudget` fits. Compare `tokenCounter` with the measured run to
+check the assets and framing.
+
+Each nonempty group lists its `questionIds` and `minimumCalls` under the
+same lower-bound assumptions as the table above. Empty groups are null.
+When both groups contain questions from the same project, running them
+separately repeats part of the history. For example, replaying three and
+four sessions separately instead of four together adds nine minimum calls
+when each session has one message. `splitMinimum` shows the sum, the extra
+calls over a single run and the shortfall against **one** original limit.
+
+To prepare a separate input for a nonempty group, select `fit` or
+`overflow`. Remove the original call cap to avoid spending it twice.
+
+```sh
+jq -e --arg group fit '
+  .fullContext[$group] as $cohort | select($cohort != null) |
+  {options: (.options | .questionIds = $cohort.questionIds | del(.maxModelCalls))}
+' split.json > fit-plan.json
+```
+
+Allocate a fresh `maxModelCalls` to each group before running either one.
+Reranking requires a cap even at planning time. Check both plans against
+the combined budget and keep the reports separate. Other methods can
+still overflow, and a group may lack the observations needed to score
+all six metrics. This check only predicts the full-context split.
+
+Without the switch, the planner ignores tokenizer settings. Unknown or
+repeated arguments, or an invalid binding in split mode, produce
+`INVALID_MEMORY_BENCHMARK_PLAN` with no partial output.
+
 ### Run with a saved provider
 
 Use `runProviderBenchmark` from `apps/server/scripts/provider-benchmark.ts`

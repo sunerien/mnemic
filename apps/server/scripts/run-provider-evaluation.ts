@@ -1,48 +1,10 @@
-import { isAbsolute } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
-import { z } from "zod";
 import { parseMasterKey } from "../src/providers/crypto.js";
-import { loadIdentifiedLocalTokenizer } from "../src/retrieval/local-tokenizer.js";
-import type { Message } from "./benchmark-answer.js";
 import { planMemoryBenchmark } from "./benchmark-preflight.js";
-import { counterAlgorithm, tokenCounterSchema } from "./benchmark-token-counter.js";
 import { readEvaluationInput } from "./evaluation-cli.js";
+import { loadEvaluationCounter } from "./evaluation-counter.js";
 import { openEvaluationDb } from "./local-evaluation-db.js";
 import { planSurvivalRun } from "./survival-preflight.js";
-
-const asset = z.string().refine(isAbsolute);
-const tokenizerSchema = tokenCounterSchema
-  .pick({ perMessageTokens: true, replyTokens: true })
-  .extend({
-    modelId: z.string().min(1),
-    tokenizerFile: asset,
-    tokenizerConfigFile: asset,
-  })
-  .strict();
-
-function counter(modelId: string) {
-  const binding = tokenizerSchema.parse(JSON.parse(process.env.MNEMIC_EVAL_TOKENIZER_JSON ?? ""));
-  if (binding.modelId !== modelId) throw Error("TOKENIZER_MODEL_MISMATCH");
-  const { tokenizerFile, tokenizerConfigFile, perMessageTokens, replyTokens } = binding;
-  const { count, tokenizerSha256, tokenizerConfigSha256 } = loadIdentifiedLocalTokenizer(
-    tokenizerFile,
-    tokenizerConfigFile,
-  );
-  return {
-    tokenCounter: {
-      algorithm: counterAlgorithm,
-      tokenizerSha256,
-      tokenizerConfigSha256,
-      perMessageTokens,
-      replyTokens,
-    },
-    countInputTokens: (messages: readonly Message[]) =>
-      messages.reduce(
-        (sum, m) => sum + perMessageTokens + count(m.role) + count(m.content),
-        replyTokens,
-      ),
-  };
-}
 
 function preflight(mode: "benchmark" | "survival", input: unknown) {
   if (mode === "benchmark") {
@@ -65,7 +27,7 @@ async function execute(mode: "benchmark" | "survival") {
   const options = preflight(mode, await readEvaluationInput());
   const providerName = process.env.MNEMIC_EVAL_PROVIDER;
   if (!providerName?.trim()) throw Error("MISSING_PROVIDER");
-  const { countInputTokens, tokenCounter } = counter(options.generationModel);
+  const { countInputTokens, tokenCounter } = loadEvaluationCounter(options.generationModel);
   // Keep stdout a single JSON artifact even if the SDK or telemetry warns.
   process.env.LOG_LEVEL = "silent";
   globalThis.AI_SDK_LOG_WARNINGS = false;
