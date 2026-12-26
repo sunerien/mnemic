@@ -1,4 +1,5 @@
 import type { FeatureFlagSnapshot } from "./flags.js";
+import type { ProjectProfile, ProfileHistory } from "./profile.js";
 /** 类型化 API client（#8）：Web 记忆中心经 packages/shared 调 server API。
  *  - 键名与 server 响应保持一致：读路由为 snake_case，resolutions 为 drizzle 直出的 camelCase。
  *  - 错误统一转 ApiError：problem+json → 结构化字段；非 problem 体 → status + 原始文本。
@@ -289,6 +290,10 @@ export function createApiClient(options: ApiClientOptions) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(patch),
       }),
+    getProjectProfile: (projectId: string, revision?: number) =>
+      request<ProjectProfile>(`/v1/projects/${projectId}/profile${toQuery({ revision })}`),
+    listProfileVersions: (projectId: string, before?: number) =>
+      request<ProfileHistory>(`/v1/projects/${projectId}/profile/versions${toQuery({ before })}`),
     listBeliefs: (projectId: string, params: BeliefListParams = {}) =>
       request<BeliefListItem[]>(`/projects/${projectId}/beliefs${toQuery(params)}`),
     getBelief: (projectId: string, id: string) =>

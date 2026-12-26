@@ -4126,7 +4126,7 @@
         "operationId": "softDeleteBelief",
         "tags": ["Memory"],
         "summary": "Soft-delete active belief",
-        "description": "Atomic active → deleted transition with same-transaction audit. No required body; query keys ignored. No hard deletion or propagation. A repeated request returns 409. No model calls.",
+        "description": "Atomic active → deleted transition with same-transaction audit. Profile beliefs are marked for asynchronous rebuild. No required body. Query keys ignored. No hard deletion. A repeated request returns 409. No model calls.",
         "parameters": [
           {
             "schema": { "type": "string", "format": "uuid" },
@@ -4235,7 +4235,7 @@
         "operationId": "restoreBelief",
         "tags": ["Memory"],
         "summary": "Restore deleted belief",
-        "description": "Atomic deleted → active transition with same-transaction audit. No required body; query keys ignored. No hard deletion or propagation. A repeated request returns 409. No model calls.",
+        "description": "Atomic deleted → active transition with same-transaction audit. Profile beliefs are marked for asynchronous rebuild. No required body. Query keys ignored. No hard deletion. A repeated request returns 409. No model calls.",
         "parameters": [
           {
             "schema": { "type": "string", "format": "uuid" },

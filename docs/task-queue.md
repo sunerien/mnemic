@@ -16,7 +16,7 @@
 | EXTRACT         | `{evidence_id: UUID}`       | 真实提取、Gate、ingest、Resolver |
 | REEMBED         | `{belief_version_id: UUID}` | 单版本派生索引写入               |
 | DECAY           | `{}`                        | 未接线                           |
-| COMPILE_PROFILE | `{}`                        | 未接线                           |
+| COMPILE_PROFILE | `{}`                        | [项目画像](project-profile.md)   |
 
 payload 只存引用，不复制 Evidence、prompt、模型回答、配置或候选正文。
 JSON 引用不是数据库 FK：入队时在事务中沿消息→会话或版本→Belief 校验项目归属并加 key-share 锁；
@@ -121,7 +121,7 @@ worker 引用与排空预算在 buildApp 时捕获，外部修改 options 不会
 `COMPILE_PROFILE` 周期配置包含 projectId/name/everyMs/可选 startsAt（UTC epoch 默认0）。
 name 为1–64个 ASCII 字母/数字/`._-`，everyMs 为100ms–30天，startsAt 不早于 epoch；
 每个引擎最多100份配置，同项目/name 不能重复。必须已注册 COMPILE_PROFILE handler。
-目前没有 cron 语法、数据库配置 API、真实画像重写或默认空 handler。
+正式入口按脏项目动态调度画像重建。没有 cron 语法、数据库调度配置 API 或默认空 handler。
 
 调度器用 DB 时钟计算当前时间桶；幂等键包含 name、间隔、起点与桶号，run_at 是桶起点。
 同桶跨 tick、跨实例、进程重启仍由队列唯一键去重。进程内游标只做优化且仅在入队成功后推进，
@@ -139,8 +139,8 @@ name 为1–64个 ASCII 字母/数字/`._-`，everyMs 为100ms–30天，startsA
 测试核对实际 worker PID，直接 node --import tsx 启动，避免仅杀掉 CLI 包装进程。
 这证明 worker 的崩溃恢复链路，不冒充“业务写入成功但回执前崩溃”场景下的 exactly-once。
 
-COMPILE_PROFILE 用注入的离线 handler 验证实际周期桶执行，不代表 #41 画像重写已实现。
-DECAY 和真实画像编译不注册，业务实现分别归 #10/#41。单版本 REEMBED 不代表模型切换后的全量重嵌入工具。
+COMPILE_PROFILE 的正式处理器与队列回执在同一事务提交画像版本，并消费画像变更和删除标记。
+DECAY 不在该 worker 注册。单版本 REEMBED 不代表模型切换后的全量重嵌入工具。
 
 任务表没有自动清理，幂等记录长期保留；保留/清理策略由后续运维需求决定。
 回滚应用代码可以保留新增表和枚举，不自动删除已持久化任务。

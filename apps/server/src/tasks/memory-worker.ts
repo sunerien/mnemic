@@ -39,6 +39,7 @@ export function createMemoryWorker(
           await createPeriodicScheduler(
             db,
             projects.map((projectId) => ({ projectId, name: "profile", everyMs })),
+            () => logger.warn("profile scheduling failed"),
           )(signal);
         } catch {
           logger.warn("profile scheduling failed");

@@ -244,7 +244,7 @@ export function registerMemoryPaths(registry: OpenAPIRegistry) {
       operationId: action === "delete" ? "softDeleteBelief" : "restoreBelief",
       tags: ["Memory"],
       summary: action === "delete" ? "Soft-delete active belief" : "Restore deleted belief",
-      description: `Atomic ${from} → ${to} transition with same-transaction audit. No required body; query keys ignored. No hard deletion or propagation. A repeated request returns 409. No model calls.`,
+      description: `Atomic ${from} → ${to} transition with same-transaction audit. Profile beliefs are marked for asynchronous rebuild. No required body. Query keys ignored. No hard deletion. A repeated request returns 409. No model calls.`,
       request: { params: BeliefParamsSchema },
       responses: {
         ...scoped,
