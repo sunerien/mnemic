@@ -24,6 +24,7 @@ chat：实时流式对话；ESC/Ctrl+C 在生成中请求中断、保留上下�
 文件/命令审批默认 read-only，项目根默认当前目录；/permissions 切换、列出或撤销授权。
 审批审计：/permissions history [--limit N --offset N]，只读当前项目历史，不调用模型。
 /tool 列出本机文件工具。覆盖文件始终逐次确认，聊天、记忆管理和配置命令不受文件权限模式控制。
+/agents 预览项目画像，单次确认后同步项目根的 AGENTS.md。默认只读，先用 /permissions confirm。
 resume：创建续聊会话、引用历史，旧会话归档只读；/resume UUID 可切换。归档可能触发待处理消息提取，可能计费。
 memory：只读查看当前值与来源。
 sessions：只读当前项目的会话列表，不恢复会话、不调用模型；默认 limit=50、offset=0。

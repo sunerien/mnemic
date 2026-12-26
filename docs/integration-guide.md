@@ -237,4 +237,4 @@ HTTP 用例读取本文标记的 JSON，实际创建加密配置、发送请求�
 
 ## 8. MCP Server 预告
 
-MCP 适配层属于 [Issue #27](https://github.com/Weiki886/mnemic/issues/27)，目前没有可启动的 MCP Server、transport 地址或工具清单，也没有安装命令。未来会复用记忆 service 与确认 / 审计语义，不应通过重新实现一套记忆存储或伪装当前 REST 为 MCP 来接入。本指南交付的是现有 HTTP 中间件，不代表 MCP、VS Code 插件或 AGENTS.md 产品自动生成能力已完成。
+MCP 适配层属于 [Issue #27](https://github.com/Weiki886/mnemic/issues/27)，目前没有可启动的 MCP Server、transport 地址或工具清单，也没有安装命令。未来会复用记忆 service 与确认 / 审计语义，不应通过重新实现一套记忆存储或伪装当前 REST 为 MCP 来接入。本指南交付的是现有 HTTP 中间件，不代表 MCP、VS Code 插件的交付。画像生成 AGENTS.md 见[项目画像](project-profile.md)。

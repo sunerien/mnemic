@@ -18,6 +18,7 @@ describe("local slash command registry (#32, 1/3)", () => {
       "permissions",
       "usage",
       "tool",
+      "agents",
     ]);
     for (const command of SLASH_COMMANDS) {
       expect(slashHelp()).toContain(command.usage);
@@ -45,6 +46,7 @@ describe("local slash command registry (#32, 1/3)", () => {
     });
     expect(parseChatInput("please " + command).kind).toBe("message");
     for (const bad of [
+      "/agents ../unsafe",
       "/tool run_command {}",
       "/tool write_file {",
       "/tool list_dir {} extra",
@@ -104,6 +106,7 @@ describe("local slash command registry (#32, 1/3)", () => {
         "/permissions",
         "/usage",
         "/tool",
+        "/agents",
       ],
     });
     for (const text of ["plain", "/unknown", "/resume ", `/resume ${id}`, "/he extra", "/he\n"]) {
@@ -131,6 +134,7 @@ describe("local slash command registry (#32, 1/3)", () => {
         "/permissions",
         "/usage",
         "/tool",
+        "/agents",
       ],
     });
     for (const suffix of ["/unknown", "/resume ", "/he extra", "normal text"]) {

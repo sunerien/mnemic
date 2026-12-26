@@ -17,7 +17,8 @@ import { runApprovalHistory, type ApprovalHistoryApi } from "./approval-audit.js
 import { completeFileInput } from "./file-input.js";
 import { FileReferenceError } from "./file-references.js";
 import { runUsageCommand, type UsageApi } from "./usage-commands.js";
-import { fileToolRegistry, runFileTool, type ToolApi } from "./file-tools.js";
+import { fileToolRegistry, runFileTool } from "./file-tools.js";
+import { syncAgents, type AgentsApi } from "./agents-sync.js";
 import { ToolWriteSchema } from "@mnemic/shared/file-context";
 
 interface Block {
@@ -38,7 +39,7 @@ export function ChatApp({
     RecallApi &
     ManagementApi &
     ApprovalHistoryApi &
-    Partial<UsageApi & ToolApi>;
+    Partial<UsageApi & AgentsApi>;
   approval?: ApprovalController;
   onDone: (code: number) => void;
 }) {
@@ -246,6 +247,34 @@ export function ChatApp({
         if (mounted.current) setId(row.id);
         append("续聊会话", "已引用目标会话历史；原会话与切换前会话保持只读。", "gray");
         appendHistory();
+      } else if (parsed.kind === "command" && parsed.name === "agents") {
+        if (
+          !session.id ||
+          !approval ||
+          !memoryApi.getProjectProfile ||
+          !memoryApi.recordToolEvent
+        ) {
+          append("未执行", "画像同步需要已连接的会话、审批与审计。", "red");
+        } else {
+          const job = syncAgents(
+            approval,
+            {
+              getProjectProfile: memoryApi.getProjectProfile,
+              recordToolEvent: memoryApi.recordToolEvent,
+            },
+            session.projectId,
+            session.id,
+            (text) => append("维护区预览 · 请确认每项内容可信", text, "yellow"),
+          );
+          pendingCommand.current = job;
+          const result = await job;
+          if (result.status === "audit_error") toolAuditFailure.current = result.output;
+          append(
+            "AGENTS.md",
+            result.output,
+            ["unchanged", "succeeded"].includes(result.status) ? "white" : "red",
+          );
+        }
       } else if (parsed.kind === "command" && parsed.name === "tool") {
         if (!parsed.tool) {
           append(

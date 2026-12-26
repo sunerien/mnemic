@@ -20,15 +20,15 @@ type Tool = {
   name: ToolEvent["tool_name"];
   permission: "read" | "write" | "execute";
   schema: typeof ToolListSchema | typeof ToolReadSchema | typeof ToolWriteSchema;
-  execute: (root: string, args: Input, original: Snapshot) => Promise<string>;
+  execute: (root: string, args: Input, original: Snapshot, exact: boolean) => Promise<string>;
 };
 const tools: Tool[] = [
   {
     name: "read_file",
     permission: "read",
     schema: ToolReadSchema,
-    execute: async (root, { path }) => {
-      const file = await readText(root, path);
+    execute: async (root, { path }, _original, exact) => {
+      const file = await readText(root, path, exact);
       return file.content + (file.truncated ? "\n[已截断]" : "");
     },
   },
@@ -65,20 +65,20 @@ export const fileToolRegistry = Object.freeze(
   tools.map(({ name, permission }) => Object.freeze({ name, permission })),
 );
 
-function inspect(controller: ApprovalController, path: string, tool: Tool): Snapshot {
+function inspect(controller: ApprovalController, path: string, tool: Tool["name"]): Snapshot {
   const root = controller.root,
     absolute = join(root, path);
   const storage = resolve(controller.storageDirectory);
   if (absolute === storage || absolute.startsWith(storage + sep)) throw Error();
   // A canonical component path is required, even for links pointing inside the project.
-  const parent = tool.name === "list_dir" ? absolute : dirname(absolute);
+  const parent = tool === "list_dir" ? absolute : dirname(absolute);
   if (realpathSync(parent) !== parent) throw Error();
   const dir = lstatSync(parent, { bigint: true });
   if (!dir.isDirectory()) throw Error();
   const snapshot = { parent, directory: [dir.dev, dir.ino].join(":") };
-  if (tool.name === "list_dir") return { ...snapshot, previous: null };
+  if (tool === "list_dir") return { ...snapshot, previous: null };
   const old = lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
-  if (!old && tool.name === "write_file") return { ...snapshot, previous: null };
+  if (!old && tool === "write_file") return { ...snapshot, previous: null };
   if (!old?.isFile() || old.nlink !== 1n) throw Error();
   return {
     ...snapshot,
@@ -93,6 +93,7 @@ export async function runFileTool(
   conversationId: string,
   name: string,
   input: unknown,
+  editBase?: Snapshot,
 ): Promise<Result> {
   const tool = tools.find((t) => t.name === name);
   const current = controller.captureScope(projectId, conversationId);
@@ -129,14 +130,15 @@ export async function runFileTool(
   if (!args.success || target === null) return refuse();
   let original: Snapshot;
   try {
-    original = inspect(controller, args.data.path, tool);
+    original = inspect(controller, args.data.path, tool.name);
+    if (editBase && !isDeepStrictEqual(original, editBase)) return refuse();
   } catch {
     return refuse();
   }
   if (tool.permission === "write") {
     const expected = original.previous === null ? "file.create" : "file.overwrite";
     // A refusal can precede a canonical evaluation. Audit the actual requested operation too.
-    const decision = await controller.request({ kind: expected, target }, call_id);
+    const decision = await controller.request({ kind: expected, target }, call_id, !!editBase);
     const check = decision.evaluation;
     if (
       !decision.approved ||
@@ -144,7 +146,7 @@ export async function runFileTool(
       check.decision === "deny" ||
       check.operation !== expected ||
       check.target !== target ||
-      (expected === "file.overwrite" &&
+      ((editBase || expected === "file.overwrite") &&
         (decision.scope !== "once" || decision.reason !== "confirmed"))
     )
       return refuse();
@@ -152,9 +154,9 @@ export async function runFileTool(
   if (!(await record("started"))) return auditError("未执行。");
   let result: { status: "succeeded" | "failed"; output: string };
   try {
-    if (!current() || !isDeepStrictEqual(inspect(controller, args.data.path, tool), original))
+    if (!current() || !isDeepStrictEqual(inspect(controller, args.data.path, tool.name), original))
       throw Error();
-    const output = await tool.execute(controller.root, args.data, original);
+    const output = await tool.execute(controller.root, args.data, original, !!editBase);
     result = { status: "succeeded", output };
   } catch {
     result = { status: "failed", output: "工具执行失败，请核对文件状态。" };
@@ -162,4 +164,47 @@ export async function runFileTool(
   return (await record(result.status))
     ? result
     : auditError(tool.permission === "write" ? result.output : "未展示读取结果。");
+}
+
+/** Bind the read and write to one filesystem snapshot, including the missing-file case. */
+export async function updateTextFile(
+  controller: ApprovalController,
+  api: ToolApi,
+  projectId: string,
+  conversationId: string,
+  path: string,
+  prepare: (source: string) => Promise<string>,
+): Promise<Result | { status: "unchanged"; output: string }> {
+  const current = controller.captureScope(projectId, conversationId);
+  const args = ToolReadSchema.parse({ path });
+  const base = inspect(controller, args.path, "write_file");
+  let source = "";
+  if (base.previous !== null) {
+    const read = await runFileTool(
+      controller,
+      api,
+      projectId,
+      conversationId,
+      "read_file",
+      args,
+      base,
+    );
+    if (read.status !== "succeeded") return read;
+    source = read.output;
+  }
+  if (!current() || !isDeepStrictEqual(base, inspect(controller, path, "write_file")))
+    throw Error("STALE_EDIT");
+  const content = await prepare(source);
+  if (!current() || !isDeepStrictEqual(base, inspect(controller, path, "write_file")))
+    throw Error("STALE_EDIT");
+  if (content === source) return { status: "unchanged", output: "文件已同步，无需修改。" };
+  return runFileTool(
+    controller,
+    api,
+    projectId,
+    conversationId,
+    "write_file",
+    { path, content },
+    base,
+  );
 }

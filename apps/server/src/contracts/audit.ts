@@ -30,6 +30,7 @@ export const AuditQuerySchema = z
         "belief.hard_delete",
         "belief.restore",
         "usage.export",
+        "profile.export",
         "memory.export",
         "redact",
         "approval.file.read",

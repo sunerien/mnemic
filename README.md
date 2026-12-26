@@ -151,6 +151,10 @@ pnpm cli chat --project <项目UUID> --root /absolute/project
 默认只读。审批提示中按 `1` 允许本次写入，按 `n` 拒绝。**写入会替换整个文件**，覆盖每次都要单独确认。
 自动模式仅对受信目录内的新建文件免问。详见[文件工具与审计](docs/cli-file-tools.md)。
 
+### 同步 AGENTS.md
+
+在 Web「项目画像」的最新版本上点「下载 AGENTS.md」可得到新文档。已有手写规则时，在目标项目根目录启动 CLI，进入会话后用 `/permissions confirm`，再输入 `/agents`。检查预览并单次确认，CLI 只更新维护区。再次发布画像后可重复执行。[写入边界和失败处理](docs/project-profile.md#同步-agentsmd)
+
 ## 记忆修正与消解历史 API
 
 - `POST /projects/:projectId/beliefs/:id/correct`，JSON 请求体 `{ "value": "新值" }`

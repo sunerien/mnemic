@@ -64,6 +64,11 @@ export const SLASH_COMMANDS = [
     usage: "/tool [read_file|list_dir|write_file JSON]",
     description: "本机文件操作，参数为相对路径 path，写入另需 content。工具结果不发送给模型。",
   },
+  {
+    name: "agents",
+    usage: "/agents",
+    description: "预览最新项目画像，单次确认后同步根目录 AGENTS.md，保留手写区。",
+  },
 ] as const;
 
 type CommandName = (typeof SLASH_COMMANDS)[number]["name"];

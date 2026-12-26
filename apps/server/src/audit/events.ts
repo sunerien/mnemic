@@ -162,6 +162,15 @@ export const PlatformEventSchema = z
     z
       .object({
         ...base,
+        action: z.literal("profile.export"),
+        target: uuid,
+        decision: z.literal("prepared"),
+        meta: z.object({ ...version, project_id: uuid, revision: revision.positive() }).strict(),
+      })
+      .strict(),
+    z
+      .object({
+        ...base,
         action: z.literal("usage.export"),
         target: uuid,
         decision: z.literal("prepared"),
@@ -187,6 +196,8 @@ export const PlatformEventSchema = z
       event.meta.revision !== event.meta.previous_revision + 1
     )
       ctx.addIssue({ code: "custom", message: "invalid reranker audit revision" });
+    if (event.action === "profile.export" && event.target !== event.meta.project_id)
+      ctx.addIssue({ code: "custom", message: "invalid profile export scope" });
     if (event.action === "memory.export" && event.target !== event.meta.export_id)
       ctx.addIssue({ code: "custom", message: "invalid memory export identity" });
     if (

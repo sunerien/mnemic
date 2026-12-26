@@ -92,7 +92,7 @@ async function inspect(root: string, path: string): Promise<{ absolute: string; 
   return { absolute, info };
 }
 
-export async function readText(root: string, path: string): Promise<ReferencedFile> {
+export async function readText(root: string, path: string, exact = false): Promise<ReferencedFile> {
   const before = await inspect(root, path);
   if (!before.info.isFile()) throw new FileReferenceError("not_regular");
   const handle = await open(
@@ -115,10 +115,12 @@ export async function readText(root: string, path: string): Promise<ReferencedFi
     )
       throw new FileReferenceError("changed");
     const truncated = length > FILE_CONTEXT_LIMITS.fileBytes;
+    if (exact && truncated) throw new FileReferenceError("unavailable");
     let content: string;
     try {
       // Streaming decode drops an incomplete final code point only when deliberately truncated.
-      content = new TextDecoder("utf-8", { fatal: true }).decode(
+      // Exact editing must retain the UTF-8 BOM rather than silently discarding it.
+      content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: exact }).decode(
         buffer.subarray(0, Math.min(length, FILE_CONTEXT_LIMITS.fileBytes)),
         { stream: truncated },
       );
