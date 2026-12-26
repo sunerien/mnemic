@@ -86,7 +86,17 @@ function inspect(controller: ApprovalController, path: string, tool: Tool["name"
   };
 }
 
-export async function runFileTool(
+export function scopeFileTools(allowed?: readonly string[]) {
+  const registry =
+    allowed === undefined
+      ? fileToolRegistry
+      : Object.freeze(fileToolRegistry.filter((tool) => allowed.includes(tool.name)));
+  return Object.freeze({ registry, run: dispatch.bind(null, registry) });
+}
+export const runFileTool = scopeFileTools().run;
+
+async function dispatch(
+  registry: typeof fileToolRegistry,
   controller: ApprovalController,
   api: ToolApi,
   projectId: string,
@@ -127,7 +137,8 @@ export async function runFileTool(
     output: output + " 工具审计未确认，请检查记录，勿自动重试。",
   });
   const refuse = async () => ((await record("denied")) ? denied : auditError(denied.output));
-  if (!args.success || target === null) return refuse();
+  if (!registry.some((entry) => entry.name === name) || !args.success || target === null)
+    return refuse();
   let original: Snapshot;
   try {
     original = inspect(controller, args.data.path, tool.name);

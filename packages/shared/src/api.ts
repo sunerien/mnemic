@@ -7,7 +7,7 @@ import type { ToolEvent } from "./tool-event.js";
  *  - fetch 可注入（默认全局 fetch），便于单测与非浏览器环境。 */
 
 import type { ErrorCode, FieldError } from "./errors.js";
-import type { ProjectAttachment } from "./file-context.js";
+import type { ProjectAttachment, SkillPreference } from "./file-context.js";
 import type {
   ApprovalAuditEvent,
   ApprovalAuditRecord,
@@ -222,13 +222,18 @@ export function createApiClient(options: ApiClientOptions) {
       text: string,
       signal?: AbortSignal,
       attachments?: ProjectAttachment[],
+      skill?: SkillPreference,
     ) =>
       requestResponse(
         `/projects/${projectId}/conversations/${conversationId}/messages/stream`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text, ...(attachments ? { attachments } : {}) }),
+          body: JSON.stringify({
+            text,
+            ...(attachments ? { attachments } : {}),
+            ...(skill ? { skill } : {}),
+          }),
           ...(signal ? { signal } : {}),
         },
         600_000,
@@ -259,10 +264,12 @@ export function createApiClient(options: ApiClientOptions) {
       conversationId: string,
       text: string,
       attachments?: ProjectAttachment[],
+      skill?: SkillPreference,
     ) =>
       post<ChatReply>(`/projects/${projectId}/conversations/${conversationId}/messages`, {
         text,
         ...(attachments ? { attachments } : {}),
+        ...(skill ? { skill } : {}),
       }),
     commitConversation: (conversationId: string) =>
       post<ChatCommit>(`/v1/conversations/${conversationId}/commit`),

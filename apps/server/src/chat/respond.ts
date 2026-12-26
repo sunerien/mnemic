@@ -12,7 +12,8 @@ import { retrieve, type RetrievalCandidate } from "../retrieval/search.js";
 import { buildChatSystemPrompt } from "./prompt.js";
 import { claimMessageForExtraction, runExtractionWriteback } from "./writeback.js";
 import { ConversationContextError, loadConversationMessages, modelHistory } from "./context.js";
-import type { ProjectAttachment } from "@mnemic/shared/file-context";
+import { sanitizeText } from "../gate/secrets.js";
+import type { ProjectAttachment, SkillPreference } from "@mnemic/shared/file-context";
 import { currentUserContent, prepareFileEvidence } from "./attachments.js";
 import { enqueueExtraction } from "../tasks/extraction-outbox.js";
 import { writeAuditLog } from "../gate/audit.js";
@@ -49,8 +50,11 @@ export async function enterMessage(
   projectId?: string,
   attachments: ProjectAttachment[] = [],
   durableExtraction = false,
+  skill?: SkillPreference,
 ) {
   const userMessageId = uuidv7();
+  // No user-supplied name, path or metadata is needed by the model.
+  const preference = skill && { ...sanitizeText(skill.instructions), tools: [...skill.tools] };
   // 会话行锁内完成"未提交检查 + 写入消息"：与并发 commit 互斥，
   // 要么先于 commit 写入（commit 会提取它），要么看到已提交直接 409，不留孤儿消息
   const entered = await db.transaction(async (tx) => {
@@ -76,6 +80,14 @@ export async function enterMessage(
       rawText: text,
       msgTime: new Date(),
     });
+    for (const hit of preference?.hits ?? [])
+      await writeAuditLog(tx, {
+        actor: "gate",
+        action: "redact",
+        target: userMessageId,
+        decision: "redacted",
+        meta: { pattern: hit.pattern, count: hit.count },
+      });
     const files = [];
     for (const input of attachments) {
       const file = prepareFileEvidence(input, userMessageId);
@@ -109,6 +121,7 @@ export async function enterMessage(
       history,
       userMessageId,
       files,
+      preference,
     };
   });
   return entered;
@@ -186,6 +199,7 @@ export async function prepareAnswer(
       projection.memories,
       history.length > 0,
       entered.files.length > 0,
+      entered.preference,
     ),
     userContent: currentUserContent(text, entered.files),
   };
@@ -274,6 +288,7 @@ export async function respondToMessage(
   text: string,
   options: RespondOptions,
   attachments: ProjectAttachment[] = [],
+  skill?: SkillPreference,
 ): Promise<RespondResult> {
   const entered = await enterMessage(
     db,
@@ -282,6 +297,7 @@ export async function respondToMessage(
     projectId,
     attachments,
     options.durableExtraction,
+    skill,
   );
   if (entered.kind !== "ok") return { kind: entered.kind };
   const { model, memories, abstained, history, system, userContent } = await prepareAnswer(

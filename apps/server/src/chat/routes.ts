@@ -304,6 +304,7 @@ export function registerChatRoutes(
           logger: { warn: (_obj, msg) => request.log.warn(msg) },
         },
         parsed.data.attachments,
+        parsed.data.skill,
       );
       if (result.kind === "not_found") {
         return reply

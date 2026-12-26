@@ -19,6 +19,8 @@ const run = promisify(execFile),
 const token = "offline-file-pty-test-token-0000000",
   secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456";
 let t: TestDb, root: string, app: ReturnType<typeof buildApp>;
+let url: string;
+const systems: string[] = [];
 let calls = 0,
   extractions = 0;
 const prompts: string[] = [],
@@ -86,12 +88,22 @@ beforeAll(async () => {
         doStream: async (opts) => {
           calls++;
           prompts.push(JSON.stringify(opts.prompt));
+          const system = opts.prompt.find((m) => m.role === "system")?.content ?? "";
+          systems.push(system);
+          // Offline formatter copies only the section headings it actually receives.
+          const block = /<skill>(.*)<\/skill>/.exec(system)?.[1];
+          const delta = block
+            ? String(JSON.parse(block).instructions)
+                .split("\n")
+                .filter((row) => row.startsWith("#"))
+                .join("\n")
+            : "PTY FILE ANSWER";
           return {
             stream: new ReadableStream({
               start(controller) {
                 controller.enqueue({ type: "stream-start", warnings: [] });
                 controller.enqueue({ type: "text-start", id: "t" });
-                controller.enqueue({ type: "text-delta", id: "t", delta: "PTY FILE ANSWER" });
+                controller.enqueue({ type: "text-delta", id: "t", delta });
                 controller.enqueue({ type: "text-end", id: "t" });
                 controller.enqueue({
                   type: "finish",
@@ -113,14 +125,14 @@ beforeAll(async () => {
     logStream: { write: () => {} },
     chatDeps: { retrieveFn: async () => ({ candidates: [], abstained: true, traceId: uuidv7() }) },
   });
+  url = await app.listen({ host: "127.0.0.1", port: 0 });
 }, 180000);
 afterAll(async () => {
   await app?.close();
   await t?.close();
   if (root) await rm(root, { recursive: true, force: true });
 });
-it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Evidence provenance close the file-reference loop", async () => {
-  const url = await app.listen({ host: "127.0.0.1", port: 0 });
+async function terminal(project: string, ...scenario: string[]) {
   const { stdout } = await run(
     "python3",
     [
@@ -132,6 +144,7 @@ it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Eviden
       url,
       project,
       root,
+      ...scenario,
     ],
     {
       env: {
@@ -153,7 +166,14 @@ it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Eviden
   });
   const result = JSON.parse(stdout) as { exit_code: number; transcript: string };
   expect(result.exit_code).toBe(0);
-  expect(calls).toBe(1);
+  return result;
+}
+it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Evidence provenance close the file-reference loop", async () => {
+  const before = calls;
+  const priorExtractions = extractions;
+  const firstPrompt = prompts.length;
+  const result = await terminal(project);
+  expect(calls - before).toBe(1);
   expect(await readFile(join(root, "local.txt"), "utf8")).toBe("LOCAL_ONLY_TOOL");
   const events = await t.sql`select actor,action,target,decision,meta from audit_log
     where meta->>'project_id'=${project} and (action like 'tool.%' or action like 'approval.%') order by ts,id`;
@@ -210,7 +230,7 @@ it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Eviden
         files.some((file) => file.id === row.evidence_id),
     ),
   ).toBe(true);
-  expect(extractions).toBe(5); // user directive + four file/directory Evidence; commit adds none.
+  expect(extractions - priorExtractions).toBe(5); // user directive + four file/directory Evidence; commit adds none.
   expect(
     (await t.sql`select evidence_count from beliefs where project_id=${project}`).every(
       (row) => row.evidence_count === 1,
@@ -218,9 +238,42 @@ it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Eviden
   ).toBe(true);
   expect(JSON.stringify(rows) + prompts.join("\n") + result.transcript).not.toContain(secret);
   expect(result.transcript).not.toContain(token);
-  expect(prompts[0]).toContain("PROJECT_FILE");
-  expect(prompts[0]).not.toContain(root);
+  expect(prompts[firstPrompt]).toContain("PROJECT_FILE");
+  expect(prompts[firstPrompt]).not.toContain(root);
   expect(result.transcript.indexOf("已截断")).toBeLessThan(
     result.transcript.indexOf("PTY FILE ANSWER"),
   );
+}, 65000);
+
+it("matches both example skills in the CLI, streams the requested outline and scopes real file calls", async () => {
+  const p = uuidv7();
+  await t.sql`insert into projects(id,name) values(${p},'PTY SKILLS')`;
+  for (const name of ["readme", "tutor-weekly-report"]) {
+    await mkdir(join(root, "skills", name), { recursive: true });
+    await writeFile(
+      join(root, "skills", name, "SKILL.md"),
+      await readFile(path("../../../skills/" + name + "/SKILL.md")),
+    );
+  }
+  const before = systems.length;
+  const { transcript } = await terminal(p, "skills");
+  await waitForChatJobs();
+  const [report, readme] = systems.slice(before);
+  expect(report).toContain('"tools":[]');
+  expect(report).not.toMatch(/write_file|list_dir|read_file/);
+  expect(readme).toContain('"tools":["read_file","list_dir"]');
+  expect(readme).not.toMatch(/导师周报|write_file/);
+  expect(transcript).toContain("## 本周完成");
+  expect(transcript).toContain("## Getting started");
+  const rows =
+    await t.sql`select m.raw_text from messages m join conversations c on c.id=m.conversation_id where c.project_id=${p} order by m.msg_time,m.id`;
+  expect(rows.map((r) => r.raw_text)).toEqual([
+    "weekly report",
+    "# 导师周报\n## 本周完成\n## 当前问题\n## 下周计划",
+    "Write a README",
+    "## Overview\n## Getting started\n## Tests",
+  ]);
+  const events =
+    await t.sql`select decision from audit_log where meta->>'project_id'=${p} and action='tool.list_dir' order by ts,id`;
+  expect(events.map((e) => e.decision)).toEqual(["denied", "started", "succeeded"]);
 }, 65000);

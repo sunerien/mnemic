@@ -90,6 +90,8 @@ export function registerChatStreamPaths(registry: OpenAPIRegistry) {
     request: {
       params: ChatStreamParamsSchema,
       body: {
+        description:
+          "Optional skill supplies a per-turn formatting preference and a local tool list. It cannot authorize a call or create Evidence. Only sanitized instructions and tool names are projected into the model prompt. Never include secrets.",
         required: true,
         content: {
           "application/json": {

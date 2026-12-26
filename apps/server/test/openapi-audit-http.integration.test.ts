@@ -483,11 +483,12 @@ it("exposes only a scoped, content-free hard deletion receipt", async () => {
     target = uuidv7(),
     project = uuidv7();
   const meta = { version: 1, project_id: project };
-  await t.sql`insert into audit_log(id,actor,action,target,decision,meta) values(${id},'server','belief.hard_delete',${target},'deleted',${JSON.stringify(meta)}::jsonb)`;
+  // The default exclusive upper bound can fall in the same millisecond as this insert.
+  await t.sql`insert into audit_log(id,ts,actor,action,target,decision,meta) values(${id},${from}::timestamptz,'server','belief.hard_delete',${target},'deleted',${JSON.stringify(meta)}::jsonb)`;
   try {
     const { body } = await request(
       200,
-      new URLSearchParams({ action: "belief.hard_delete", target, project_id: project }).toString(),
+      bounds({ action: "belief.hard_delete", target, project_id: project }),
     );
     expect(body.items).toHaveLength(1);
     expect(body.items[0]).toMatchObject({

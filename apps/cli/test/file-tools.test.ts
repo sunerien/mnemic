@@ -18,7 +18,7 @@ import type { ToolEvent } from "@mnemic/shared";
 import type { ApprovalAuditEvent } from "@mnemic/shared/approval-audit";
 import { ApprovalController } from "../src/approval-controller.js";
 import { ApprovalStore } from "../src/approval-store.js";
-import { fileToolRegistry, runFileTool } from "../src/file-tools.js";
+import { fileToolRegistry, runFileTool, scopeFileTools } from "../src/file-tools.js";
 import { readText, listDirectory } from "../src/file-context.js";
 const project = randomUUID(),
   conversation = randomUUID();
@@ -50,6 +50,41 @@ beforeEach(async () => {
 afterEach(async () => {
   controller.dispose();
   await rm(base, { recursive: true, force: true });
+});
+it("hides undeclared tools and denies direct calls even in auto mode", async () => {
+  controller.setMode("auto");
+  const allow = ["list_dir"];
+  const scoped = scopeFileTools(allow);
+  allow.push("write_file");
+  expect(scoped.registry.map((t) => t.name)).toEqual(["list_dir"]);
+  expect(scopeFileTools([]).registry).toEqual([]);
+  const invoke = (tool: string, input: unknown) =>
+    scoped.run(controller, { recordToolEvent }, project, conversation, tool, input);
+  expect((await invoke("write_file", { path: "src/new.txt", content: "no" })).status).toBe(
+    "denied",
+  );
+  await expect(readFile(target())).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await invoke("list_dir", { path: "." })).status).toBe("succeeded");
+  expect((await invoke("read_file", { path: "src/new.txt" })).status).toBe("denied");
+  expect(recordToolEvent.mock.calls.map(([, e]) => e.result_status)).toEqual([
+    "denied",
+    "started",
+    "succeeded",
+    "denied",
+  ]);
+  controller.setMode("read-only");
+  expect(
+    (
+      await scopeFileTools(["write_file"]).run(
+        controller,
+        { recordToolEvent },
+        project,
+        conversation,
+        "write_file",
+        { path: "src/new.txt", content: "no" },
+      )
+    ).status,
+  ).toBe("denied");
 });
 it("blocks noncanonical paths even at the low-level reader and hides approval data", async () => {
   await writeFile(target(), "text");

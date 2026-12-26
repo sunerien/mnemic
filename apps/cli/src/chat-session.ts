@@ -18,6 +18,8 @@ import {
   type ChatStreamEvent,
 } from "@mnemic/shared/chat-stream";
 import { prepareFileMessage } from "./file-input.js";
+import { loadSkills, matchSkill } from "./project-skills.js";
+import type { SkillPreference, ProjectAttachment } from "@mnemic/shared/file-context";
 import { FileReferenceError, parseFileReferences } from "./file-references.js";
 
 type ChatApi = Pick<
@@ -43,7 +45,7 @@ interface ActiveTurn {
   timer?: ReturnType<typeof setTimeout>;
   confirmed: boolean;
   sending: boolean;
-  hasFiles: boolean;
+  hasLocalContext: boolean;
 }
 export type SessionReply = ChatReply & { generation_status?: "complete" | "interrupted" };
 
@@ -56,6 +58,43 @@ export class ChatSession {
   private inherited: ConversationMessage[] = [];
   private active: ActiveTurn | undefined;
   private preparing: AbortController | undefined;
+  private skills: Awaited<ReturnType<typeof loadSkills>> | undefined;
+  private matched: SkillPreference | undefined;
+  get activeSkill() {
+    return this.matched;
+  }
+  configureSkills(action: "on" | "off" | "list") {
+    return this.run(async () => {
+      if (action === "off") {
+        this.skills = undefined;
+        this.matched = undefined;
+        return "项目技能已关闭。";
+      }
+      if (!this.id || !this.fileRoot) throw new SessionError("请先连接项目并指定项目根目录。");
+      try {
+        const inventory =
+          action === "list" && this.skills ? this.skills : await loadSkills(this.fileRoot);
+        if (action === "on") {
+          this.skills = inventory;
+          this.matched = undefined;
+        }
+        return [
+          this.skills
+            ? "已启用项目技能，命中的指令会发送给服务端和模型。"
+            : "未启用。审查 skills/ 后用 /skills on 允许发送命中的指令。",
+          ...inventory.map(
+            ({ name, description, skill }) =>
+              name + " · " + description + " · " + (skill.tools.join(", ") || "无工具"),
+          ),
+          inventory.length ? "" : "未发现技能。",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      } catch {
+        throw new SessionError("无法加载项目技能，原设置未变。请检查 skills/ 和各 SKILL.md。");
+      }
+    });
+  }
   private uncertain = false;
   private identityListeners = new Set<(id: string | null) => void>();
 
@@ -78,6 +117,8 @@ export class ChatSession {
     };
   }
   private setConversation(row: ChatConversation | undefined) {
+    this.skills = undefined;
+    this.matched = undefined;
     this.conversation = row;
     for (const listener of this.identityListeners) listener(this.id);
   }
@@ -96,7 +137,7 @@ export class ChatSession {
     }
     if (!turn || turn.requested) return;
     turn.requested = true;
-    if (!turn.sending && turn.hasFiles) {
+    if (!turn.sending && turn.hasLocalContext) {
       turn.controller.abort();
       return;
     }
@@ -201,18 +242,35 @@ export class ChatSession {
     return this.run(async () => {
       this.requireConfirmed();
       let files: Awaited<ReturnType<typeof prepareFileMessage>> = { attachments: [], notice: "" };
-      if (parseFileReferences(text).length) {
+      const hasReferences = parseFileReferences(text).length > 0;
+      let matched: SkillPreference | undefined;
+      if (hasReferences || this.skills?.length) {
         const preparation = new AbortController();
         this.preparing = preparation;
         try {
-          files = await prepareFileMessage(this.fileRoot, text, preparation.signal);
+          if (this.skills?.length)
+            matched = await matchSkill(this.skills, text, preparation.signal);
+          if (hasReferences)
+            files = await prepareFileMessage(this.fileRoot, text, preparation.signal);
+          if (preparation.signal.aborted) throw new FileReferenceError("cancelled");
+          this.matched = matched;
           onPrepared?.(files.notice);
           if (preparation.signal.aborted) throw new FileReferenceError("cancelled");
         } catch (error) {
           this.preparing = undefined;
-          throw error;
+          if (preparation.signal.aborted) throw new FileReferenceError("cancelled");
+          if (error instanceof FileReferenceError) throw error;
+          throw new SessionError("技能匹配失败，消息未发送。请检查技能或用 /skills off 关闭。");
         }
-      } else onPrepared?.("");
+      } else {
+        this.matched = undefined;
+        onPrepared?.("");
+      }
+      const extras: [(ProjectAttachment[] | undefined)?, SkillPreference?] = matched
+        ? [files.attachments.length ? files.attachments : undefined, matched]
+        : files.attachments.length
+          ? [files.attachments]
+          : [];
       // Legacy embedding adapters may expose JSON only; HTTP stream errors never fall back or replay.
       if (onEvent && this.api.openMessageStream && this.api.cancelMessageStream) {
         const turn: ActiveTurn = {
@@ -220,7 +278,7 @@ export class ChatSession {
           requested: false,
           confirmed: false,
           sending: false,
-          hasFiles: files.attachments.length > 0,
+          hasLocalContext: files.attachments.length > 0 || !!matched,
         };
         this.active = turn;
         this.preparing = undefined;
@@ -235,7 +293,7 @@ export class ChatSession {
             row.id,
             text,
             turn.controller.signal,
-            ...(files.attachments.length ? [files.attachments] : []),
+            ...extras,
           );
           const result = await consumeChatStream(response, {
             conversationId: row.id,
@@ -265,7 +323,7 @@ export class ChatSession {
           this.uncertain =
             sending &&
             !(saved || (error instanceof ApiError && error.status >= 400 && error.status < 500));
-          if (!sending && turn.hasFiles && turn.controller.signal.aborted)
+          if (!sending && turn.hasLocalContext && turn.controller.signal.aborted)
             throw new FileReferenceError("cancelled");
           if (error instanceof ChatStreamReadError) throw new SessionStreamError(error, saved);
           throw error;
@@ -280,12 +338,7 @@ export class ChatSession {
         // No await between the last cancellation check and JSON dispatch.
         this.preparing = undefined;
         return ChatReplySchema.parse(
-          await this.api.sendMessage(
-            this.projectId,
-            row.id,
-            text,
-            ...(files.attachments.length ? [files.attachments] : []),
-          ),
+          await this.api.sendMessage(this.projectId, row.id, text, ...extras),
         );
       } catch (error) {
         if (this.preparing?.signal.aborted) throw new FileReferenceError("cancelled");
