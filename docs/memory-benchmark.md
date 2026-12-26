@@ -978,6 +978,89 @@ profile's control.
 The command accepts up to 8 MiB of UTF-8 JSON per line. Invalid input or extra
 arguments cause exit 1 with `INVALID_MEMORY_SURVIVAL_PROFILES` and no partial report.
 
+## Run a plan with a saved provider
+
+**This command can incur charges.** Use a dedicated, migrated local database
+with no workers. Prepare one [OpenAI-compatible provider](#run-with-a-saved-provider)
+there and keep its configuration fixed. The CLI creates replay projects and
+writes usage records. It does not provision the database or register providers.
+
+Set these environment variables privately in the process running the command.
+There is no fallback to `DATABASE_URL` or `MNEMIC_MASTER_KEY`.
+
+- `MNEMIC_EVAL_DATABASE_URL` points to `mnemic_eval`. Use a `postgres://` or
+  `postgresql://` URL with a username, a loopback host (`127.0.0.1`, `[::1]`
+  or `localhost`) and no query or fragment. The integration fixtures also accept
+  `test` and `mnemic_isolated_` followed by 32 lowercase hexadecimal digits.
+- `MNEMIC_EVAL_MASTER_KEY` is the 64-digit hex key for that database.
+  `MNEMIC_EVAL_PROVIDER` names the saved provider with all three model slots.
+- `MNEMIC_EVAL_TOKENIZER_JSON` binds trusted local assets to the generation
+  model. Replace the example paths and framing counts with the ones for your
+  model.
+- For a reranking experiment set `MNEMIC_EVAL_RERANKER_PROVIDER_ID` to the
+  saved Score provider ID. Set [`MNEMIC_USAGE_PRICES_JSON`](usage-reports.md)
+  to estimate costs. Without rates, costs stay unknown.
+
+```json
+{
+  "modelId": "answer-v1",
+  "tokenizerFile": "/absolute/path/tokenizer.json",
+  "tokenizerConfigFile": "/absolute/path/tokenizer_config.json",
+  "perMessageTokens": 3,
+  "replyTokens": 2
+}
+```
+
+The local budget counter tokenizes each role and content separately without
+special tokens. It adds `perMessageTokens` per message and `replyTokens` once
+per prompt. Both are nonnegative 32-bit signed integers. Validate this formula
+against your chat template before comparing methods. For a template that
+needs joint tokenization, supply a custom counter through the library instead.
+Provider usage comes from the measured calls.
+
+Start with a single question and match the model IDs to your provider. Keep
+the plan and output files private. Omitting `questionIds` selects every
+question in the chosen dataset.
+
+```sh
+umask 077
+cat > benchmark-plan.json <<'JSON'
+{
+  "options": {
+    "questionIds": ["database-before-correction"],
+    "inputTokenBudget": 4096, "windowSessionCount": 1, "topK": 3, "candidateLimit": 5,
+    "generationModel": "answer-v1", "embeddingModel": "embed-v1",
+    "extractionModel": "write-v1", "mem0ExtractionModel": "write-v1",
+    "mem0ClassificationModel": "write-v1", "seed": 42, "maxModelCalls": 40
+  }
+}
+JSON
+pnpm --filter @mnemic/server --silent run eval:benchmark-plan < benchmark-plan.json
+```
+
+Inspect the [offline estimate](#plan-the-six-method-call-budget-offline).
+Feed the **same input file** to the runner. It requires `--allow-billable`
+and a positive `maxModelCalls` that covers at least the mandatory calls.
+The cap limits attempts, not money. Indexing, retries and additional facts
+can exhaust it. On failure the command exits nonzero without a partial JSON
+report. Prior charges and committed rows may remain. Check usage before retrying.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:provider benchmark --allow-billable < benchmark-plan.json > measured.json
+jq '.run' measured.json | pnpm --filter @mnemic/server --silent run eval:benchmark-review > review.json
+```
+
+Grade the draft and [generate the report](#generate-one-benchmark-report).
+For [Survival](#run-survival-with-a-saved-provider), use the
+[paired planner input](#plan-a-paired-run-offline) with its own call cap.
+The review command takes the entire pair. Optional `unitCostMicroUsd` affects
+only the offline estimate.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:provider survival --allow-billable < survival-plan.json > survival-pair.json
+pnpm --filter @mnemic/server --silent run eval:survival-review < survival-pair.json > survival-review.json
+```
+
 ## Run Mnemic and all five baselines together
 
 Use `runMemoryBenchmarkSuite` from `apps/server/scripts/benchmark-mnemic.ts`

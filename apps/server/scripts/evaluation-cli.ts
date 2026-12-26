@@ -1,5 +1,18 @@
 export const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 
+export async function readEvaluationInput(): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const bytes = Buffer.from(chunk);
+    size += bytes.length;
+    if (size > MAX_INPUT_BYTES) throw new Error("Evaluation exceeds the input limit");
+    chunks.push(bytes);
+  }
+  const input = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size));
+  return JSON.parse(input);
+}
+
 export async function runEvaluation<T extends object>(
   score: (input: unknown) => T | Promise<T>,
   errorCode: string,
@@ -10,16 +23,7 @@ export async function runEvaluation<T extends object>(
     if (csv && args.length && (args.length !== 1 || args[0] !== "--csv")) {
       throw new Error("Invalid evaluation format");
     }
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of process.stdin) {
-      const bytes = Buffer.from(chunk);
-      size += bytes.length;
-      if (size > MAX_INPUT_BYTES) throw new Error("Evaluation exceeds the input limit");
-      chunks.push(bytes);
-    }
-    const input = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size));
-    const report = await score(JSON.parse(input));
+    const report = await score(await readEvaluationInput());
     process.stdout.write(csv && args.length ? csv(report) : JSON.stringify(report) + "\n");
   } catch {
     process.stderr.write(errorCode + "\n");

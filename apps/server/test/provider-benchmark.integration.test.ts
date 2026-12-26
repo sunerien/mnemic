@@ -1,5 +1,11 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { openEvaluationDb } from "../scripts/local-evaluation-db.js";
 import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 import { runProviderBenchmark, runProviderSurvivalPair } from "../scripts/provider-benchmark.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
@@ -9,6 +15,7 @@ import {
 } from "../scripts/memory-benchmark-review.js";
 import { createProvider } from "../src/providers/repository.js";
 import { setupTestDb, type TestDb } from "./db-helper.js";
+import { writeBudgetTokenizerFixture } from "./fixtures/budget-tokenizer.js";
 import { candidate } from "./fixtures/durable-models.js";
 import { TEST_MASTER_KEY } from "./test-keys.js";
 
@@ -502,4 +509,220 @@ it("respects an explicit vector ablation and keeps baseline costs on context ove
     "vector-memory": { totalTokens: "153" },
   });
   expect(prepareSurvivalReview(pair).grades).toEqual([]);
+});
+
+describe("eval:provider", () => {
+  let dir: string;
+  let tokenizer: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "mnemic-eval-tokens-"));
+    tokenizer = JSON.stringify({
+      ...writeBudgetTokenizerFixture(dir),
+      modelId: models.chat,
+      perMessageTokens: 3,
+      replyTokens: 2,
+    });
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  async function command(args: string[], input: unknown, env: NodeJS.ProcessEnv = {}) {
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", "scripts/run-provider-evaluation.ts", ...args],
+      {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        env: {
+          PATH: process.env.PATH,
+          DATABASE_URL: t.url,
+          MNEMIC_MASTER_KEY: TEST_MASTER_KEY.toString("hex"),
+          MNEMIC_EVAL_DATABASE_URL: t.url,
+          MNEMIC_EVAL_MASTER_KEY: TEST_MASTER_KEY.toString("hex"),
+          MNEMIC_EVAL_PROVIDER: providerName,
+          MNEMIC_EVAL_TOKENIZER_JSON: tokenizer,
+          MNEMIC_USAGE_PRICES_JSON: pricingJson,
+          DEEPSEEK_API_KEY: "",
+          DASHSCOPE_API_KEY: "",
+          ...env,
+        },
+        timeout: 20000,
+      },
+    );
+    let stdout = "",
+      stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (s) => (stdout += s));
+    child.stderr.setEncoding("utf8").on("data", (s) => (stderr += s));
+    const status = new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    child.stdin.end(Buffer.isBuffer(input) ? input : JSON.stringify(input));
+    return { status: await status, stdout, stderr };
+  }
+  it("pins a local evaluation database, including an explicit IPv6 loopback and port", async () => {
+    const url = "postgres://tester@[::1]:5439/mnemic_eval";
+    const client = openEvaluationDb(url, "mnemic_eval");
+    try {
+      expect(client.options.host).toEqual(["::1"]);
+      expect(client.options.port).toEqual([5439]);
+      expect(client.options.database).toBe("mnemic_eval");
+    } finally {
+      await client.end();
+    }
+    expect(() => openEvaluationDb(url, "mnemic_test")).toThrow();
+    for (const host of ["example.org", "127.0.0.1:0"]) {
+      expect(() =>
+        openEvaluationDb("postgres://tester@" + host + "/mnemic_eval", "mnemic_eval"),
+      ).toThrow();
+    }
+  });
+
+  const args = ["benchmark", "--allow-billable"];
+  it("produces one reviewable six-method artifact with framed local counts and exact prices", async () => {
+    const result = await command(args, { options });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).not.toMatch(/offline-private-key|127\.0\.0\.1|postgres:|tokenizer\.json/);
+    const measured = JSON.parse(result.stdout);
+    expect(calls).toHaveLength(19);
+    expect(measured.run.modelCallBudget).toEqual({ used: 19, limit: 19 });
+    expect(measured.usage.mnemic.estimatedCost.amount).toBe("0.000054000000");
+    expect(prepareMemoryBenchmarkReview(measured.run).suite.rows).toHaveLength(5);
+    const answers = calls.filter((c) => c.model === models.chat);
+    // WordPiece fixture splits on spaces. Each role is one token, plus 3 framing tokens per message and 2 for the reply.
+    const full = answers[3]!.messages!;
+    const count = full.reduce((n, m) => n + 4 + m.content.trim().split(/\s+/u).length, 2);
+    expect(
+      measured.run.suite.rows.find((r: { baseline: string }) => r.baseline === "full-context")
+        .inputTokens,
+    ).toBe(count);
+  });
+
+  it("keeps non-answer costs when the prompt budget rules out every generation", async () => {
+    const result = await command(args, { options: { ...options, inputTokenBudget: 1 } });
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls.some((call) => call.model === models.chat)).toBe(false);
+    expect(calls).toHaveLength(13);
+    expect(JSON.parse(result.stdout).run.modelCallBudget.used).toBe(13);
+  });
+
+  it("runs Survival from the planner input and preserves unpriced usage", async () => {
+    const result = await command(
+      ["survival", "--allow-billable"],
+      { options: survival },
+      { MNEMIC_USAGE_PRICES_JSON: undefined },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    const pair = JSON.parse(result.stdout);
+    expect(prepareSurvivalReview(pair).grades).toHaveLength(2);
+    expect(pair.metering.usage["vector-memory"]).toEqual({
+      totalTokens: "170",
+      estimatedCost: null,
+    });
+    expect(calls).toHaveLength(104);
+  });
+
+  it.each(
+    [
+      [],
+      ["benchmark"],
+      ["survival"],
+      ["benchmark", "--allow-billable", "--allow-billable"],
+      ["unknown", "--allow-billable"],
+    ].map((argv) => ({ argv })),
+  )("requires exact explicit billing consent %#", async ({ argv }) => {
+    const result = await command(argv, { options });
+    expect(result).toEqual({
+      status: 1,
+      stdout: "",
+      stderr: "USAGE: eval:provider <benchmark|survival> --allow-billable\n",
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    { MNEMIC_EVAL_DATABASE_URL: undefined },
+    { MNEMIC_EVAL_MASTER_KEY: undefined },
+    { MNEMIC_EVAL_PROVIDER: undefined },
+    { MNEMIC_EVAL_TOKENIZER_JSON: undefined },
+    { MNEMIC_USAGE_PRICES_JSON: "private-error-body" },
+  ])("refuses missing or invalid setup without server defaults or model work %#", async (env) => {
+    const before = await t.sql`select count(*) from projects`;
+    const result = await command(args, { options }, env);
+    expect(result).toEqual({ status: 1, stdout: "", stderr: "PROVIDER_EVALUATION_FAILED\n" });
+    expect(calls).toHaveLength(0);
+    expect(await t.sql`select count(*) from projects`).toEqual(before);
+  });
+
+  it("rejects connection overrides, main and shared test databases", async () => {
+    for (const url of [
+      t.url + "?database=private",
+      new URL("/mnemic", t.url).href,
+      new URL("/mnemic_test", t.url).href,
+    ]) {
+      const result = await command(args, { options }, { MNEMIC_EVAL_DATABASE_URL: url });
+      expect(result).toEqual({ status: 1, stdout: "", stderr: "PROVIDER_EVALUATION_FAILED\n" });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("rejects an unpinned tokenizer or invalid framing before provider calls", async () => {
+    for (const patch of [
+      { modelId: "wrong" },
+      { tokenizerFile: "relative" },
+      { perMessageTokens: -1 },
+      { replyTokens: 1.5 },
+      { replyTokens: Number.MAX_SAFE_INTEGER },
+    ]) {
+      const result = await command(
+        args,
+        { options },
+        { MNEMIC_EVAL_TOKENIZER_JSON: JSON.stringify({ ...JSON.parse(tokenizer), ...patch }) },
+      );
+      expect(result).toEqual({ status: 1, stdout: "", stderr: "PROVIDER_EVALUATION_FAILED\n" });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("rejects overrides and missing or impossible caps before any billable call", async () => {
+    for (const input of [
+      { options, providerName: "private" },
+      { options: { ...options, maxModelCalls: undefined } },
+      { options: { ...options, maxModelCalls: 1 } },
+      { options: { ...options, apiKey: "private" } },
+      Buffer.from([255]),
+    ]) {
+      expect(await command(args, input)).toEqual({
+        status: 1,
+        stdout: "",
+        stderr: "PROVIDER_EVALUATION_FAILED\n",
+      });
+    }
+    expect(
+      await command(["survival", "--allow-billable"], {
+        options: { ...survival, maxModelCalls: 1 },
+      }),
+    ).toEqual({ status: 1, stdout: "", stderr: "PROVIDER_EVALUATION_FAILED\n" });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("does not retry or print a partial artifact on exhaustion", async () => {
+    const result = await command(args, { options: { ...options, maxModelCalls: 13 } });
+    expect(result).toEqual({
+      status: 1,
+      stdout: "",
+      stderr: "BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED\n",
+    });
+    expect(calls).toHaveLength(13);
+  });
+
+  it("does not leak provider error messages", async () => {
+    fault = "http";
+    expect(await command(args, { options })).toEqual({
+      status: 1,
+      stdout: "",
+      stderr: "PROVIDER_EVALUATION_FAILED\n",
+    });
+    expect(calls.filter((c) => c.model === models.chat)).toHaveLength(1);
+  });
 });
