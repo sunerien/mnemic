@@ -9,7 +9,8 @@ import {
   observations,
   memoryEmbeddings,
 } from "../db/schema.js";
-import { eq } from "drizzle-orm";
+import type { MemoryTransaction } from "../db/memory-lock.js";
+import { eq, sql } from "drizzle-orm";
 import { resolveModel, type ResolveOptions } from "../providers/slots.js";
 
 /**
@@ -59,4 +60,14 @@ export async function prepareBeliefEmbedding(
   });
   options.signal?.throwIfAborted();
   return { beliefVersionId: args.beliefVersionId, embedding, model: modelId };
+}
+
+/** All embeddings, including historical versions and repeated indexing attempts. */
+export async function deleteBeliefEmbeddings(
+  tx: MemoryTransaction,
+  projectId: string,
+  beliefId: string,
+) {
+  await tx.execute(sql`delete from memory_embeddings e using belief_versions v,beliefs b
+  where e.belief_version_id=v.id and v.belief_id=b.id and b.project_id=${projectId} and b.id=${beliefId}`);
 }

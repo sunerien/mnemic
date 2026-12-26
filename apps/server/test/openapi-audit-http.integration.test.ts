@@ -477,3 +477,27 @@ it("without DB configuration the audit route remains absent404", async () => {
     await bare.close();
   }
 });
+
+it("exposes only a scoped, content-free hard deletion receipt", async () => {
+  const id = uuidv7(),
+    target = uuidv7(),
+    project = uuidv7();
+  const meta = { version: 1, project_id: project };
+  await t.sql`insert into audit_log(id,actor,action,target,decision,meta) values(${id},'server','belief.hard_delete',${target},'deleted',${JSON.stringify(meta)}::jsonb)`;
+  try {
+    const { body } = await request(
+      200,
+      new URLSearchParams({ action: "belief.hard_delete", target, project_id: project }).toString(),
+    );
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({
+      id,
+      target,
+      decision: "deleted",
+      metadata_omitted: false,
+    });
+    expect(body.items[0]?.meta).toEqual(meta);
+  } finally {
+    await t.sql`delete from audit_log where id=${id}`;
+  }
+});

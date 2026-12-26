@@ -1,5 +1,6 @@
 import { createFeatureFlagSnapshot } from "@mnemic/shared/flags";
-import { asc } from "drizzle-orm";
+import type { MemoryTransaction } from "../db/memory-lock.js";
+import { and, asc, eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { uuidv7 } from "uuidv7";
 import { z } from "zod";
@@ -77,4 +78,14 @@ async function loadModelSnapshot(db: PostgresJsDatabase): Promise<Record<string,
   const models = z.object({ extraction: z.string() }).safeParse(row.models);
   if (!models.success) return null;
   return { slot: "extraction", provider: row.name, model: models.data.extraction };
+}
+
+export async function deleteResolutionHistory(
+  tx: MemoryTransaction,
+  projectId: string,
+  beliefId: string,
+) {
+  await tx
+    .delete(resolutionTraces)
+    .where(and(eq(resolutionTraces.projectId, projectId), eq(resolutionTraces.beliefId, beliefId)));
 }
