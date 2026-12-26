@@ -7,6 +7,8 @@ import {
   BeliefParamsSchema,
   ProjectParamsSchema,
   CorrectBodySchema,
+  HardDeleteQuerySchema,
+  HardDeleteBodySchema,
   BeliefDetailSchema,
   BeliefVersionSchema,
   BeliefStatusResultSchema,
@@ -124,6 +126,31 @@ export function registerMemoryPaths(registry: OpenAPIRegistry) {
       409: error("Belief deleted; restore it before correction."),
       413: error("Request body exceeds the server limit."),
       415: error("Unsupported request content type."),
+    },
+  });
+  registry.registerPath({
+    method: "delete",
+    path: base,
+    operationId: "hardDeleteBelief",
+    tags: ["Memory"],
+    summary: "Permanently delete one belief and its versions and vectors",
+    description:
+      'Requires an authenticated database-backed server, hard=true and a JSON body containing only {"confirm":true}. Clients and proxies must preserve the DELETE body. No soft-delete fallback. Applies to any status. Commits retirement markers, resolution and vector cleanup, profile invalidation and audit atomically. Original messages, immutable Observations, prior answers and backups remain. Repeating a committed deletion returns 404. No model calls.',
+    request: {
+      params: BeliefParamsSchema,
+      query: HardDeleteQuerySchema,
+      body: {
+        required: true,
+        content: {
+          "application/json": { schema: HardDeleteBodySchema, example: { confirm: true } },
+        },
+      },
+    },
+    responses: {
+      ...scoped,
+      204: { description: "Deletion committed. No response body.", headers },
+      413: error("Request body exceeds the server limit."),
+      415: error("Confirmation requires application/json."),
     },
   });
   for (const [action, from, to] of [

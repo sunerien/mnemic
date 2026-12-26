@@ -11,7 +11,7 @@ import { deleteBeliefEmbeddings } from "../retrieval/embed.js";
 const id = z.string().uuid().toLowerCase();
 const scope = z.object({ projectId: id, beliefId: id, confirm: z.literal(true) }).strict();
 
-/** Internal only. Authentication and explicit operator consent belong at the future HTTP boundary. */
+/** The caller authenticates the operator. Enforce explicit confirmation again at the transaction boundary. */
 export async function hardDeleteBelief(
   db: PostgresJsDatabase,
   input: unknown,
