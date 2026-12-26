@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { uuidv7 } from "uuidv7";
+import { providerConfigs } from "../src/db/schema.js";
+import type { ResolutionTraceRecord } from "../src/resolver/types.js";
+import { decideRelation } from "../src/resolver/policies.js";
+import { DbResolutionTraceWriter } from "../src/resolver/trace-writer.js";
 import { encrypt } from "../src/providers/crypto.js";
 import { ingestCandidate } from "../src/ingest/ingest.js";
 import type { CandidateWithAuthority } from "../src/extraction/authority.js";
@@ -12,10 +16,7 @@ describe("resolution_traces 落库（#18，决策 11）", () => {
   let projectId: string;
 
   beforeAll(async () => {
-    t = await setupTestDb();
-    // model_snapshot 读取全局 provider_configs（与 project 无关）：
-    // 本文件需要"无配置 → null"的干净起点，全表清空（singleFork 串行，其他文件 beforeAll 会自建其所需行）
-    await t.sql`delete from provider_configs`;
+    t = await setupTestDb({ isolated: true });
     projectId = uuidv7();
     await t.sql`insert into projects (id, name) values (${projectId}, 'trace-persist')`;
   }, 180_000);
@@ -119,13 +120,162 @@ describe("resolution_traces 落库（#18，决策 11）", () => {
     }
   });
 
+  const marker = "private-memory-value";
+
+  it.each([
+    ["strengthen", marker, "ASSERT", "2026-09-01"],
+    ["extend", marker + "-more", "ASSERT", "2026-09-02"],
+    ["weaken", "replacement", "UPDATE", "2026-08-01"],
+    ["supersede", "replacement", "UPDATE", "2026-09-02"],
+    ["ignore", "replacement", "ASSERT", "2026-09-02"],
+    ["retract", marker, "RETRACT", "2026-09-02"],
+  ] as const)(
+    "persists only the original %s decision despite nested extras",
+    async (action, value, intent, date) => {
+      const subject = uuidv7();
+      const first = await ingestCandidate(
+        t.db,
+        projectId,
+        mkCandidate({ subject, value: marker }),
+        await mkMessage(),
+      );
+      const writer = new DbResolutionTraceWriter(t.db);
+      let original: unknown;
+      await ingestCandidate(
+        t.db,
+        projectId,
+        mkCandidate({
+          subject,
+          value,
+          assertion_intent: intent,
+          valid_time: date,
+        }),
+        await mkMessage(),
+        {
+          traceWriter: {
+            async write(record) {
+              original = structuredClone(record.policies);
+              // Simulate a future producer accidentally attaching source text at any depth.
+              const polluted = JSON.parse(
+                JSON.stringify(record.policies, (_key, item) =>
+                  item && typeof item === "object" ? { ...item, evidence: marker } : item,
+                ),
+              );
+              await writer.write({ ...record, policies: polluted });
+            },
+          },
+        },
+      );
+      const rows = await t.sql`select * from resolution_traces where belief_id = ${first.beliefId}`;
+      expect(rows).toHaveLength(1);
+      const row = rows[0]!;
+      expect(row.relation ?? row.policies.intent.action).toBe(action);
+      expect(row.policies).toEqual(original);
+      expect(JSON.stringify(row)).not.toContain(marker);
+    },
+  );
+
+  async function writePolicy(
+    policies: Record<string, unknown>,
+    afterDispatch?: (record: ResolutionTraceRecord) => void,
+  ) {
+    const first = await ingestCandidate(
+      t.db,
+      projectId,
+      mkCandidate({ subject: uuidv7() }),
+      await mkMessage(),
+    );
+    if (!first.beliefId || !first.observationId) throw Error("missing fixture");
+    const record: ResolutionTraceRecord = {
+      projectId,
+      beliefId: first.beliefId,
+      observationId: first.observationId,
+      previousVersionId: null,
+      resultVersionId: null,
+      relation: null,
+      confidenceBefore: null,
+      confidenceAfter: null,
+      resolverVersion: "0.2.0",
+      policies,
+    };
+    const pending = new DbResolutionTraceWriter(t.db).write(record);
+    afterDispatch?.(record);
+    await pending;
+    const rows = await t.sql`select * from resolution_traces where belief_id = ${first.beliefId}`;
+    expect(rows).toHaveLength(1);
+    return rows[0]!;
+  }
+
+  it("copies decisions before the provider lookup yields", async () => {
+    const intent = { action: "ignore", intent: "ASSERT" };
+    const row = await writePolicy({ intent }, () => {
+      intent.intent = "UPDATE";
+    });
+    expect(row.policies).toEqual({ intent: { action: "ignore", intent: "ASSERT" } });
+  });
+
+  it("captures the resolver version before the provider lookup yields", async () => {
+    const row = await writePolicy({}, (record) => {
+      record.resolverVersion = marker;
+    });
+    expect(row.resolver_version).toBe("0.2.0");
+  });
+
+  const { detail } = decideRelation({
+    incomingAuthority: 60,
+    currentAuthority: 60,
+    currentValidFrom: new Date(0),
+    incomingValidFrom: new Date(1),
+    currentValidTo: null,
+    valueRelation: "conflict",
+  });
+  const proceed = { action: "proceed" };
+  it.each([
+    { intent: { action: "ignore", intent: marker } },
+    { intent: { action: "retract", intent: { value: marker } } },
+    { intent: { action: marker } },
+    { intent: proceed, detail: { ...detail, reason: marker } },
+    { intent: proceed, detail: { ...detail, authority: { ...detail.authority, verdict: marker } } },
+    {
+      intent: proceed,
+      detail: { ...detail, temporal: { ...detail.temporal, currentValidFrom: marker } },
+    },
+    { intent: proceed, detail: { ...detail, conflict: { valueRelation: marker } } },
+  ])("drops malformed policy data without dropping the trace %#", async (policies) => {
+    const row = await writePolicy(policies);
+    expect(row.policies).toEqual({});
+    expect(JSON.stringify(row)).not.toContain(marker);
+  });
+
+  it("never copies structured extraction model data or substitutes another provider", async () => {
+    const ids = [uuidv7(), uuidv7()];
+    try {
+      await t.db.insert(providerConfigs).values(
+        ids.map((id, index) => ({
+          id,
+          name: id,
+          protocol: "openai-compatible" as const,
+          baseUrl: "https://example.invalid",
+          apiKeyEncrypted: encrypt("sk-fake", TEST_MASTER_KEY),
+          createdAt: new Date(2020, 0, index + 1),
+          models: { extraction: index === 0 ? { value: marker } : "other-model" },
+        })),
+      );
+      const row = await writePolicy({});
+      expect(row.model_snapshot).toBeNull();
+      expect(JSON.stringify(row)).not.toContain(marker);
+    } finally {
+      await t.sql`delete from provider_configs where id in ${t.sql(ids)}`;
+    }
+  });
+
   it("model_snapshot：配置 extraction 槽位后含 provider+model；未配置时为 null", async () => {
     // 未配置 → null（前面的用例均未配置 provider，抽查一条）
     const before = await t.sql`select model_snapshot from resolution_traces
       where project_id = ${projectId} order by created_at limit 1`;
     expect(before[0]!.model_snapshot).toBeNull();
     // 配置 extraction 槽位 → 快照含 provider 与 model
-    await t.db.insert((await import("../src/db/schema.js")).providerConfigs).values({
+    await t.db.insert(providerConfigs).values({
       id: uuidv7(),
       name: `trace-test-${uuidv7().slice(0, 8)}`,
       protocol: "openai-compatible",

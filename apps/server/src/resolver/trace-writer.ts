@@ -2,10 +2,40 @@ import { createFeatureFlagSnapshot } from "@mnemic/shared/flags";
 import { asc } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { uuidv7 } from "uuidv7";
-import { providerConfigs, resolutionTraces } from "../db/schema.js";
-import type { ModelSlots } from "../providers/repository.js";
+import { z } from "zod";
+import { assertionIntentEnum, providerConfigs, resolutionTraces } from "../db/schema.js";
 import { selectSlotProvider } from "../providers/selection.js";
+import type { PolicyOutcome } from "./policies.js";
 import type { ResolutionTraceRecord, ResolutionTraceWriter } from "./types.js";
+
+// #11: Zod projects a fresh object at every level. Only keep timestamps in the
+// exact form produced by decideRelation, including extended ISO years.
+const decisionTime = z.string().refine((value) => new Date(value).toJSON() === value);
+const decisionDetail = z.object({
+  authority: z.object({
+    incoming: z.number().int(),
+    current: z.number().int(),
+    verdict: z.enum(["higher", "lower", "equal"]),
+  }),
+  temporal: z.object({
+    incomingValidFrom: decisionTime,
+    currentValidFrom: decisionTime,
+    late: z.boolean(),
+    currentClosed: z.boolean(),
+  }),
+  conflict: z.object({ valueRelation: z.enum(["equal", "extend", "conflict"]) }),
+  reason: z.enum(["authority", "temporal", "late_evidence", "equivalent", "contained"]).nullable(),
+}) satisfies z.ZodType<PolicyOutcome["detail"]>;
+
+const policyDecision = z.union([
+  z.object({ intent: z.object({ action: z.literal("proceed") }), detail: decisionDetail }),
+  z.object({
+    intent: z.object({
+      action: z.enum(["ignore", "retract"]),
+      intent: z.enum(assertionIntentEnum.enumValues),
+    }),
+  }),
+]);
 
 /**
  * resolution_traces 落库 writer（#18）。
@@ -26,10 +56,12 @@ export class DbResolutionTraceWriter implements ResolutionTraceWriter {
       relation: record.relation,
       confidenceBefore: record.confidenceBefore === null ? null : String(record.confidenceBefore),
       confidenceAfter: record.confidenceAfter === null ? null : String(record.confidenceAfter),
-      policies: record.policies,
+      // Project before awaiting provider selection. Keep the trace and its IDs
+      // even when the supplied decision cannot be represented safely.
+      policies: policyDecision.safeParse(record.policies).data ?? {},
       flagsSnapshot: record.flagsSnapshot ? createFeatureFlagSnapshot(record.flagsSnapshot) : null,
-      modelSnapshot: await loadModelSnapshot(this.db),
       resolverVersion: record.resolverVersion,
+      modelSnapshot: await loadModelSnapshot(this.db),
     });
   }
 }
@@ -42,5 +74,7 @@ async function loadModelSnapshot(db: PostgresJsDatabase): Promise<Record<string,
     .orderBy(asc(providerConfigs.createdAt), asc(providerConfigs.id));
   const row = selectSlotProvider(rows, "extraction");
   if (!row) return null;
-  return { slot: "extraction", provider: row.name, model: (row.models as ModelSlots).extraction };
+  const models = z.object({ extraction: z.string() }).safeParse(row.models);
+  if (!models.success) return null;
+  return { slot: "extraction", provider: row.name, model: models.data.extraction };
 }
