@@ -87,6 +87,15 @@ export class ApprovalController {
   get busy() {
     return this.active;
   }
+  /** Invalidate an in-flight tool across cancel, disposal, mode or session changes. */
+  captureScope(projectId: string, conversationId: string) {
+    const epoch = this.epoch;
+    return () =>
+      !this.closed &&
+      this.epoch === epoch &&
+      projectId === this.ctx.project_id &&
+      conversationId === this.ctx.session_id;
+  }
   get auditFailed() {
     return this.auditFailure;
   }
@@ -160,10 +169,10 @@ export class ApprovalController {
     const grants = (await this.list()).map((row) => row.grant);
     return evaluateApproval({ ...this.ctx, grants }, operation);
   }
-  request(input: unknown): Promise<ApprovalResult> {
+  request(input: unknown, requestId: string = randomUUID()): Promise<ApprovalResult> {
     const parsed = ApprovalOperationSchema.safeParse(input);
     // Own one immutable snapshot before the first await, not the caller's mutable object.
-    const task = this.auditedRequest(parsed.success ? Object.freeze(parsed.data) : null);
+    const task = this.auditedRequest(parsed.success ? Object.freeze(parsed.data) : null, requestId);
     this.requests.add(task);
     void task.then(
       () => this.requests.delete(task),
@@ -179,7 +188,10 @@ export class ApprovalController {
       this.sessionGrants = this.sessionGrants.filter((row) => row.id !== grant.id);
     else await this.store.remove(grant.id);
   }
-  private async auditedRequest(input: ApprovalOperation | null): Promise<ApprovalResult> {
+  private async auditedRequest(
+    input: ApprovalOperation | null,
+    requestId: string,
+  ): Promise<ApprovalResult> {
     const ctx = { ...this.ctx },
       epoch = this.epoch,
       owns = !this.closed && !this.active;
@@ -198,7 +210,7 @@ export class ApprovalController {
       const digest = (value: string) => createHash("sha256").update(value).digest("hex");
       const event = ApprovalAuditEventSchema.parse({
         event_id: randomUUID(),
-        request_id: randomUUID(),
+        request_id: requestId,
         project_id: ctx.project_id,
         session_id: ctx.session_id,
         mode: ctx.mode,

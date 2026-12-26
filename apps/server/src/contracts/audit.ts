@@ -1,7 +1,13 @@
 import { z } from "zod";
 import { UsageTimeSchema } from "@mnemic/shared/usage";
 import { ApprovalAuditEventSchema } from "@mnemic/shared/approval-audit";
-import { PlatformEventSchema, RedactionEventSchema, publicAuditRow } from "../audit/events.js";
+import {
+  PlatformEventSchema,
+  RedactionEventSchema,
+  publicAuditRow,
+  ToolActions,
+  ToolMetaSchema,
+} from "../audit/events.js";
 
 /** Existing strict input rules, shared with route and generator. */
 const uuid = z.string().uuid().toLowerCase();
@@ -32,6 +38,7 @@ export const AuditQuerySchema = z
         "approval.file.delete",
         "approval.shell",
         "approval.invalid",
+        ...ToolActions,
       ])
       .optional(),
     target: z
@@ -56,6 +63,16 @@ const time = z.string().datetime({ offset: true });
 const envelope = { id, ts: time };
 const exposed = { ...envelope, metadata_omitted: z.literal(false) };
 const platform = PlatformEventSchema.innerType().options.map((event) => event.extend(exposed));
+const tool = z
+  .object({
+    ...exposed,
+    actor: z.literal("cli"),
+    action: z.enum(ToolActions),
+    target: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    decision: ToolMetaSchema.shape.result_status,
+    meta: ToolMetaSchema,
+  })
+  .strict();
 const approval = ApprovalAuditEventSchema.innerType();
 const actions: [string, ...string[]] = [
   "approval.invalid",
@@ -89,7 +106,7 @@ const omitted = z
 /** Derive field shapes from existing writers; reuse projection for runtime consistency checks.
  * Only response contracts/tests consume this schema, never a new production serializer. */
 export const AuditLogItemSchema = z
-  .union([omitted, RedactionEventSchema.extend(exposed), cli, ...platform])
+  .union([omitted, RedactionEventSchema.extend(exposed), cli, tool, ...platform])
   .superRefine((row, ctx) => {
     if (!row.metadata_omitted && publicAuditRow(row).metadata_omitted)
       ctx.addIssue({ code: "custom", message: "审计响应元数据不一致" });

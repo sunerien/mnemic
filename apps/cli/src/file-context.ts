@@ -2,7 +2,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { isAbsolute, join, parse, posix, relative, sep } from "node:path";
 import { ApprovalPathSchema } from "@mnemic/shared/approval";
-import { isBlockedProjectPath as blocked } from "@mnemic/shared/file-context";
+import { isBlockedProjectPath } from "@mnemic/shared/file-context";
 import {
   FileReferenceError,
   normalizeReferencePath,
@@ -71,8 +71,15 @@ async function projectRoot(input: string): Promise<string> {
   }
 }
 
+function blocked(path: string) {
+  return (
+    isBlockedProjectPath(path) ||
+    path.split("/").some((part) => part.toLowerCase() === ".mnemic-approvals")
+  );
+}
 /** Recheck every component below the canonical root; no symlink expansion below that root. */
 async function inspect(root: string, path: string): Promise<{ absolute: string; info: Stats }> {
+  if (normalizeReferencePath(path) !== path) throw new FileReferenceError("invalid_path");
   if (blocked(path)) throw new FileReferenceError("blocked_path");
   let absolute = root;
   let info = await lstat(absolute);
@@ -88,7 +95,7 @@ async function inspect(root: string, path: string): Promise<{ absolute: string; 
   return { absolute, info };
 }
 
-async function readText(root: string, path: string): Promise<ReferencedFile> {
+export async function readText(root: string, path: string): Promise<ReferencedFile> {
   const before = await inspect(root, path);
   if (!before.info.isFile()) throw new FileReferenceError("not_regular");
   const handle = await open(
@@ -134,7 +141,7 @@ async function readText(root: string, path: string): Promise<ReferencedFile> {
   }
 }
 
-async function listDirectory(root: string, path: string): Promise<string[]> {
+export async function listDirectory(root: string, path: string): Promise<string[]> {
   const before = await inspect(root, path);
   if (!before.info.isDirectory()) throw new FileReferenceError("not_regular");
   const directory = await opendir(before.absolute);

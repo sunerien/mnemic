@@ -1,5 +1,6 @@
 import type { FeatureFlagSnapshot } from "./flags.js";
 import type { ProjectProfile, ProfileHistory } from "./profile.js";
+import type { ToolEvent } from "./tool-event.js";
 /** 类型化 API client（#8）：Web 记忆中心经 packages/shared 调 server API。
  *  - 键名与 server 响应保持一致：读路由为 snake_case，resolutions 为 drizzle 直出的 camelCase。
  *  - 错误统一转 ApiError：problem+json → 结构化字段；非 problem 体 → status + 原始文本。
@@ -205,6 +206,8 @@ export function createApiClient(options: ApiClientOptions) {
       request<UsageExportPage>(
         `/projects/${projectId}/usage/export${toQuery({ ...query, format: "json" })}`,
       ),
+    recordToolEvent: (projectId: string, event: ToolEvent) =>
+      post<ToolEvent>(`/projects/${projectId}/tool-events`, event, 5000),
     recordApproval: (projectId: string, event: ApprovalAuditEvent) =>
       post<ApprovalAuditRecord>(`/projects/${projectId}/approvals`, event, 5000),
     listApprovalAudits: (projectId: string, params: Partial<ApprovalAuditQuery> = {}) =>

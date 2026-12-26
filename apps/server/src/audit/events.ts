@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ToolEventSchema, type ToolEvent } from "@mnemic/shared";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { FeatureFlagsSchema } from "@mnemic/shared/flags";
 import { ApprovalAuditEventSchema } from "@mnemic/shared/approval-audit";
@@ -229,6 +230,21 @@ export const RedactionEventSchema = z
       .strict(),
   })
   .strict();
+export const ToolMetaSchema = ToolEventSchema.extend({
+  client_reported: z.literal(true),
+  version: z.literal(1),
+});
+export const ToolActions = ["tool.read_file", "tool.write_file", "tool.list_dir"] as const;
+export function toolAuditRow(event: ToolEvent) {
+  return {
+    id: event.event_id,
+    actor: "cli",
+    action: "tool." + event.tool_name,
+    target: "sha256:" + event.target_path_hash,
+    decision: event.result_status,
+    meta: { ...event, client_reported: true, version: 1 },
+  };
+}
 export function publicAuditRow(row: {
   id: string;
   ts: string;
@@ -251,6 +267,17 @@ export function publicAuditRow(row: {
   const redaction = RedactionEventSchema.safeParse(raw);
   if (redaction.success) return { ...envelope, ...redaction.data, metadata_omitted: false };
   if (row.actor === "cli" && row.meta && typeof row.meta === "object" && !Array.isArray(row.meta)) {
+    const tool = ToolMetaSchema.safeParse(row.meta);
+    if (tool.success) {
+      const expected = toolAuditRow(tool.data);
+      if (
+        row.id === expected.id &&
+        row.action === expected.action &&
+        row.decision === expected.decision &&
+        row.target === expected.target
+      )
+        return { ...envelope, ...expected, metadata_omitted: false };
+    }
     const { client_reported, version, ...value } = row.meta as Record<string, unknown>;
     const parsed = ApprovalAuditEventSchema.safeParse(value);
     if (parsed.success) {

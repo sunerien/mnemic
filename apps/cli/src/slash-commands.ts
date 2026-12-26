@@ -9,6 +9,7 @@ import { ProviderPatchSchema, type ProviderPatch } from "@mnemic/shared/manageme
 import { ApprovalModeSchema } from "@mnemic/shared/approval";
 import { ApprovalAuditQuerySchema, type ApprovalAuditQuery } from "@mnemic/shared/approval-audit";
 import { UsageQuerySchema, type UsageQuery } from "@mnemic/shared/usage";
+import { FileToolName } from "@mnemic/shared";
 
 /** 只注册已经实现的命令；解析、帮助与补全共用，不从网络或历史加载命令。 */
 export const SLASH_COMMANDS = [
@@ -58,6 +59,11 @@ export const SLASH_COMMANDS = [
     usage: "/usage [--current] [--from ISO --to ISO] [--group-by day|model|purpose|conversation]",
     description: "读取当前项目或物理会话的用量与估价；不调用模型",
   },
+  {
+    name: "tool",
+    usage: "/tool [read_file|list_dir|write_file JSON]",
+    description: "本机文件操作，参数为相对路径 path，写入另需 content。工具结果不发送给模型。",
+  },
 ] as const;
 
 type CommandName = (typeof SLASH_COMMANDS)[number]["name"];
@@ -76,11 +82,20 @@ type ChatInput =
       kind: "command";
       name: Exclude<
         CommandName,
-        "resume" | "memory" | "forget" | "recall" | "status" | "config" | "permissions" | "usage"
+        | "resume"
+        | "memory"
+        | "forget"
+        | "recall"
+        | "status"
+        | "config"
+        | "permissions"
+        | "usage"
+        | "tool"
       >;
     }
   | { kind: "command"; name: "resume"; argument: string }
   | MemoryCommand
+  | { kind: "command"; name: "tool"; tool: string | null; input: unknown }
   | ManagementCommand
   | UsageCommand
   | { kind: "command"; name: "recall"; query: string }
@@ -97,6 +112,21 @@ export function parseChatInput(text: string): ChatInput {
   const [token, ...args] = trimmed.split(/\s+/);
   const command = SLASH_COMMANDS.find((entry) => `/${entry.name}` === token);
   if (!command) return { kind: "error", message: "未知斜杠命令；输入 /help 查看已支持命令。" };
+  if (command.name === "tool") {
+    if (!args.length) return { kind: "command", name: "tool", tool: null, input: null };
+    const match = /^\/tool\s+(\S+)\s+([\s\S]+)$/u.exec(trimmed);
+    try {
+      if (!match || trimmed.length > 131072) throw Error();
+      return {
+        kind: "command",
+        name: "tool",
+        tool: FileToolName.parse(match[1]),
+        input: JSON.parse(match[2]!),
+      };
+    } catch {
+      return { kind: "error", message: `用法：${command.usage}` };
+    }
+  }
   if (command.name === "usage") {
     try {
       const parsed = parseArgs({

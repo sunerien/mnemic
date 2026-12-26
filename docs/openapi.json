@@ -2260,6 +2260,67 @@
                 {
                   "type": "object",
                   "properties": {
+                    "id": { "type": "string", "format": "uuid" },
+                    "ts": { "type": "string", "format": "date-time" },
+                    "metadata_omitted": { "type": "boolean", "enum": [false] },
+                    "actor": { "type": "string", "enum": ["cli"] },
+                    "action": {
+                      "type": "string",
+                      "enum": ["tool.read_file", "tool.write_file", "tool.list_dir"]
+                    },
+                    "target": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+                    "decision": {
+                      "type": "string",
+                      "enum": ["started", "succeeded", "failed", "denied"]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "event_id": { "type": "string", "format": "uuid" },
+                        "call_id": { "type": "string", "format": "uuid" },
+                        "project_id": { "type": "string", "format": "uuid" },
+                        "conversation_id": { "type": "string", "format": "uuid" },
+                        "tool_name": {
+                          "type": "string",
+                          "enum": ["read_file", "write_file", "list_dir"]
+                        },
+                        "target_path_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                        "result_status": {
+                          "type": "string",
+                          "enum": ["started", "succeeded", "failed", "denied"]
+                        },
+                        "client_reported": { "type": "boolean", "enum": [true] },
+                        "version": { "type": "number", "enum": [1] }
+                      },
+                      "required": [
+                        "event_id",
+                        "call_id",
+                        "project_id",
+                        "conversation_id",
+                        "tool_name",
+                        "target_path_hash",
+                        "result_status",
+                        "client_reported",
+                        "version"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "ts",
+                    "metadata_omitted",
+                    "actor",
+                    "action",
+                    "target",
+                    "decision",
+                    "meta"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
                     "actor": { "type": "string", "enum": ["server"] },
                     "action": { "type": "string", "enum": ["provider.reranker.create"] },
                     "target": { "type": "string", "format": "uuid" },
@@ -2752,6 +2813,31 @@
           "next_after": { "type": "string", "nullable": true, "format": "uuid" }
         },
         "required": ["from", "to", "limit", "items", "next_after"],
+        "additionalProperties": false
+      },
+      "ToolEvent": {
+        "type": "object",
+        "properties": {
+          "event_id": { "type": "string", "format": "uuid" },
+          "call_id": { "type": "string", "format": "uuid" },
+          "project_id": { "type": "string", "format": "uuid" },
+          "conversation_id": { "type": "string", "format": "uuid" },
+          "tool_name": { "type": "string", "enum": ["read_file", "write_file", "list_dir"] },
+          "target_path_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "result_status": {
+            "type": "string",
+            "enum": ["started", "succeeded", "failed", "denied"]
+          }
+        },
+        "required": [
+          "event_id",
+          "call_id",
+          "project_id",
+          "conversation_id",
+          "tool_name",
+          "target_path_hash",
+          "result_status"
+        ],
         "additionalProperties": false
       },
       "ChatMessageInput": {
@@ -6887,12 +6973,140 @@
         }
       }
     },
+    "/projects/{projectId}/tool-events": {
+      "post": {
+        "tags": ["Audit"],
+        "operationId": "recordToolEvent",
+        "summary": "Record a local CLI file tool event",
+        "description": "Authenticated DB-backed instances only. Conversation and project must match. The CLI reports started before execution, then succeeded or failed. Denials can be reported directly. The target is the SHA-256 digest of the UTF-8 path. Records are client reports, not authorization or instructions for the server. No tool execution or model calls. Query parameters are ignored.",
+        "parameters": [
+          {
+            "schema": { "type": "string", "format": "uuid" },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/ToolEvent" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Identical event already recorded.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ToolEvent" } }
+            }
+          },
+          "201": {
+            "description": "New event recorded.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ToolEvent" } }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON, invalid project ID or event.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator token required.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation unavailable in this project.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting event ID.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "413": {
+            "description": "Request too large.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Retry-After": {
+                "schema": { "type": "string", "pattern": "^[1-9]\\d*$" },
+                "required": true
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/audit-log": {
       "get": {
         "operationId": "readPlatformAuditLog",
         "tags": ["Audit"],
         "summary": "Read safe projections of global operator audit history",
-        "description": "Requires DB, not master key; route absent without DB. Global Bearer operator authorization, not per-project membership. Strict query, unknown/duplicate scalar fields rejected. UUID filters normalize lowercase; actor/action/target are allowlisted forms. project_id only compares meta.project_id as a string; it does not check project existence or include global events without that metadata (such as Provider/flags events). This is a filter, never an access boundary. Defaults: to=server now, from=to minus30 days; half-open [from,to), positive span at most366 days. Filter dates require UTC years0001-9999 and at most millisecond precision; those refinements are runtime checks. limit default50, 1..200; digit strings accepted, fractions/exponents/blanks rejected. Keyset order (ts,id), cursor must exist inside the same filters/window or404. Cursor timestamp read as PG raw text preserves microseconds; output ts also has microseconds. Reuse resolved from/to across pages; each page is a separate query, not a frozen snapshot. Unknown/corrupt/oversized (>65536 UTF8 bytes of meta::text) or envelope-inconsistent rows remain opaque history positions: id/ts retained, actor/action/target/decision/meta all null, metadata_omitted=true. Actor/action/decision >64 bytes or target >128 bytes are similarly suppressed before projection. Opaque rows still count toward limit and can serve as cursors. Known metadata is projected through existing strict schemas: platform events, gate redaction summaries and client-reported approval events. Cross-field consistency uses runtime projection and is not fully encoded by OpenAPI. This differs from the project approval endpoint, which fails the whole page for selected incompatible rows. No new audit write, permission mutation, Provider resolution or model invocation. Client reports and prepared receipts are not execution/delivery proof. Route hook sets no-store after root auth/rate admission; earlier errors obey their own rules. Ordinary CORS applies. Not a backup or proof that all real-world actions were recorded.",
+        "description": "Requires DB, not master key; route absent without DB. Global Bearer operator authorization, not per-project membership. Strict query, unknown/duplicate scalar fields rejected. UUID filters normalize lowercase; actor/action/target are allowlisted forms. project_id only compares meta.project_id as a string; it does not check project existence or include global events without that metadata (such as Provider/flags events). This is a filter, never an access boundary. Defaults: to=server now, from=to minus30 days; half-open [from,to), positive span at most366 days. Filter dates require UTC years0001-9999 and at most millisecond precision; those refinements are runtime checks. limit default50, 1..200; digit strings accepted, fractions/exponents/blanks rejected. Keyset order (ts,id), cursor must exist inside the same filters/window or404. Cursor timestamp read as PG raw text preserves microseconds; output ts also has microseconds. Reuse resolved from/to across pages; each page is a separate query, not a frozen snapshot. Unknown/corrupt/oversized (>65536 UTF8 bytes of meta::text) or envelope-inconsistent rows remain opaque history positions: id/ts retained, actor/action/target/decision/meta all null, metadata_omitted=true. Actor/action/decision >64 bytes or target >128 bytes are similarly suppressed before projection. Opaque rows still count toward limit and can serve as cursors. Known metadata is projected through existing strict schemas: platform events, gate redaction summaries and client-reported approval and file tool events. Cross-field consistency uses runtime projection and is not fully encoded by OpenAPI. This differs from the project approval endpoint, which fails the whole page for selected incompatible rows. No new audit write, permission mutation, Provider resolution or model invocation. Client reports and prepared receipts are not execution/delivery proof. Route hook sets no-store after root auth/rate admission; earlier errors obey their own rules. Ordinary CORS applies. Not a backup or proof that all real-world actions were recorded.",
         "parameters": [
           {
             "schema": { "type": "string", "format": "date-time" },
@@ -6948,7 +7162,10 @@
                 "approval.file.overwrite",
                 "approval.file.delete",
                 "approval.shell",
-                "approval.invalid"
+                "approval.invalid",
+                "tool.read_file",
+                "tool.write_file",
+                "tool.list_dir"
               ]
             },
             "required": false,

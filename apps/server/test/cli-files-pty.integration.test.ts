@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,6 +136,7 @@ it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Eviden
     {
       env: {
         PATH: process.env.PATH,
+        HOME: root,
         TERM: "xterm-256color",
         NO_COLOR: "1",
         MNEMIC_AUTH_TOKEN: token,
@@ -153,10 +154,31 @@ it("real PTY Tab, retained invalid draft, truncation, directory, HTTP and Eviden
   const result = JSON.parse(stdout) as { exit_code: number; transcript: string };
   expect(result.exit_code).toBe(0);
   expect(calls).toBe(1);
+  expect(await readFile(join(root, "local.txt"), "utf8")).toBe("LOCAL_ONLY_TOOL");
+  const events = await t.sql`select actor,action,target,decision,meta from audit_log
+    where meta->>'project_id'=${project} and (action like 'tool.%' or action like 'approval.%') order by ts,id`;
+  const tools = events.filter((row) => row.action.startsWith("tool."));
+  expect(tools.map((row) => [row.action, row.decision])).toEqual([
+    ["tool.write_file", "denied"],
+    ["tool.write_file", "started"],
+    ["tool.write_file", "succeeded"],
+    ["tool.read_file", "started"],
+    ["tool.read_file", "succeeded"],
+    ["tool.list_dir", "started"],
+    ["tool.list_dir", "succeeded"],
+  ]);
+  const approvals = events.filter((row) => row.action.startsWith("approval."));
+  expect(approvals.map((row) => row.meta.request_id)).toEqual([
+    tools[0]!.meta.call_id,
+    tools[2]!.meta.call_id,
+  ]);
+  expect(approvals[1]!.target).toBe(tools[2]!.target);
+  expect(JSON.stringify(events)).not.toMatch(/local\.txt|LOCAL_ONLY_TOOL|NEVER_WRITTEN/);
   await waitForChatJobs();
   const rows =
     await t.sql`select m.*,c.ended_at from messages m join conversations c on c.id=m.conversation_id where c.project_id=${project} order by m.id`;
   expect(rows).toHaveLength(6);
+  expect(JSON.stringify(rows) + prompts.join("\n")).not.toMatch(/LOCAL_ONLY_TOOL|NEVER_WRITTEN/);
   expect(rows.some((row) => row.raw_text === "@missing")).toBe(false);
   expect(rows.every((row) => row.ended_at !== null)).toBe(true);
   const files = rows.filter((row) => row.attachment);

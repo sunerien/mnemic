@@ -30,6 +30,7 @@ import { registerManagementRoutes } from "./providers/management-routes.js";
 import { registerBearerAuth } from "./auth.js";
 import { resolveAuthToken } from "./config.js";
 import { registerApprovalAuditRoutes } from "./approval/routes.js";
+import { registerToolEvents } from "./audit/tool-events.js";
 import { registerFeatureFlagRoutes } from "./flags/routes.js";
 import { registerUsageRoutes } from "./usage/routes.js";
 import type { UsagePricing } from "./usage/pricing.js";
@@ -284,6 +285,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     });
     registerUsageRoutes(app, options.db, options.usagePricing);
     registerApprovalAuditRoutes(app, options.db);
+    if (authToken !== undefined) registerToolEvents(app, options.db, debugTrace);
     registerManagementRoutes(app, options.db);
     registerGateRoutes(app, options.db, debugTrace);
     registerBeliefRoutes(app, options.db, debugTrace);
