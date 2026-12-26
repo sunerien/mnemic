@@ -1249,8 +1249,9 @@ jq -e --arg group fit '
 
 Allocate a fresh `maxModelCalls` to each group before running either one.
 Reranking requires a cap even at planning time. Check both plans against
-the combined budget and keep the reports separate. A group may still
-lack the observations needed to score all six metrics.
+the combined budget. Grade the runs separately, then
+[verify both reports against the saved split](#verify-both-reports-against-the-saved-split).
+A group may still lack the observations needed to score all six metrics.
 
 Without the switch, the planner ignores tokenizer settings. Unknown or
 repeated arguments, or an invalid binding in split mode, produce
@@ -1538,6 +1539,48 @@ The offline checks cannot authenticate the original run, verify database
 contents or establish that all writes were graded. Each command accepts
 up to 8 MiB of UTF-8 JSON on stdin. Invalid input produces only
 `INVALID_MEMORY_BENCHMARK_REVIEW` or `INVALID_MEMORY_BENCHMARK_BUNDLE`.
+
+### Verify both reports against the saved split
+
+Use this check when `eval:benchmark-plan --split-context` produced two
+nonempty groups. Keep the original `split.json` and the same local
+`MNEMIC_EVAL_TOKENIZER_JSON` binding. For a single group, use
+[`eval:benchmark-report`](#generate-one-benchmark-report) directly.
+
+Pass three compact JSON lines in order. Start with the plan, then the
+fitting and overflowing **graded submissions**. Each submission is the
+input to the single-run report command. For measured runs:
+
+```sh
+jq -cs '.[0] + {review: .[1]}' fit/measured.json fit/review.json > fit.json
+jq -cs '.[0] + {review: .[1]}' overflow/measured.json overflow/review.json > overflow.json
+jq -c . split.json fit.json overflow.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-split-report > split-report.json
+jq '{modelCalls, fit: .fit.scale, overflow: .overflow.scale}' split-report.json
+```
+
+The command rebuilds the plan offline and checks the full-context input
+count at every frozen cutoff, including prompts exactly at the budget.
+Each submission must cover exactly its planned questions, use the same
+tokenizer fingerprint and framing, and match the planned models, seed,
+budget, retrieval settings and flag overrides. Both runs must agree on
+effective flags and reranker identity and revision. Flag revisions and
+call allocations may differ. Each run needs fresh project and trace IDs.
+
+`fit` and `overflow` retain the two single-run reports, including any
+insufficient-data decisions. They use different comparison rules. There
+is no pooled score or cost. `questionIds` follows dataset order.
+`modelCalls.plannedLimit` is the original single-run cap or null.
+`allocated` and `used` sum the independent caps and recorded calls as
+decimal strings. Both stay null if either submission lacks call accounting.
+A recorded count below the group's planned minimum fails validation.
+A combined allocation above the original cap stays visible for review.
+This offline check cannot enforce spending, authenticate artifacts or
+recount generated memory prompts.
+
+Each line is limited to 8 MiB of UTF-8 JSON. Invalid input, an incompatible
+local tokenizer or extra arguments produce only
+`INVALID_MEMORY_BENCHMARK_SPLIT_REPORT` on stderr, with no partial report.
 
 ### Compare a single benchmark switch
 

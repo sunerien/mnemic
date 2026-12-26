@@ -302,9 +302,37 @@ export function validateMemoryBenchmarkSubmission(input: unknown) {
   };
 }
 
+export function replayRegistry() {
+  return { projects: new Set<string>(), traces: new Set<string>() };
+}
+
+type Replay = ReturnType<typeof validateMemoryBenchmarkSubmission>["draft"]["mnemic"];
+
+export function registerBenchmarkReplay(seen: ReturnType<typeof replayRegistry>, mnemic: Replay) {
+  // Repeated questions within an arm can share a project. Different arms cannot.
+  for (const row of mnemic.rows) {
+    if (
+      seen.projects.has(row.projectId.toLowerCase()) ||
+      seen.traces.has(row.traceId.toLowerCase())
+    )
+      throw Error("REUSED_BENCHMARK_REPLAY");
+  }
+  for (const row of mnemic.rows) {
+    seen.projects.add(row.projectId.toLowerCase());
+    seen.traces.add(row.traceId.toLowerCase());
+  }
+}
+
 export function buildMemoryBenchmarkReport(input: unknown) {
-  const { draft, bundle, metering, mnemicUsageBreakdown } =
-    validateMemoryBenchmarkSubmission(input);
+  return reportFromSubmission(validateMemoryBenchmarkSubmission(input));
+}
+
+export function reportFromSubmission({
+  draft,
+  bundle,
+  metering,
+  mnemicUsageBreakdown,
+}: ReturnType<typeof validateMemoryBenchmarkSubmission>) {
   const prepared = prepareMemoryComparison(bundle);
   return {
     schemaVersion: 1,

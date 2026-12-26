@@ -4,6 +4,8 @@ import { z } from "zod";
 import {
   benchmarkScoreUsage,
   benchmarkSettings,
+  registerBenchmarkReplay,
+  replayRegistry,
   validateMemoryBenchmarkSubmission,
 } from "./memory-benchmark-review.js";
 import {
@@ -22,26 +24,11 @@ const supported = flags.filter(
     flag === "read_time_resolution" || benchmarkFlagOverridesSchema.keyof().safeParse(flag).success,
 );
 
-function replayRegistry() {
-  return { projects: new Set<string>(), traces: new Set<string>() };
-}
-
 function readArm(input: unknown, seen: ReturnType<typeof replayRegistry>) {
   const { draft, bundle, metering, pairs, temporalPairs, mnemicUsageBreakdown } =
     validateMemoryBenchmarkSubmission(input);
   const { mnemic, modelCallBudget } = draft;
-  // Repeated questions within an arm can share a project. Different arms cannot.
-  for (const row of mnemic.rows) {
-    if (
-      seen.projects.has(row.projectId.toLowerCase()) ||
-      seen.traces.has(row.traceId.toLowerCase())
-    )
-      throw Error("REUSED_BENCHMARK_REPLAY");
-  }
-  for (const row of mnemic.rows) {
-    seen.projects.add(row.projectId.toLowerCase());
-    seen.traces.add(row.traceId.toLowerCase());
-  }
+  registerBenchmarkReplay(seen, mnemic);
   const { annotations, totalTokens, estimatedCost } = bundle.runs.find(
     (row) => row.method === "mnemic",
   )!;
