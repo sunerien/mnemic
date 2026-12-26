@@ -4,6 +4,7 @@ import { Ajv } from "ajv";
 import { jsonSchemaBounds } from "./fixtures/oas30-bounds.js";
 import { beforeAll, afterAll, it, expect } from "vitest";
 import { parseDebugLine } from "@mnemic/shared/debug";
+import { ProblemDetailsSchema } from "@mnemic/shared";
 import { buildApp } from "../src/app.js";
 import { AuditLogPageSchema } from "../src/contracts/audit.js";
 import { setupTestDb, type TestDb } from "./db-helper.js";
@@ -86,8 +87,9 @@ it("authenticates before parsing, scopes the conversation and rejects plaintext 
   const e = report();
   const invalid = await send({ ...e, tool_name: "private-fixture", "private-fixture": true });
   expect(invalid.status).toBe(400);
-  const details = await invalid.json();
-  expect(JSON.stringify(details)).not.toContain("private-fixture");
+  const body = await invalid.json();
+  expect(JSON.stringify(body)).not.toContain("private-fixture");
+  const details = ProblemDetailsSchema.parse(body);
   expect(details.errors).toContainEqual(expect.objectContaining({ path: "tool_name" }));
   for (const body of [
     { ...e, content: "private-fixture" },
