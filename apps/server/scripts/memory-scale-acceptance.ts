@@ -44,10 +44,14 @@ function score(method: Row["method"], metrics: Row["metrics"]) {
     denominator *= rate.denominator;
   }
 
-  const mean = missingMetrics.length
-    ? null
-    : { numerator, denominator: denominator * BigInt(metricNames.length) };
-  return { method, mean, missingMetrics, metrics };
+  // Keep all six weights. A missing favorable term spans [0, 1] only for sensitivity.
+  const lower = { numerator, denominator: denominator * BigInt(metricNames.length) };
+  const upper = {
+    numerator: numerator + BigInt(missingMetrics.length) * denominator,
+    denominator: lower.denominator,
+  };
+  const mean = missingMetrics.length ? null : lower;
+  return { method, mean, lower, upper, missingMetrics, metrics };
 }
 
 function percentage(numerator: bigint, denominator: bigint) {
@@ -117,6 +121,55 @@ function methodDiagnostics(
   };
 }
 
+function compareQuality(a: Fraction, b: Fraction, isFit: boolean, thresholdPoints: number) {
+  const denominator = a.denominator * b.denominator;
+  const signedGap = difference(a, b);
+  const gap = isFit && signedGap < 0n ? -signedGap : signedGap;
+  const threshold = BigInt(thresholdPoints) * denominator;
+  const shortfall = isFit ? gap * 100n - threshold : threshold - gap * 100n;
+  return {
+    status: shortfall > 0n ? ("fail" as const) : ("pass" as const),
+    observedPercentagePoints: percentage(gap, denominator),
+    shortfallPercentagePoints: Number(shortfall > 0n ? shortfall : 0n) / Number(denominator),
+  };
+}
+
+function qualitySensitivity(scores: ReturnType<typeof score>[], isFit: boolean, threshold: number) {
+  // The comparison validator guarantees Mnemic followed by one or four eligible baselines.
+  const mnemic = scores[0]!;
+  const baselines = scores.slice(1);
+  function strongest(endpoint: "lower" | "upper") {
+    return baselines.map((b) => b[endpoint]).reduce((a, b) => (difference(a, b) >= 0n ? a : b));
+  }
+
+  // The strongest competitor can change as unmeasured rates vary.
+  const lower = strongest("lower");
+  const upper = strongest("upper");
+  const left = compareQuality(mnemic.lower, upper, isFit, threshold);
+  const right = compareQuality(mnemic.upper, lower, isFit, threshold);
+  // An absolute gap can reach zero inside the interval, even if both endpoints miss.
+  const overlap =
+    isFit && difference(mnemic.lower, upper) <= 0n && difference(mnemic.upper, lower) >= 0n;
+  function range(a: number, b: number) {
+    return { min: overlap ? 0 : Math.min(a, b), max: Math.max(a, b) };
+  }
+  return {
+    scoreRanges: scores.map(({ method, lower, upper }) => ({
+      method,
+      minPercent: percentage(lower.numerator, lower.denominator),
+      maxPercent: percentage(upper.numerator, upper.denominator),
+    })),
+    comparisonPercentagePoints: range(
+      left.observedPercentagePoints,
+      right.observedPercentagePoints,
+    ),
+    shortfallPercentagePoints: range(
+      left.shortfallPercentagePoints,
+      right.shortfallPercentagePoints,
+    ),
+  };
+}
+
 function assessQuality({ comparison: report, byMethod }: Prepared, regime: "fits" | "overflows") {
   const isFit = regime === "fits";
   const ids = report.fullContextOverflow?.questionIds ?? report.questionIds;
@@ -155,19 +208,13 @@ function assessQuality({ comparison: report, byMethod }: Prepared, regime: "fits
       status: "insufficient-data" as const,
       observedPercentagePoints: null,
       shortfallPercentagePoints: null,
+      sensitivity: qualitySensitivity(scores, isFit, thresholdPercentagePoints),
     };
   }
 
-  const denominator = mnemic.mean.denominator * baseline.mean.denominator;
-  const signedGap = difference(mnemic.mean, baseline.mean);
-  const gap = isFit && signedGap < 0n ? -signedGap : signedGap;
-  const threshold = BigInt(thresholdPercentagePoints) * denominator;
-  const shortfall = isFit ? gap * 100n - threshold : threshold - gap * 100n;
   return {
     ...base,
-    status: shortfall > 0n ? ("fail" as const) : ("pass" as const),
-    observedPercentagePoints: percentage(gap, denominator),
-    shortfallPercentagePoints: Number(shortfall > 0n ? shortfall : 0n) / Number(denominator),
+    ...compareQuality(mnemic.mean, baseline.mean, isFit, thresholdPercentagePoints),
   };
 }
 

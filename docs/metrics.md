@@ -333,6 +333,42 @@ checks yields `pass`. Valid reports exit 0 for all three outcomes. Invalid
 input exits 1 with `INVALID_MEMORY_SCALE_COMPARISON`. The report quantifies
 deviations from the thresholds. Causal attribution requires run evidence.
 
+### How much can missing metrics change the comparison?
+
+When a required quality score is missing, inspect `quality.sensitivity`
+in `eval:scale` or `scale.quality.sensitivity` in the benchmark JSON report.
+
+```sh
+jq '.quality | {status, scores, sensitivity}' scale-report.json
+```
+
+Each measured term keeps its original value and its one-sixth weight.
+For this calculation only, let each missing favorable term vary independently
+from 0 to 1. If the measured terms sum to S and k terms are missing,
+`scoreRanges` gives each method's lower and upper percentages as
+100 × S / 6 and 100 × (S + k) / 6.
+
+- `comparisonPercentagePoints` gives the range of the absolute gap when
+  full context fits. Overlapping score ranges allow a gap of zero.
+  For overflow it gives the signed Mnemic lead. Take the largest lower
+  bound and largest upper bound across the four eligible baselines
+  separately, since different methods can supply those bounds.
+- `shortfallPercentagePoints` gives the minimum and maximum distance
+  outside the threshold. For a fitting run only the gap above 5 counts.
+  For overflow only the deficit below a 10-point lead counts.
+
+For example, suppose Mnemic scores 100% and full context scores perfectly
+on the four question metrics but has no writes. Its score range spans
+66.67% to 100%, so the absolute gap spans 0 to 33.33 points. The shortfall
+could be anywhere from 0 to 28.33 points. A positive minimum shortfall
+means even the most favorable assumptions miss the target.
+
+These are hypothetical limits. Some rates have no population by design,
+and actual metrics can depend on one another. The quality status stays
+`insufficient-data`, the observed gap and shortfall stay null, and the
+token check remains independent. Complete quality comparisons and mixed
+cohorts omit this analysis.
+
 ### Investigate a quality gap
 
 Start with `quality.baselineMethod`. For a fitting run this is full context.

@@ -374,3 +374,126 @@ it("runs the acceptance CLI and emits a sanitized error for invalid input", () =
   expect(bad.stdout).toBe("");
   expect(bad.stderr).toBe("INVALID_MEMORY_SCALE_COMPARISON\n");
 });
+
+it("bounds a fitting comparison without turning missing writes into measured scores", () => {
+  const data = input();
+  run(data, "full-context").annotations.writes = [];
+  const result = execute(JSON.stringify(data));
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    status: "insufficient-data",
+    quality: {
+      status: "insufficient-data",
+      observedPercentagePoints: null,
+      shortfallPercentagePoints: null,
+      sensitivity: {
+        scoreRanges: [
+          { method: "mnemic", minPercent: 100, maxPercent: 100 },
+          { method: "full-context", minPercent: 400 / 6, maxPercent: 100 },
+        ],
+        comparisonPercentagePoints: { min: 0, max: 200 / 6 },
+        shortfallPercentagePoints: { min: 0, max: 170 / 6 },
+      },
+    },
+  });
+});
+
+it("takes the absolute gap after checking whether the intervals overlap", () => {
+  const data = input();
+  // Mnemic scores 5.7 out of six. Full context could score anywhere from five to six.
+  run(data, "mnemic").annotations.writes = writes(7);
+  for (const q of run(data, "full-context").annotations.questions) q.recalledFactIds = [];
+  expect(assessMemoryScale(data).quality).toMatchObject({
+    sensitivity: {
+      comparisonPercentagePoints: { min: 0, max: 70 / 6 },
+      shortfallPercentagePoints: { min: 0, max: 40 / 6 },
+    },
+  });
+});
+
+it.each(["mnemic", "full-context"])(
+  "keeps the exact five-point boundary with missing recall for %s",
+  (method) => {
+    const data = input();
+    const side = run(data, method).annotations;
+    side.writes = writes(7);
+    for (const q of side.questions) q.recalledFactIds = [];
+    expect(assessMemoryScale(data).quality).toMatchObject({
+      status: "insufficient-data",
+      sensitivity: {
+        comparisonPercentagePoints: { min: 5, max: 130 / 6 },
+        shortfallPercentagePoints: { min: 0, max: 100 / 6 },
+      },
+    });
+  },
+);
+
+it("keeps a guaranteed fitting shortfall diagnostic separate from the observed decision", () => {
+  const data = input();
+  const side = run(data, "mnemic").annotations;
+  side.writes = writes(0, "noise");
+  for (const q of side.questions) q.recalledFactIds = [];
+  expect(assessMemoryScale(data)).toMatchObject({
+    status: "insufficient-data",
+    quality: {
+      sensitivity: {
+        comparisonPercentagePoints: { min: 200 / 6, max: 50 },
+        shortfallPercentagePoints: { min: 170 / 6, max: 45 },
+      },
+    },
+  });
+});
+
+it("bounds the signed overflow lead against different strongest endpoints without ranking incomplete methods", () => {
+  const data = input(questions.map(({ id }) => id));
+  for (const q of run(data, "mnemic").annotations.questions) q.recalledFactIds = [];
+  // The strongest lower bound is 5.4 (vector), the strongest upper bound is 6 (no memory).
+  run(data, "no-memory").annotations.writes = [];
+  run(data, "vector-memory").annotations.writes = writes(4);
+  for (const id of ["sliding-window", "mem0-style"])
+    run(data, id).annotations.writes = writes(0, "noise");
+  const report = assessMemoryScale(data);
+  expect(report).toMatchObject({
+    status: "insufficient-data",
+    quality: {
+      baselineMethod: null,
+      metricGaps: null,
+      sensitivity: {
+        scoreRanges: [
+          { method: "mnemic", minPercent: 500 / 6, maxPercent: 100 },
+          { method: "no-memory", minPercent: 400 / 6, maxPercent: 100 },
+          { method: "sliding-window", minPercent: 400 / 6, maxPercent: 400 / 6 },
+          { method: "vector-memory", minPercent: 90, maxPercent: 90 },
+          { method: "mem0-style", minPercent: 400 / 6, maxPercent: 400 / 6 },
+        ],
+        comparisonPercentagePoints: { min: -100 / 6, max: 10 },
+        shortfallPercentagePoints: { min: 0, max: 160 / 6 },
+      },
+    },
+  });
+  data.runs.reverse();
+  expect(assessMemoryScale(data)).toEqual(report);
+});
+
+it("still reports the minimum overflow shortfall when an unrankable method cannot change the winner", () => {
+  const data = input(questions.map(({ id }) => id));
+  run(data, "no-memory").annotations.writes = [];
+  run(data, "mnemic").annotations.writes = writes(4);
+  expect(assessMemoryScale(data).quality).toMatchObject({
+    status: "insufficient-data",
+    baselineMethod: null,
+    sensitivity: {
+      comparisonPercentagePoints: { min: -10, max: -10 },
+      shortfallPercentagePoints: { min: 20, max: 20 },
+    },
+  });
+});
+
+it("leaves complete comparisons unchanged even when token usage is unknown", () => {
+  const data = input();
+  run(data, "full-context").totalTokens = null;
+  expect(assessMemoryScale(data).quality).not.toHaveProperty("sensitivity");
+  expect(assessMemoryScale(input(questions.map((q) => q.id))).quality).not.toHaveProperty(
+    "sensitivity",
+  );
+});
