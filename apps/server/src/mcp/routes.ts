@@ -89,16 +89,14 @@ async function retain(
     await tx
       .insert(conversations)
       .values({ id: conversationId, projectId, title: "MCP retain", startedAt: now, endedAt: now });
-    await tx
-      .insert(messages)
-      .values({
-        id: evidenceId,
-        conversationId,
-        speaker: "tool",
-        rawText: clean.text,
-        msgTime: now,
-        extractedAt: now,
-      });
+    await tx.insert(messages).values({
+      id: evidenceId,
+      conversationId,
+      speaker: "tool",
+      rawText: clean.text,
+      msgTime: now,
+      extractedAt: now,
+    });
     for (const hit of clean.hits)
       await writeAuditLog(tx, {
         actor: "gate",

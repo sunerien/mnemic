@@ -1,6 +1,6 @@
 # 中间件接入指南
 
-面向把 Mnemic 接入现有应用的开发者。本文对应仓库当前 HTTP API；[在线参考](openapi.md#在线只读参考页) 和提交的 [OpenAPI](openapi.json) 提供字段、示例与错误结构。无需先接入 CLI / Web，也不需要多语言 SDK。MCP Server 尚未实现，见文末预告。
+面向把 Mnemic 接入现有应用的开发者。本文对应仓库当前 HTTP API；[在线参考](openapi.md#在线只读参考页) 和提交的 [OpenAPI](openapi.json) 提供字段、示例与错误结构。无需先接入 CLI / Web，也不需要多语言 SDK。Claude Code 和 Cursor 用户可直接按 [MCP 指南](mcp.md) 接入。
 
 ## 1. 启动一个可用实例
 
@@ -235,6 +235,6 @@ pnpm --filter @mnemic/server run openapi:check
 
 HTTP 用例读取本文标记的 JSON，实际创建加密配置、发送请求并以独立 Ajv 校验提交契约；真实测试 PG 执行 Evidence、EXTRACT / REEMBED、来源链、召回、版本修正及状态变更。模型仅用离线 Mock，不评估真实模型质量或账单，不运行计费 probe。测试在可控点主动驱动实际持久 handler，生产则由同进程 worker 调度；不会把 queued 冒充 done。测试保存 / 恢复全局配置，只清理自己的项目资源。
 
-## 8. MCP Server 预告
+## 8. MCP Server
 
-MCP 适配层属于 [Issue #27](https://github.com/Weiki886/mnemic/issues/27)，目前没有可启动的 MCP Server、transport 地址或工具清单，也没有安装命令。未来会复用记忆 service 与确认 / 审计语义，不应通过重新实现一套记忆存储或伪装当前 REST 为 MCP 来接入。本指南交付的是现有 HTTP 中间件，不代表 MCP、VS Code 插件的交付。画像生成 AGENTS.md 见[项目画像](project-profile.md)。
+[Claude Code / Cursor 接入与离线演示](mcp.md)介绍本地 stdio 配置、六个工具及逐次写入确认。适配器通过同一个 HTTP 实例访问项目记忆。画像生成 AGENTS.md 见[项目画像](project-profile.md)。

@@ -1,18 +1,21 @@
 # 平台审计（#23 拆分 3/3）
 
-`audit_log` 延续 #3/#15/#34/#22 的表和既有记录。本轮补齐已有配置写入口、记忆软删除/恢复和当前数据导出入口，并提供全局操作者查询。使用 #20 的同一个 Bearer Token；`actor: server` 表示已鉴权的服务端操作，无法区分多人身份。CLI 审批仍标 `client_reported: true`，不能当作工具已执行或服务端授权的证据。
+`audit_log` 延续 #3/#15/#34/#22 的表和既有记录。本轮补齐已有配置写入口、记忆软删除/恢复和当前数据导出入口，并提供全局操作者查询。使用 #20 的同一个 Bearer Token；`actor: server` 表示由服务端记录，无法区分多人身份。MCP 写入的鉴权失败也由服务端记录。CLI 审批仍标 `client_reported: true`，不能当作工具已执行或服务端授权的证据。
 
 ## 事件与原子性
 
-| action                                                 | target        | decision   | meta 的内容                                                                                                |
-| ------------------------------------------------------ | ------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
-| `provider.create`                                      | Provider UUID | `created`  | 版本、协议枚举、已配置槽位名                                                                               |
-| `provider.update`                                      | Provider UUID | `updated`  | 版本、实际修改的字段名、修改前后协议枚举                                                                   |
-| `flags.update`                                         | `server`      | `updated`  | 既有版本、revision 和 before/after 布尔快照                                                                |
-| `belief.delete` / `belief.restore`                     | Belief UUID   | `updated`  | 版本、项目 UUID、修改前后状态                                                                              |
-| `profile.export`                                       | Project UUID  | `prepared` | 审计版本、项目 UUID 和画像版本号                                                                           |
-| `usage.export`                                         | Project UUID  | `prepared` | 版本、项目/会话 UUID、格式、时间窗、本页行数、输入和下一页游标                                             |
-| `tool.read_file` / `tool.write_file` / `tool.list_dir` | 路径摘要      | 调用状态   | [本地文件工具](cli-file-tools.md)的事件、项目、会话和调用 ID，路径摘要、工具名、状态、版本与客户端来源标记 |
+| action                                                 | target                             | decision   | meta 的内容                                                                                                |
+| ------------------------------------------------------ | ---------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `provider.create`                                      | Provider UUID                      | `created`  | 版本、协议枚举、已配置槽位名                                                                               |
+| `provider.update`                                      | Provider UUID                      | `updated`  | 版本、实际修改的字段名、修改前后协议枚举                                                                   |
+| `flags.update`                                         | `server`                           | `updated`  | 既有版本、revision 和 before/after 布尔快照                                                                |
+| `belief.delete` / `belief.restore`                     | Belief UUID                        | `updated`  | 版本、项目 UUID、修改前后状态                                                                              |
+| `mcp.write`                                            | Evidence / Belief UUID 或 `server` | 见下文     | 版本、操作名及可用的项目 UUID                                                                              |
+| `profile.export`                                       | Project UUID                       | `prepared` | 审计版本、项目 UUID 和画像版本号                                                                           |
+| `usage.export`                                         | Project UUID                       | `prepared` | 版本、项目/会话 UUID、格式、时间窗、本页行数、输入和下一页游标                                             |
+| `tool.read_file` / `tool.write_file` / `tool.list_dir` | 路径摘要                           | 调用状态   | [本地文件工具](cli-file-tools.md)的事件、项目、会话和调用 ID，路径摘要、工具名、状态、版本与客户端来源标记 |
+
+[MCP](mcp.md) 的 `retain` 和 `delete_memory` 在业务事务内记录 `completed`，目标分别为 Evidence 和 Belief。软删除还会记录 `belief.delete`。写入接口返回错误时以 `server` 为目标，记录 `unauthorized`（不采信项目 ID）、`unconfirmed`、`rejected` 或 `failed`。拒绝记录在响应前尽力写入，存储不可用时只记固定错误日志。限流 429 和未抵达接口的调用没有此记录。
 
 新写入通过严格 schema，拒绝额外字段。Provider 名、端点、模型名、密钥明文/密文、记忆正文、导出内容均不复制到新审计中。库的 `createProvider` 保持允许空槽位的兼容行为，审计记空数组；HTTP 创建依然要求至少一个槽位。
 
@@ -20,7 +23,7 @@
 
 用量导出按**每个 HTTP 分页请求**准备完整 JSON/CSV、验证可序列化，再在同一数据库事务写审计，提交后才发送正文。写审计失败返回 500 problem+json，不返回导出数据或附件头。空页也记一条，重试和后续页各自有记录。`prepared` 只表示服务端已准备该页，网络中断、客户端收到/落盘情况不在证明范围。普通用量查询不记导出事件；非法作用域或参数不产生导出回执。
 
-画像下载 `/v1/projects/:projectId/agents-md` 在生成完整 Markdown 后写入审计，写入失败不发送附件。`prepared` 只证明完成准备。环境变量编辑、服务启动、鉴权失败和一般只读请求不在本表的覆盖范围内。没有历史回填或防篡改保证。
+画像下载 `/v1/projects/:projectId/agents-md` 在生成完整 Markdown 后写入审计，写入失败不发送附件。`prepared` 只证明完成准备。环境变量编辑、服务启动、其他路由的鉴权失败和一般只读请求不在本表的覆盖范围内。没有历史回填或防篡改保证。
 
 ## 查询 API
 
