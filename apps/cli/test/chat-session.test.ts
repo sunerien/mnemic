@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
 import { ChatSession } from "../src/chat-session.js";
 import { formatReply, formatMemory } from "../src/presentation.js";
 import { ApiError, type BeliefDetail } from "@mnemic/shared";
@@ -39,6 +40,63 @@ const fixture = () => ({
   })),
 });
 
+it("only matches explicitly enabled skills, with per-turn JSON payload and reset on new session", async () => {
+  const api = fixture();
+  const session = new ChatSession(
+    api,
+    project,
+    fileURLToPath(new URL("../../../", import.meta.url)),
+  );
+  await session.start();
+  await session.send("生成周报");
+  expect(api.sendMessage).toHaveBeenLastCalledWith(project, c1, "生成周报");
+  expect(await session.configureSkills("on")).toContain("tutor-weekly-report");
+  await session.send("生成周报");
+  expect(api.sendMessage).toHaveBeenLastCalledWith(
+    project,
+    c1,
+    "生成周报",
+    undefined,
+    expect.objectContaining({ name: "tutor-weekly-report", tools: [] }),
+  );
+  expect(session.activeSkill?.name).toBe("tutor-weekly-report");
+  await session.send("nothing");
+  expect(session.activeSkill).toBeUndefined();
+  expect(api.sendMessage).toHaveBeenLastCalledWith(project, c1, "nothing");
+  await session.send("Write a README");
+  expect(session.activeSkill?.name).toBe("readme");
+  await session.newConversation();
+  expect(session.activeSkill).toBeUndefined();
+  await session.send("生成周报");
+  expect(api.sendMessage).toHaveBeenLastCalledWith(project, c1, "生成周报");
+});
+it("distinguishes an ungrounded skill draft from a failed memory lookup", () => {
+  expect(formatReply({ ...answer(), abstained: true, memories: [] }, "正文", false, true)).toBe(
+    "未召回跨会话记忆，已提供技能格式。\n正文",
+  );
+});
+it("can interrupt matching without sending a partial turn and disables skills on resume", async () => {
+  const api = fixture();
+  const session = new ChatSession(
+    api,
+    project,
+    fileURLToPath(new URL("../../../", import.meta.url)),
+  );
+  await session.start();
+  await session.configureSkills("on");
+  const pending = session.send("生成周报");
+  session.interrupt();
+  await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+  expect(api.sendMessage).not.toHaveBeenCalled();
+  api.resumeConversation.mockResolvedValueOnce({
+    ...conversation(belief),
+    resumed_from: c2,
+    messages: [],
+  });
+  await session.resume(c2);
+  await session.send("生成周报");
+  expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith(project, belief, "生成周报");
+});
 describe("CLI 对话会话（#19 2/2）", () => {
   it("会话层按 UUID 语义比较大小写，避免已创建的会话失联", async () => {
     const api = fixture();

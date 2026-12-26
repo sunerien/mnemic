@@ -2882,6 +2882,24 @@
         "type": "object",
         "properties": {
           "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+          "skill": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "instructions": { "type": "string", "minLength": 1, "maxLength": 8192 },
+              "tools": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["read_file", "write_file", "list_dir"] },
+                "maxItems": 3
+              }
+            },
+            "required": ["name", "instructions", "tools"],
+            "additionalProperties": false
+          },
           "attachments": {
             "type": "array",
             "items": {
@@ -7429,6 +7447,7 @@
           }
         ],
         "requestBody": {
+          "description": "Optional skill supplies a per-turn formatting preference and a local tool list. It cannot authorize a call or create Evidence. Only sanitized instructions and tool names are projected into the model prompt. Never include secrets.",
           "required": true,
           "content": {
             "application/json": {
@@ -7581,6 +7600,7 @@
           }
         ],
         "requestBody": {
+          "description": "Optional skill supplies a per-turn formatting preference and a local tool list. It cannot authorize a call or create Evidence. Only sanitized instructions and tool names are projected into the model prompt. Never include secrets.",
           "required": true,
           "content": {
             "application/json": {

@@ -136,6 +136,10 @@ pnpm cli chat --project <项目UUID> --root /absolute/project
 数据块仍不保证模型能抵抗文件中的恶意指令。
 完整语法、提示与限制见 [CLI 文件引用](docs/cli-file-references.md)。
 
+### 项目技能
+
+在会话中输入 `/skills` 查看项目根目录下的技能。核对文件内容后用 `/skills on` 启用。匹配的指令会随当轮消息发送给服务端和模型。输入 `/skills off` 可关闭，换会话也会关闭。仓库提供[导师周报](skills/tutor-weekly-report/SKILL.md)和 [README 草稿](skills/readme/SKILL.md)两个示例。详见[技能格式与使用示例](docs/project-skills.md)。
+
 ### 本地文件工具
 
 在已连接的 CLI 会话中输入 `/tool` 查看命令。路径相对 `--root`，省略时使用启动目录。

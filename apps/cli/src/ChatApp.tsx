@@ -17,7 +17,7 @@ import { runApprovalHistory, type ApprovalHistoryApi } from "./approval-audit.js
 import { completeFileInput } from "./file-input.js";
 import { FileReferenceError } from "./file-references.js";
 import { runUsageCommand, type UsageApi } from "./usage-commands.js";
-import { fileToolRegistry, runFileTool } from "./file-tools.js";
+import { scopeFileTools } from "./file-tools.js";
 import { syncAgents, type AgentsApi } from "./agents-sync.js";
 import { ToolWriteSchema } from "@mnemic/shared/file-context";
 
@@ -275,12 +275,20 @@ export function ChatApp({
             ["unchanged", "succeeded"].includes(result.status) ? "white" : "red",
           );
         }
+      } else if (parsed.kind === "command" && parsed.name === "skills") {
+        const job = session.configureSkills(parsed.action);
+        pendingCommand.current = job;
+        append("项目技能", await job, "gray");
       } else if (parsed.kind === "command" && parsed.name === "tool") {
+        const { registry, run } = scopeFileTools(session.activeSkill?.tools);
         if (!parsed.tool) {
           append(
             "本地文件工具",
-            fileToolRegistry.map((t) => `${t.name} · ${t.permission}`).join("\n") +
-              '\n/tool list_dir {"path":"."}\n/tool read_file {"path":"README.md"}\n/tool write_file {"path":"note.txt","content":"hello"}\n默认只读。写入会替换整个文件，覆盖时始终询问。',
+            session.activeSkill
+              ? registry.map((t) => t.name + " · " + t.permission).join("\n") ||
+                  "当前技能未声明工具。"
+              : registry.map((t) => `${t.name} · ${t.permission}`).join("\n") +
+                  '\n/tool list_dir {"path":"."}\n/tool read_file {"path":"README.md"}\n/tool write_file {"path":"note.txt","content":"hello"}\n默认只读。写入会替换整个文件，覆盖时始终询问。',
             "gray",
           );
         } else if (!session.id || !approval || !memoryApi.recordToolEvent) {
@@ -293,7 +301,7 @@ export function ChatApp({
               toolPreview.current = `${Buffer.byteLength(args.data.content)} 字节 · ${literal.length > 512 ? literal.slice(0, 512) + "…（仅展示开头）" : literal}`;
             }
           }
-          const job = runFileTool(
+          const job = run(
             approval,
             { recordToolEvent: memoryApi.recordToolEvent },
             session.projectId,
@@ -384,6 +392,7 @@ export function ChatApp({
           (notice) => {
             setInput("");
             append("你", text, "cyan");
+            if (session.activeSkill) append("已匹配技能", session.activeSkill.name, "gray");
             hasFiles = notice.length > 0;
             if (notice) append("文件引用", notice, "gray");
             setStreaming(true);
@@ -393,7 +402,7 @@ export function ChatApp({
         setId(session.id);
         append(
           reply.generation_status === "interrupted" ? "已中断 · 已保存" : "回答",
-          formatReply(reply, reply.answer, hasFiles),
+          formatReply(reply, reply.answer, hasFiles, !!session.activeSkill),
           reply.abstained ? "yellow" : "white",
         );
       }
@@ -464,6 +473,11 @@ export function ChatApp({
       </Text>
       <Text dimColor>实时流式回答，可能计费。ESC / Ctrl+C 中断后等待保存确认，可继续对话。</Text>
       <Text dimColor>/help 命令帮助 · Tab 补全命令或 @文件路径（不发送）</Text>
+      {session.activeSkill && (
+        <Text dimColor>
+          技能 {session.activeSkill.name} · /tool 仅限已声明工具 · /skills off 关闭
+        </Text>
+      )}
       {approval && (
         <Text dimColor>
           权限 {approval.mode} · 项目根 {terminalText(approval.root)}

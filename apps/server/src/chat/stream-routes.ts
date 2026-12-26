@@ -75,6 +75,7 @@ export function registerChatStreamRoutes(
         projectId,
         body.data.attachments,
         options.durableExtraction,
+        body.data.skill,
       );
       if (entered.kind === "not_found") return missing(reply, request.id);
       if (entered.kind !== "ok")

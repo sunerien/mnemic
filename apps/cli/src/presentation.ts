@@ -18,14 +18,21 @@ export function valueText(value: unknown): string {
   return typeof value === "string" ? value : (JSON.stringify(value, null, 2) ?? "未提供");
 }
 
-export function formatReply(reply: ChatReply, answer = reply.answer, hasFiles = false): string {
+export function formatReply(
+  reply: ChatReply,
+  answer = reply.answer,
+  hasFiles = false,
+  hasSkill = false,
+): string {
   const lines = [
     reply.abstained
       ? hasFiles
         ? "未召回跨会话记忆；已提供项目文件上下文。"
         : reply.history_included
           ? "未召回跨会话记忆；已提供会话历史。"
-          : "不记得：没有足够的相关记忆。"
+          : hasSkill
+            ? "未召回跨会话记忆，已提供技能格式。"
+            : "不记得：没有足够的相关记忆。"
       : "",
     terminalText(answer, true),
   ];

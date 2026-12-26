@@ -69,6 +69,11 @@ export const SLASH_COMMANDS = [
     usage: "/agents",
     description: "预览最新项目画像，单次确认后同步根目录 AGENTS.md，保留手写区。",
   },
+  {
+    name: "skills",
+    usage: "/skills [on|off]",
+    description: "列出本地技能。on 允许发送命中的技能指令，请先审查 skills/，off 清除本次加载。",
+  },
 ] as const;
 
 type CommandName = (typeof SLASH_COMMANDS)[number]["name"];
@@ -96,10 +101,12 @@ type ChatInput =
         | "permissions"
         | "usage"
         | "tool"
+        | "skills"
       >;
     }
   | { kind: "command"; name: "resume"; argument: string }
   | MemoryCommand
+  | { kind: "command"; name: "skills"; action: "list" | "on" | "off" }
   | { kind: "command"; name: "tool"; tool: string | null; input: unknown }
   | ManagementCommand
   | UsageCommand
@@ -117,6 +124,13 @@ export function parseChatInput(text: string): ChatInput {
   const [token, ...args] = trimmed.split(/\s+/);
   const command = SLASH_COMMANDS.find((entry) => `/${entry.name}` === token);
   if (!command) return { kind: "error", message: "未知斜杠命令；输入 /help 查看已支持命令。" };
+  if (command.name === "skills") {
+    if (!args.length) return { kind: "command", name: "skills", action: "list" };
+    const [action] = args;
+    if (args.length === 1 && (action === "on" || action === "off"))
+      return { kind: "command", name: "skills", action };
+    return { kind: "error", message: "用法：/skills [on|off]" };
+  }
   if (command.name === "tool") {
     if (!args.length) return { kind: "command", name: "tool", tool: null, input: null };
     const match = /^\/tool\s+(\S+)\s+([\s\S]+)$/u.exec(trimmed);

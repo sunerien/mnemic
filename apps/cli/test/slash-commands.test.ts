@@ -19,6 +19,7 @@ describe("local slash command registry (#32, 1/3)", () => {
       "usage",
       "tool",
       "agents",
+      "skills",
     ]);
     for (const command of SLASH_COMMANDS) {
       expect(slashHelp()).toContain(command.usage);
@@ -80,6 +81,8 @@ describe("local slash command registry (#32, 1/3)", () => {
     "/new extra",
     "/exit now",
     "/help extra",
+    "/skills on extra",
+    "/skills install",
     "/resume",
     "/resume bad",
     `/resume ${id} extra`,
@@ -107,6 +110,7 @@ describe("local slash command registry (#32, 1/3)", () => {
         "/usage",
         "/tool",
         "/agents",
+        "/skills",
       ],
     });
     for (const text of ["plain", "/unknown", "/resume ", `/resume ${id}`, "/he extra", "/he\n"]) {
@@ -135,6 +139,7 @@ describe("local slash command registry (#32, 1/3)", () => {
         "/usage",
         "/tool",
         "/agents",
+        "/skills",
       ],
     });
     for (const suffix of ["/unknown", "/resume ", "/he extra", "normal text"]) {
@@ -214,7 +219,9 @@ describe("local slash command registry (#32, 1/3)", () => {
       `/config set ${id} base_url https://user:secret@host`,
     ])
       expect(parseChatInput(command).kind).toBe("error");
-    expect(completeSlash("/s")).toEqual({ value: "/status ", candidates: ["/status"] });
+    expect(completeSlash("/s")).toEqual({ value: "/s", candidates: ["/status", "/skills"] });
+    expect(completeSlash("/st")).toEqual({ value: "/status ", candidates: ["/status"] });
+    expect(completeSlash("/sk")).toEqual({ value: "/skills ", candidates: ["/skills"] });
     expect(completeSlash("/c")).toEqual({ value: "/config ", candidates: ["/config"] });
   });
 

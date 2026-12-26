@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FileToolName } from "./tool-event.js";
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const privateNames = new Set([
@@ -90,9 +91,34 @@ export const FileEvidenceMetadataSchema = z
   })
   .strict()
   .refine(validKind, "根路径只能表示目录");
+/** A user formatting preference for this turn, never an authorization or an Evidence source. */
+export const SkillPreferenceSchema = z
+  .object({
+    name: z
+      .string()
+      .max(64)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+    instructions: z
+      .string()
+      .min(1)
+      .max(8192)
+      .refine(
+        (s) =>
+          s.trim().length > 0 &&
+          utf8(s).length <= 8192 &&
+          !/[\p{Cs}\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(s.replace(/[\n\t]/g, "")),
+      ),
+    tools: z
+      .array(FileToolName)
+      .max(3)
+      .refine((names) => new Set(names).size === names.length),
+  })
+  .strict();
+export type SkillPreference = z.infer<typeof SkillPreferenceSchema>;
 export const ChatMessageInputSchema = z
   .object({
     text: z.string().min(1).max(8000),
+    skill: SkillPreferenceSchema.optional(),
     attachments: z.array(ProjectAttachmentSchema).max(16).optional(),
   })
   .strict()
