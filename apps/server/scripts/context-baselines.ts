@@ -7,6 +7,7 @@ import {
   type Message,
 } from "./benchmark-answer.js";
 import { createBaselineEmbedder, rankByCosine } from "./baseline-embeddings.js";
+import type { loadEvaluationCounter } from "./evaluation-counter.js";
 import { createMem0Replay, type Mem0Model } from "./mem0-write-baseline.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
@@ -45,13 +46,15 @@ type ResultRow = ContextRefs & { questionId: string; inputTokens: number } & (
     { status: "answered"; answer: string } | { status: "context-overflow" }
   );
 
+function sessionMessages(session: Session): Message[] {
+  return session.messages.map(({ speaker, text }) => ({ role: speaker, content: text }));
+}
+
 function sessionContext(baseline: Baseline, sessions: readonly Session[]): Context {
   return {
     baseline,
     sessionIds: sessions.map((session) => session.id),
-    history: sessions.flatMap((session) =>
-      session.messages.map(({ speaker, text }) => ({ role: speaker, content: text })),
-    ),
+    history: sessions.flatMap(sessionMessages),
   };
 }
 
@@ -81,11 +84,20 @@ function baselinePrompt(history: Message[], question: string): Message[] {
   return [{ role: "system", content: prompt }, ...history, { role: "user", content: question }];
 }
 
-export async function measureFullContext(
-  options: z.infer<typeof baselineOptions>,
-  counter: Pick<ContextModel, "countInputTokens">,
+type ComparisonRisk = {
+  questionId: string;
+  method: Exclude<Baseline, "full-context">;
+  overflow: "certain" | "ranking-dependent";
+  minInputTokens: number;
+  maxInputTokens: number;
+};
+
+export async function measureBenchmarkContexts(
+  options: z.infer<typeof contextOptions> & { topK: number },
+  counter: ReturnType<typeof loadEvaluationCounter>,
 ) {
   const prompts = [];
+  const comparisonRisks: ComparisonRisk[] = [];
   for (const { question, visible } of selectedQuestions(buildMemoryBenchmark(), options)) {
     const { history } = sessionContext("full-context", visible);
     const { inputTokens, overflow } = await measurePrompt(
@@ -94,8 +106,40 @@ export async function measureFullContext(
       options.inputTokenBudget,
     );
     prompts.push({ questionId: question.id, inputTokens, overflow });
+
+    // These three baselines only remove messages from the full prompt.
+    if (!overflow) continue;
+    const fixed = counter.countInputTokens(baselinePrompt([], question.text));
+    const costs = visible.map((session) =>
+      sessionMessages(session).reduce(
+        (sum, message) => sum + counter.countMessageTokens(message),
+        0,
+      ),
+    );
+    const total = (selected: number[]) => selected.reduce((sum, cost) => sum + cost, fixed);
+    function check(method: ComparisonRisk["method"], min: number, max = min) {
+      if (max <= options.inputTokenBudget) return;
+      comparisonRisks.push({
+        questionId: question.id,
+        method,
+        overflow: min > options.inputTokenBudget ? "certain" : "ranking-dependent",
+        minInputTokens: min,
+        maxInputTokens: max,
+      });
+    }
+
+    check("no-memory", fixed);
+    check("sliding-window", total(costs.slice(-options.windowSessionCount)));
+    // role-content-v1 adds costs per message. Vector ranking picks whole sessions,
+    // so the cheapest and most expensive K bound every possible ranking.
+    const sorted = costs.toSorted((a, b) => a - b);
+    check(
+      "vector-memory",
+      total(sorted.slice(0, options.topK)),
+      total(sorted.slice(-options.topK)),
+    );
   }
-  return prompts;
+  return { prompts, comparisonRisks };
 }
 
 async function runBaselines<SourceSession extends Session>(

@@ -22,7 +22,9 @@ export function loadEvaluationCounter(modelId: string) {
     tokenizerFile,
     tokenizerConfigFile,
   );
+  const countMessageTokens = (m: Message) => perMessageTokens + count(m.role) + count(m.content);
   return {
+    countMessageTokens,
     tokenCounter: {
       algorithm: counterAlgorithm,
       tokenizerSha256,
@@ -31,9 +33,6 @@ export function loadEvaluationCounter(modelId: string) {
       replyTokens,
     },
     countInputTokens: (messages: readonly Message[]) =>
-      messages.reduce(
-        (sum, m) => sum + perMessageTokens + count(m.role) + count(m.content),
-        replyTokens,
-      ),
+      messages.reduce((sum, m) => sum + countMessageTokens(m), replyTokens),
   };
 }

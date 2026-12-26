@@ -281,6 +281,22 @@ describe("eval:benchmark-plan --split-context", () => {
         minimumCalls: 14,
       },
       splitMinimum: { calls: 25, additionalCalls: 9, shortfall: 5 },
+      comparisonRisks: [
+        {
+          questionId: "database-after-correction",
+          method: "vector-memory",
+          overflow: "certain",
+          minInputTokens: 104,
+          maxInputTokens: 104,
+        },
+        {
+          questionId: "database-after-deletion",
+          method: "vector-memory",
+          overflow: "ranking-dependent",
+          minInputTokens: 99,
+          maxInputTokens: 110,
+        },
+      ],
     });
   });
 
@@ -322,6 +338,116 @@ describe("eval:benchmark-plan --split-context", () => {
       overflow: { questionIds: [questionIds[0]], minimumCalls: 10 },
       splitMinimum: { calls: 17, additionalCalls: 0, shortfall: 0 },
     });
+  });
+
+  function risks(
+    questionId: string,
+    inputTokenBudget: number,
+    topK: number,
+    windowSessionCount = 1,
+  ) {
+    const result = planFromStdin(
+      JSON.stringify({
+        options: {
+          ...options,
+          questionIds: [questionId],
+          inputTokenBudget,
+          topK,
+          windowSessionCount,
+        },
+      }),
+      split,
+      binding,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    return JSON.parse(result.stdout).fullContext.comparisonRisks;
+  }
+
+  // Deletion probe: 33 fixed tokens + session costs 17, 23, 28, 26 in source order.
+  // Two selected sessions cost 40..54. A prompt at the limit can still be graded.
+  it.each([
+    [72, "certain"],
+    [73, "ranking-dependent"],
+    [86, "ranking-dependent"],
+    [87, null],
+    [127, null],
+  ] as const)("checks both ends of the top-2 selection at %i tokens", (budget, overflow) => {
+    const questionId = "database-after-deletion";
+    expect(risks(questionId, budget, 2)).toEqual(
+      overflow
+        ? [
+            {
+              questionId,
+              method: "vector-memory",
+              overflow,
+              minInputTokens: 73,
+              maxInputTokens: 87,
+            },
+          ]
+        : [],
+    );
+  });
+
+  it("reports all three independent failures and excludes future sessions even with oversized limits", () => {
+    const questionId = "database-before-correction";
+    expect(risks(questionId, 35, 10, 10)).toEqual([
+      {
+        questionId,
+        method: "no-memory",
+        overflow: "certain",
+        minInputTokens: 36,
+        maxInputTokens: 36,
+      },
+      {
+        questionId,
+        method: "sliding-window",
+        overflow: "certain",
+        minInputTokens: 76,
+        maxInputTokens: 76,
+      },
+      {
+        questionId,
+        method: "vector-memory",
+        overflow: "certain",
+        minInputTokens: 76,
+        maxInputTokens: 76,
+      },
+    ]);
+  });
+
+  it("uses the last two visible sessions for the window even when all vector choices fit", () => {
+    const questionId = "database-after-correction";
+    expect(risks(questionId, 86, 1, 2)).toEqual([
+      {
+        questionId,
+        method: "sliding-window",
+        overflow: "certain",
+        minInputTokens: 87,
+        maxInputTokens: 87,
+      },
+    ]);
+    expect(risks(questionId, 87, 1, 2)).toEqual([]);
+  });
+
+  it("allows the no-memory prompt to fit exactly without treating the question as comparable", () => {
+    const questionId = "database-before-correction";
+    expect(risks(questionId, 36, 1)).toEqual([
+      {
+        questionId,
+        method: "sliding-window",
+        overflow: "certain",
+        minInputTokens: 59,
+        maxInputTokens: 59,
+      },
+      {
+        questionId,
+        method: "vector-memory",
+        overflow: "certain",
+        minInputTokens: 53,
+        maxInputTokens: 59,
+      },
+    ]);
   });
 
   it("keeps default plans independent of tokenizer settings", () => {

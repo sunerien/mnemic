@@ -1209,6 +1209,34 @@ four sessions separately instead of four together adds nine minimum calls
 when each session has one message. `splitMinimum` shows the sum, the extra
 calls over a single run and the shortfall against **one** original limit.
 
+Check `fullContext.comparisonRisks` before running the overflow group.
+Only the full-context method can skip an answer because of the budget
+and still produce a comparison. The planner lists the question ID, method
+and input token range wherever it detects an overflow risk.
+
+```sh
+jq '.fullContext.comparisonRisks[] | select(.overflow == "certain")' split.json
+```
+
+- **certain** means even `minInputTokens` exceeds the budget. The no-memory
+  prompt and sliding window have exact counts. Vector memory also has an
+  exact count when `topK` covers all visible sessions.
+- **ranking-dependent** means the shortest vector selection fits but the
+  longest exceeds the budget. The planner sums the smallest and largest
+  `topK` whole-session costs separately, adding the system instruction,
+  question and reply framing once. It never generates embeddings.
+
+For example, if the fixed prompt costs 33 tokens and four sessions cost
+17, 23, 28 and 26, two sessions require 73–87 tokens in total. A budget of
+72 always overflows. At 73 the outcome depends on ranking. At 87 the
+planner omits this risk because every selection fits.
+
+The planner keeps every selected question and leaves call estimates
+unchanged. If a comparison is impossible, adjust the budget or retrieval
+settings consistently for all runs and plan again. An empty risk list
+cannot guarantee a complete report. Mnemic and Mem0-style prompts depend
+on facts produced during the run.
+
 To prepare a separate input for a nonempty group, select `fit` or
 `overflow`. Remove the original call cap to avoid spending it twice.
 
@@ -1221,9 +1249,8 @@ jq -e --arg group fit '
 
 Allocate a fresh `maxModelCalls` to each group before running either one.
 Reranking requires a cap even at planning time. Check both plans against
-the combined budget and keep the reports separate. Other methods can
-still overflow, and a group may lack the observations needed to score
-all six metrics. This check only predicts the full-context split.
+the combined budget and keep the reports separate. A group may still
+lack the observations needed to score all six metrics.
 
 Without the switch, the planner ignores tokenizer settings. Unknown or
 repeated arguments, or an invalid binding in split mode, produce
