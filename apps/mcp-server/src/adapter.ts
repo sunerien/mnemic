@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   ApiError,
+  ErrorCode,
   createApiClient,
   McpRetainSchema,
   McpReceiptSchema,
@@ -187,6 +188,13 @@ export function createAdapter(env: NodeJS.ProcessEnv, transport: typeof fetch = 
           return failure("UNKNOWN_TOOL");
       }
     } catch (error) {
+      if (
+        name === "retain" &&
+        error instanceof ApiError &&
+        ((error.status === 429 && error.code === ErrorCode.MODEL_QUOTA_EXCEEDED) ||
+          (error.status === 503 && error.code === ErrorCode.MODEL_QUOTA_UNAVAILABLE))
+      )
+        return failure(error.code);
       if (error instanceof ApiError && [400, 401, 403, 404, 409, 413, 429].includes(error.status))
         return failure("HTTP_" + error.status);
       return failure(

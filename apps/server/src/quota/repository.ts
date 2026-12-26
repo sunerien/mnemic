@@ -1,3 +1,4 @@
+import { RetryError } from "ai";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { z } from "zod";
@@ -17,6 +18,14 @@ export class ModelQuotaError extends Error {
     this.statusCode = reason === "exhausted" ? 429 : 503;
   }
 }
+/** SDK retries can wrap the final local denial. Provider HTTP statuses alone are ambiguous. */
+export function modelQuotaError(error: unknown): ModelQuotaError | undefined {
+  if (error instanceof ModelQuotaError) return error;
+  if (RetryError.isInstance(error) && error.lastError instanceof ModelQuotaError)
+    return error.lastError;
+  return undefined;
+}
+
 const AdmissionResult = z
   .array(
     z.object({ allowed: z.boolean(), retry_after: z.number().int().min(1).max(86400) }).strict(),

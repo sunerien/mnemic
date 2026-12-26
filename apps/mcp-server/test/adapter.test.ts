@@ -110,3 +110,22 @@ it("fails closed for oversized replies", async () => {
   const call = createAdapter(env, async () => new Response(" ".repeat(2100000) + "[]"));
   expect((await call("list_pending", {})).isError).toBe(true);
 });
+
+it.each([
+  [429, "MODEL_QUOTA_EXCEEDED", "MODEL_QUOTA_EXCEEDED"],
+  [503, "MODEL_QUOTA_UNAVAILABLE", "MODEL_QUOTA_UNAVAILABLE"],
+  [429, "RATE_LIMITED", "HTTP_429"],
+  [503, "INTERNAL_ERROR", "WRITE_UNCONFIRMED_CHECK_BEFORE_RETRY"],
+  [503, "MODEL_QUOTA_EXCEEDED", "WRITE_UNCONFIRMED_CHECK_BEFORE_RETRY"],
+] as const)(
+  "retain distinguishes %i %s without replaying the write",
+  async (status, code, expected) => {
+    const transport = vi.fn(async () =>
+      Response.json({ status, code, detail: "private" }, { status }),
+    );
+    const r = await createAdapter(env, transport)("retain", { text: "keep", confirm: true });
+    expect(r.isError).toBe(true);
+    expect(JSON.parse(r.content[0]!.text)).toEqual({ error: expected });
+    expect(transport).toHaveBeenCalledTimes(1);
+  },
+);

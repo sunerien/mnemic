@@ -282,3 +282,59 @@ it.each([1, 2])(
     expect(logs).not.toContain("private-provider-payload");
   },
 );
+
+it.each([
+  ["exhausted", 429, "MODEL_QUOTA_EXCEEDED"],
+  ["unavailable", 503, "MODEL_QUOTA_UNAVAILABLE"],
+  ["denied SDK retry", 429, "MODEL_QUOTA_EXCEEDED"],
+] as const)(
+  "MCP retain preserves quota errors on %s without feedback retries",
+  async (scenario, status, code) => {
+    const a = build();
+    if (scenario === "exhausted") await createModelQuota(t.db, 1)();
+    if (scenario === "unavailable")
+      await t.sql`alter table model_daily_quota add constraint quota_test_failure check(calls=0) not valid`;
+    if (scenario === "denied SDK retry")
+      m.generate.mockRejectedValueOnce(
+        new APICallError({
+          message: "private-provider-payload",
+          url: "https://example.invalid",
+          requestBodyValues: {},
+          statusCode: 503,
+          isRetryable: true,
+        }),
+      );
+    try {
+      const r = await a.inject({
+        method: "POST",
+        url: `/v1/projects/${projectId}/mcp/retain`,
+        headers,
+        payload: { text: "private MCP text", confirm: true },
+      });
+      expect(r.statusCode).toBe(status);
+      expect(r.headers["content-type"]).toMatch(/^application\/problem\+json/);
+      expect(r.json()).toMatchObject({ status, code });
+      expect(r.headers["cache-control"]).toBe("no-store");
+      expect(r.headers["retry-after"]).toMatch(/^[1-9]\d*$/);
+      if (status === 503) expect(r.headers["retry-after"]).toBe("60");
+      else expect(Number(r.headers["retry-after"])).toBeLessThanOrEqual(86400);
+      expect(logs.match(/model daily quota (exhausted|unavailable)/g)).toHaveLength(1);
+      expect(logs + r.body).not.toMatch(
+        /private MCP text|private-provider-payload|quota_test_failure/,
+      );
+      const calls = scenario === "denied SDK retry" ? 1 : 0;
+      expect(m.generate).toHaveBeenCalledTimes(calls);
+      expect(await t.sql`select id from model_usage where project_id=${projectId}`).toHaveLength(
+        calls,
+      );
+      expect(await t.sql`select id from conversations where project_id=${projectId}`).toEqual([]);
+      expect(await t.sql`select id from observations where project_id=${projectId}`).toEqual([]);
+      expect(
+        await t.sql`select id from audit_log where action='mcp.write' and decision='completed' and meta->>'project_id'=${projectId}`,
+      ).toEqual([]);
+    } finally {
+      if (scenario === "unavailable")
+        await t.sql`alter table model_daily_quota drop constraint quota_test_failure`;
+    }
+  },
+);

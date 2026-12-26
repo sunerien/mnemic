@@ -64,7 +64,7 @@ async function retain(
     ...options,
     usageContext: { projectId, conversationId: null, purpose: "extraction" },
   });
-  const result = await extractCandidates(model, clean.text);
+  const result = await extractCandidates(model, clean.text, { propagateQuotaErrors: true });
   if (result.degraded) throw Error("MCP extraction failed");
 
   const evidenceId = uuidv7(),

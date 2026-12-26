@@ -4,8 +4,7 @@ import { registerMemoryExportRoutes } from "./data-export/routes.js";
 import { HealthResponseSchema } from "./contracts/health.js";
 import { registerDocumentationRoutes } from "./docs/routes.js";
 import { registerAuditRoutes } from "./audit/routes.js";
-import { RetryError } from "ai";
-import { createModelQuota, DailyCallLimit, ModelQuotaError } from "./quota/repository.js";
+import { createModelQuota, DailyCallLimit, modelQuotaError } from "./quota/repository.js";
 import { createRequestRateLimits, type RequestRateLimitOptions } from "./rate-limit.js";
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
@@ -332,13 +331,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    // SDK retries wrap the final local denial; only unwrap this known SDK error shape.
-    const quotaError =
-      error instanceof ModelQuotaError
-        ? error
-        : RetryError.isInstance(error) && error.lastError instanceof ModelQuotaError
-          ? error.lastError
-          : undefined;
+    const quotaError = modelQuotaError(error);
     const status =
       quotaError?.statusCode ??
       (error.statusCode && error.statusCode >= 400 ? error.statusCode : 500);
