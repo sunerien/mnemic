@@ -48,7 +48,7 @@ belongs to a conversation in the same project. The stored Evidence ID must match
 Missing/mismatched anchors, groups, Evidence and extra object fields cannot resolve content.
 
 Reads resolve the original immutable Observation, not a fresh replay or the anchor's value.
-An anchor may be historical or no longer current. Display and resume may show deleted/retracted
+An anchor may be historical or no longer current. Display and resume may show soft-deleted or retracted
 history; model-history injection filters non-active Beliefs for both reference variants. Historical
 citations remain historical context, not new system facts. Existing inherited-message scope and
 file-parent validation still run first. These lookups do not promise a shared snapshot across
@@ -56,8 +56,24 @@ queries or reconstruct an as-of state; canonical rows are checked at read time.
 
 There is one batched version lookup and, only for replay references, one additional batched
 Observation/Evidence lookup across all messages. No per-message database queries are added.
-No migration or content backfill is needed: the existing JSONB column already accepts these
-references. There is no new copy of Evidence, BeliefVersion or Observation data.
+
+## Hard-deleted citations (#11)
+
+Conversation detail and resume expose an optional positive integer `deleted_memory_count` per
+message. It counts verified reference occurrences, including duplicates. Surviving citations
+keep their order in `memories`. A message with only hard-deleted references has an empty array
+and a count. If none are verified the field is absent. CLI resume and Web history display a
+plain notice without links. Existing clients can ignore the field.
+
+Apply migrations 0021 and 0022 first. For unresolved references, display reads make up to two
+extra batched queries. The retired version must belong to a deletion in this project. Replay
+also requires the same deleted Belief on the anchor and retired Observation, the exact Evidence
+ID and matching projects for the Observation and Evidence conversation. Other unresolved
+references remain invisible. Only the count is returned for deleted references.
+
+Model history skips these lookups. Stored message text, including any previous quotation of
+a fact, remains unchanged. Rolling back to the retirement-aware reader hides the notice while
+continuing to omit the deleted citations. Keep the deletion records.
 
 ## Validation and rollout
 

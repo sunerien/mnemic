@@ -8,7 +8,9 @@ import {
 } from "@mnemic/shared/chat";
 import {
   beliefs,
+  beliefDeletions,
   beliefVersions,
+  retiredBeliefVersions,
   observations,
   retiredObservations,
   messages,
@@ -139,4 +141,56 @@ export async function resolveMemoryReferences(
     });
   }
   return result;
+}
+
+/** Display only. A missing citation alone cannot establish a deletion. */
+export async function deletedMemoryReferenceKeys(
+  db: Pick<PostgresJsDatabase, "select">,
+  projectId: string,
+  refs: Reference[],
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  if (!refs.length) return keys;
+  const ids = [
+    ...new Set(refs.map((ref) => (typeof ref === "string" ? ref : ref.anchor_version_id))),
+  ];
+  const versions = await db
+    .select({ version: retiredBeliefVersions.versionId, belief: beliefDeletions.beliefId })
+    .from(retiredBeliefVersions)
+    .innerJoin(beliefDeletions, eq(beliefDeletions.beliefId, retiredBeliefVersions.beliefId))
+    .where(
+      and(eq(beliefDeletions.projectId, projectId), inArray(retiredBeliefVersions.versionId, ids)),
+    );
+  const anchors = new Map(versions.map((row) => [row.version, row.belief]));
+  const replay: ReplayMemoryReference[] = [];
+  for (const ref of refs) {
+    if (typeof ref === "string") {
+      if (anchors.has(ref)) keys.add(ref);
+    } else if (anchors.get(ref.anchor_version_id) === ref.belief_id) {
+      replay.push(ref);
+    }
+  }
+  if (!replay.length) return keys;
+
+  // Validate the original generation and Evidence chain without selecting any values.
+  const sources = await db
+    .select({ id: observations.id, belief: retiredObservations.beliefId, evidence: messages.id })
+    .from(retiredObservations)
+    .innerJoin(observations, eq(observations.id, retiredObservations.observationId))
+    .innerJoin(messages, eq(messages.id, observations.evidenceId))
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(
+      and(
+        eq(observations.projectId, projectId),
+        eq(conversations.projectId, projectId),
+        inArray(observations.id, [...new Set(replay.map((ref) => ref.observation_id))]),
+      ),
+    );
+  const byObservation = new Map(sources.map((row) => [row.id, row]));
+  for (const ref of replay) {
+    const source = byObservation.get(ref.observation_id);
+    if (source?.belief === ref.belief_id && source.evidence === ref.evidence_id)
+      keys.add(memoryReferenceKey(ref));
+  }
+  return keys;
 }

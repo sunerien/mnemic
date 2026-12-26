@@ -78,7 +78,7 @@ export function registerConversationPaths(registry: OpenAPIRegistry) {
     tags: ["Conversations"],
     summary: "Read complete message timeline and resolved memory citations",
     description:
-      "Includes inherited message references, without copying them. Full unpaginated history ordered by msg_time then id. Citations resolve against the same project, including historical/deleted beliefs; foreign or missing citation IDs are omitted. memories=null differs from a present empty array. Optional file metadata does not copy attachment content; raw_text is the stored message. Attachment parent/path constraints are validated at runtime; corrupt history or file parents return409. Query ignored. No model calls.",
+      "Includes inherited message references, without copying them. Full unpaginated history ordered by msg_time then id. Citations resolve against the same project, including soft-deleted and retracted beliefs. The optional deleted_memory_count counts verified hard-deleted citation occurrences per message. It omits their identifiers and values. Unverified references are silently dropped. memories=null differs from a present empty array. Optional file metadata does not copy attachment content; raw_text is the stored message. Attachment parent/path constraints are validated at runtime; corrupt history or file parents return409. Query ignored. No model calls.",
     request: { params: ConversationParamsSchema },
     responses: {
       ...scoped,
@@ -166,7 +166,8 @@ export function registerConversationPaths(registry: OpenAPIRegistry) {
       ...bodyErrors,
       409: error("Reserved conversation, unavailable context, generation busy or service closing."),
       201: {
-        description: "New fork with resumed_from and complete verified message views.",
+        description:
+          "New fork with resumed_from and the same message views as conversation detail, including deleted_memory_count only for verified hard deletions.",
         headers,
         content: { "application/json": { schema: resume } },
       },

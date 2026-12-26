@@ -5,6 +5,9 @@ import type { ApiClient, ConversationDetail } from "@mnemic/shared";
 import { formatDateTime, formatValue } from "../lib/format.js";
 
 const speakerLabels: Record<string, string> = { user: "用户", assistant: "助手", tool: "工具" };
+function hasDeletedCitations(count: unknown): count is number {
+  return typeof count === "number" && Number.isSafeInteger(count) && count > 0;
+}
 
 const props = defineProps<{
   projectId: string;
@@ -86,7 +89,7 @@ onMounted(async () => {
           {{ message.raw_text }}
         </p>
         <div
-          v-if="message.memories?.length"
+          v-if="message.memories?.length || hasDeletedCitations(message.deleted_memory_count)"
           class="mt-4 space-y-2 border-t border-zinc-200/70 pt-3"
         >
           <p class="text-[11px] font-semibold uppercase tracking-wide text-record-700">引用记忆</p>
@@ -106,6 +109,9 @@ onMounted(async () => {
               v-text="'Observation 重放'"
             />
           </RouterLink>
+          <p v-if="hasDeletedCitations(message.deleted_memory_count)" class="text-sm text-zinc-600">
+            {{ message.deleted_memory_count }} 条引用记忆已删除
+          </p>
         </div>
       </li>
     </ol>

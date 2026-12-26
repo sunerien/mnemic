@@ -80,3 +80,32 @@ it("SSE finish accepts replay sources but keeps strict citation fields", () => {
       .success,
   ).toBe(false);
 });
+
+it("preserves an optional positive count on history only", () => {
+  const row = {
+    id: id(6),
+    speaker: "assistant",
+    raw_text: "answer",
+    msg_time: "2026-01-01T00:00:00Z",
+    memories: [],
+  };
+  expect(chat.ConversationMessageSchema.parse(row)).toEqual(row);
+  const marked = { ...row, deleted_memory_count: 2 };
+  expect(chat.ConversationMessageSchema.parse(marked)).toEqual(marked);
+  expect(chat.ChatReplySchema.parse({ ...reply([]), deleted_memory_count: 2 })).toEqual(reply([]));
+});
+it.each([0, -1, 1.5, "1", true, null, Number.MAX_SAFE_INTEGER + 1])(
+  "rejects invalid deleted citation counts %#",
+  (deleted_memory_count) => {
+    expect(
+      chat.ConversationMessageSchema.safeParse({
+        id: id(6),
+        speaker: "assistant",
+        raw_text: "answer",
+        msg_time: "2026-01-01T00:00:00Z",
+        memories: [],
+        deleted_memory_count,
+      }).success,
+    ).toBe(false);
+  },
+);
