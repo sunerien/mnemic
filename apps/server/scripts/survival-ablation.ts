@@ -124,6 +124,7 @@ export function compareSurvivalAblation(input: unknown) {
 
   if (
     matchedFields.some((field) => pair[field] !== variant.pair[field]) ||
+    !isDeepStrictEqual(pair.tokenCounter, variant.pair.tokenCounter) ||
     (pair.rerankerProfile &&
       variant.pair.rerankerProfile &&
       !isDeepStrictEqual(pair.rerankerProfile, variant.pair.rerankerProfile)) ||
@@ -198,6 +199,7 @@ export function compareSurvivalAblation(input: unknown) {
     extractionModel: pair.extractionModel,
     seed: pair.seed,
     inputTokenBudget: pair.inputTokenBudget,
+    ...(pair.tokenCounter && { tokenCounter: pair.tokenCounter }),
     topK: pair.topK,
     ...(pair.resolutionProfile ? { resolutionProfile: pair.resolutionProfile } : {}),
     ...(decayProfile ? { decayProfile } : {}),

@@ -2,8 +2,10 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { expect, it } from "vitest";
+import { tokenCounter } from "./fixtures/budget-tokenizer.js";
 import { datasetId, projects, submission, uuid } from "./fixtures/survival-submission.js";
 import { compareSurvivalAblation } from "../scripts/survival-ablation.js";
+import { compareSurvivalMatrix } from "../scripts/survival-matrix.js";
 import { scoreSurvivalBatch } from "../scripts/survival-batch.js";
 import { scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
 
@@ -804,3 +806,44 @@ it("requires the invocation counter on every measured submission", () => {
   expect(() => scoreSurvivalBatch([data])).toThrow();
   expect(() => scoreSurvivalPair(data)).toThrow();
 });
+
+it("keeps the token counter through both Survival ablation layouts and the matrix", async () => {
+  const { control, variant } = ablationParts(2);
+  for (const { pair } of [...control, ...variant]) Object.assign(pair, { tokenCounter });
+  expect(scoreSurvivalBatch(control)).toHaveProperty("tokenCounter", tokenCounter);
+  expect(compareSurvivalAblation({ control: control[0], variant: variant[0] })).toHaveProperty(
+    "tokenCounter",
+    tokenCounter,
+  );
+  expect(compareSurvivalAblation({ control, variant })).toHaveProperty(
+    "tokenCounter",
+    tokenCounter,
+  );
+  expect((await compareSurvivalMatrix([control, variant])).settings).toHaveProperty(
+    "tokenCounter",
+    tokenCounter,
+  );
+});
+
+it.each([null, { replyTokens: 0 }, { tokenizerConfigSha256: "f".repeat(64) }])(
+  "refuses to pool different or unrecorded Survival token counters %#",
+  async (change) => {
+    const { control, variant } = ablationParts(2);
+    for (const { pair } of control) Object.assign(pair, { tokenCounter });
+    if (change) {
+      for (const { pair } of variant)
+        Object.assign(pair, { tokenCounter: { ...tokenCounter, ...change } });
+    }
+    expect(() => compareSurvivalAblation({ control: control[0], variant: variant[0] })).toThrow(
+      "MISMATCHED_SURVIVAL_ABLATION_RUNS",
+    );
+    expect(() => compareSurvivalAblation({ control, variant })).toThrow(
+      "MISMATCHED_SURVIVAL_ABLATION_RUNS",
+    );
+    await expect(compareSurvivalMatrix([control, variant])).rejects.toThrow(
+      "MISMATCHED_SURVIVAL_ABLATION_RUNS",
+    );
+    Object.assign(variant[1]!.pair, { tokenCounter });
+    expect(() => scoreSurvivalBatch(variant)).toThrow("MISMATCHED_SURVIVAL_BATCH_SETTINGS");
+  },
+);

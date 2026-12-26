@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { z } from "zod";
+import { tokenCounterSchema } from "./benchmark-token-counter.js";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import { prepareMemoryBaselineBundle } from "./memory-baseline-bundle.js";
 import { inspectMemoryBaselineReview } from "./memory-baseline-review.js";
@@ -40,6 +41,7 @@ const runSchema = z
   .object({
     suite: z.unknown(),
     modelCallBudget: survivalCallBudgetSchema.optional(),
+    tokenCounter: tokenCounterSchema.optional(),
     mnemic: z
       .object({
         schemaVersion: z.literal(1),
@@ -211,6 +213,7 @@ export function benchmarkSettings({
   suite,
   mnemic,
   modelCallBudget,
+  tokenCounter,
 }: ReturnType<typeof prepareMemoryBenchmarkReview>) {
   return {
     schemaVersion: suite.schemaVersion,
@@ -227,6 +230,7 @@ export function benchmarkSettings({
     candidateLimit: suite.candidateLimit,
     topK: suite.topK,
     seed: suite.seed,
+    ...(tokenCounter && { tokenCounter }),
     modelCallLimit: modelCallBudget?.limit ?? null,
   };
 }

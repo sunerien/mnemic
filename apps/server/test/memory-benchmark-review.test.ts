@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { describe, expect, it } from "vitest";
+import { tokenCounter } from "./fixtures/budget-tokenizer.js";
 import { runMemoryBaselineSuite } from "../scripts/context-baselines.js";
 import {
   compareMemoryBenchmarkAblation,
@@ -2388,4 +2389,59 @@ it("rejects empty or incomplete groups, duplicate switches, compound changes and
   await expect(compareMemoryBenchmarkMatrix([control, gate, write, read])).rejects.toThrow(
     "BENCHMARK_REVIEW_MISMATCH",
   );
+});
+
+it("retains the token counter in benchmark settings and verifies the review copy", async () => {
+  const { control, variant } = await ablation();
+  for (const arm of [control, variant]) {
+    Object.assign(arm.run, { tokenCounter });
+    Object.assign(arm.review, { tokenCounter });
+  }
+  expect(buildMemoryBenchmarkReport(control).settings).toHaveProperty("tokenCounter", tokenCounter);
+  expect(compareMemoryBenchmarkAblation({ control, variant }).settings).toHaveProperty(
+    "tokenCounter",
+    tokenCounter,
+  );
+  expect((await compareMemoryBenchmarkMatrix([control, variant])).settings).toHaveProperty(
+    "tokenCounter",
+    tokenCounter,
+  );
+  Object.assign(control.review, { tokenCounter: { ...tokenCounter, replyTokens: 0 } });
+  expect(() => buildMemoryBenchmarkReport(control)).toThrow("BENCHMARK_REVIEW_MISMATCH");
+});
+
+it.each([
+  null,
+  { replyTokens: 4 },
+  { perMessageTokens: 0 },
+  { tokenizerSha256: "c".repeat(64) },
+  { tokenizerConfigSha256: "d".repeat(64) },
+])("rejects unmatched benchmark token counters %#", async (change) => {
+  const { control, variant } = await ablation();
+  for (const target of [control.run, control.review]) Object.assign(target, { tokenCounter });
+  if (change) {
+    for (const target of [variant.run, variant.review])
+      Object.assign(target, { tokenCounter: { ...tokenCounter, ...change } });
+  }
+  expect(() => compareMemoryBenchmarkAblation({ control, variant })).toThrow(
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  );
+  await expect(compareMemoryBenchmarkMatrix([control, variant])).rejects.toThrow(
+    "MISMATCHED_BENCHMARK_SETTINGS",
+  );
+});
+
+it.each([
+  { algorithm: "unknown" },
+  { tokenizerSha256: "a".repeat(63) },
+  { tokenizerConfigSha256: "g".repeat(64) },
+  { perMessageTokens: -1 },
+  { replyTokens: 2 ** 31 },
+  { replyTokens: 1.5 },
+  { tokenizerFile: "private" },
+])("rejects a malformed token counter %#", async (change) => {
+  const run = await fixture();
+  expect(() =>
+    prepareMemoryBenchmarkReview({ ...run, tokenCounter: { ...tokenCounter, ...change } }),
+  ).toThrow();
 });

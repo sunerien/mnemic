@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -603,6 +604,64 @@ describe("eval:provider", () => {
     expect(calls.some((call) => call.model === models.chat)).toBe(false);
     expect(calls).toHaveLength(13);
     expect(JSON.parse(result.stdout).run.modelCallBudget.used).toBe(13);
+  });
+
+  it("records the token counter from the loaded bytes in both review formats without paths", async () => {
+    const first = await command(args, { options });
+    expect(first.status, first.stderr).toBe(0);
+    const { run } = JSON.parse(first.stdout);
+    const expected = {
+      algorithm: "role-content-v1",
+      tokenizerSha256: createHash("sha256")
+        .update(readFileSync(join(dir, "tokenizer.json")))
+        .digest("hex"),
+      tokenizerConfigSha256: createHash("sha256").update("{}").digest("hex"),
+      perMessageTokens: 3,
+      replyTokens: 2,
+    };
+    expect(run.tokenCounter).toEqual(expected);
+    expect(prepareMemoryBenchmarkReview(run)).toHaveProperty("tokenCounter", expected);
+    const second = await command(["survival", "--allow-billable"], { options: survival });
+    expect(second.status, second.stderr).toBe(0);
+    const pair = JSON.parse(second.stdout);
+    const draft = prepareSurvivalReview(pair);
+    expect(draft.pair).toHaveProperty("tokenCounter", expected);
+    expect(scoreSurvivalPair(draft)).toHaveProperty("tokenCounter", expected);
+    expect(first.stdout + second.stdout).not.toContain(dir);
+  });
+
+  it("identifies token counter assets by bytes across moves and config-only changes", async () => {
+    const moved = writeBudgetTokenizerFixture(mkdtempSync(join(dir, "other-")));
+    const read = async () => {
+      const result = await command(
+        args,
+        { options },
+        {
+          MNEMIC_EVAL_TOKENIZER_JSON: JSON.stringify({
+            ...JSON.parse(tokenizer),
+            ...moved,
+            perMessageTokens: 0,
+            replyTokens: 1,
+          }),
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout).run.tokenCounter;
+    };
+    const first = await read();
+    expect(first).toMatchObject({ perMessageTokens: 0, replyTokens: 1 });
+    expect(first.tokenizerSha256).toBe(
+      createHash("sha256")
+        .update(readFileSync(join(dir, "tokenizer.json")))
+        .digest("hex"),
+    );
+    appendFileSync(moved.tokenizerConfigFile, "\n");
+    const second = await read();
+    expect(second).toEqual({
+      ...first,
+      tokenizerConfigSha256: createHash("sha256").update("{}\n").digest("hex"),
+    });
+    expect(second.tokenizerConfigSha256).not.toBe(first.tokenizerConfigSha256);
   });
 
   it("runs Survival from the planner input and preserves unpriced usage", async () => {
