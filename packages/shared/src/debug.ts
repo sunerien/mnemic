@@ -1,10 +1,18 @@
 import { z } from "zod";
+import { FileToolName, ToolResultStatus } from "./tool-event.js";
 const id = z.string().uuid().toLowerCase();
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const project = { project_id: id, conversation_id: id.optional() };
 const event = <T extends string, S extends z.ZodRawShape>(name: T, detail: S) =>
   z.object({ event: z.literal(name), target_id: id, detail: z.object(detail).strict() }).strict();
 export const DebugEventSchema = z.discriminatedUnion("event", [
+  event("tool.execution", {
+    ...project,
+    conversation_id: id,
+    call_id: id,
+    tool_name: FileToolName,
+    result_status: ToolResultStatus,
+  }),
   event("memory.write.failed", { ...project, phase: z.enum(["extraction", "gate", "ingest"]) }),
   event("memory.retrieval.completed", {
     ...project,

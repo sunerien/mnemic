@@ -52,6 +52,13 @@ def wait_for(text, pattern=False):
         read_once(min(0.2, max(0, deadline - time.monotonic())))
 
 
+def command(line, expected):
+    os.write(master, line.encode())
+    wait_for("> " + line)
+    os.write(master, b"\r")
+    wait_for(expected)
+
+
 try:
     wait_for("会话 [0-9a-f-]{36}", True)
     os.write(master, b"@missing")
@@ -72,6 +79,16 @@ try:
     wait_for("已截断")
     wait_for("未召回跨会话记忆；已提供项目文件上下文。")
     wait_for("PTY FILE ANSWER")
+    command('/tool write_file {"path":"local.txt","content":"NEVER_WRITTEN"}', "工具调用已拒绝")
+    assert not os.path.exists(os.path.join(root, "local.txt"))
+    command('/permissions confirm', "权限 confirm")
+    command('/tool write_file {"path":"local.txt","content":"LOCAL_ONLY_TOOL"}', "审批确认")
+    os.write(master, b"1")
+    wait_for("文件已写入")
+    command('/tool read_file {"path":"local.txt"}', "本地工具 · read_file")
+    wait_for("LOCAL_ONLY_TOOL")
+    command('/tool list_dir {"path":"."}', "本地工具 · list_dir")
+    wait_for("local.txt")
     os.write(master, b"/exit")
     wait_for("> /exit")
     os.write(master, b"\r")

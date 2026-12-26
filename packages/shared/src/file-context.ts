@@ -42,6 +42,19 @@ const Path = z
         path.split("/").every((part) => part !== "" && part !== "." && part !== "..")),
     "非法项目相对路径",
   );
+/** CLI-only restriction. Keep the persisted attachment contract backward compatible. */
+export function isApprovalStorePath(path: string): boolean {
+  return path.split("/").some((part) => part.toLowerCase() === ".mnemic-approvals");
+}
+const ToolPath = Path.refine((path) => !isApprovalStorePath(path));
+export const ToolReadSchema = z.object({ path: ToolPath.refine((p) => p !== ".") }).strict();
+export const ToolListSchema = z.object({ path: ToolPath }).strict();
+export const ToolWriteSchema = ToolReadSchema.extend({
+  content: z
+    .string()
+    .max(65536)
+    .refine((s) => !s.includes("\0") && !/\p{Cs}/u.test(s) && utf8(s).length <= 65536),
+});
 const fields = {
   kind: z.enum(["file", "directory"]),
   path: Path,

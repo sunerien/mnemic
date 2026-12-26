@@ -7,6 +7,7 @@ import { ChatApp } from "../src/ChatApp.js";
 import { ChatSession } from "../src/chat-session.js";
 import { ApprovalController } from "../src/approval-controller.js";
 import { ApprovalStore } from "../src/approval-store.js";
+import type { ToolEvent } from "@mnemic/shared";
 const project = "01920000-0000-7000-8000-000000000001";
 let root: string, approval: ApprovalController;
 beforeEach(async () => {
@@ -42,6 +43,7 @@ function setup() {
       extraction_triggered: false,
     })),
     sendMessage: vi.fn(),
+    recordToolEvent: vi.fn(async (_p: string, event: ToolEvent) => event),
     listBeliefs: vi.fn(),
     deleteBelief: vi.fn(),
     recallBeliefs: vi.fn(),
@@ -60,6 +62,27 @@ function setup() {
   );
   return { view, api };
 }
+it("shows local write details, never treats Enter as approval, runs only after a once answer", async () => {
+  const { view, api } = setup();
+  await vi.waitFor(() => expect(view.lastFrame()).toContain("会话 " + project));
+  const command = '/tool write_file {"path":"old.ts","content":"local  value"}';
+  view.stdin.write(command);
+  await vi.waitFor(() => expect(view.lastFrame()).toContain("> /tool write_file"));
+  view.stdin.write("\r");
+  await vi.waitFor(() => expect(view.lastFrame()).toContain("审批确认"));
+  expect(view.lastFrame()).toContain("local  value");
+  expect(view.lastFrame()).toContain("12 字节");
+  view.stdin.write("\r");
+  expect(await readFile(join(root, "old.ts"), "utf8")).toBe("unchanged");
+  view.stdin.write("1");
+  await vi.waitFor(() => expect(view.frames.join("\n")).toContain("文件已写入"));
+  expect(await readFile(join(root, "old.ts"), "utf8")).toBe("local  value");
+  expect(api.recordToolEvent.mock.calls.map(([, e]) => e.result_status)).toEqual([
+    "started",
+    "succeeded",
+  ]);
+  expect(api.sendMessage).not.toHaveBeenCalled();
+});
 it("permissions history queries only server audit history, not local grant storage or models", async () => {
   const { view, api } = setup();
   await vi.waitFor(() => expect(view.lastFrame()).toContain(`会话 ${project}`));

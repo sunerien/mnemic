@@ -17,6 +17,7 @@ describe("local slash command registry (#32, 1/3)", () => {
       "config",
       "permissions",
       "usage",
+      "tool",
     ]);
     for (const command of SLASH_COMMANDS) {
       expect(slashHelp()).toContain(command.usage);
@@ -33,6 +34,23 @@ describe("local slash command registry (#32, 1/3)", () => {
 
   it.each(["", "   ", "\n\t"])("ignores empty input %j", (text) => {
     expect(parseChatInput(text)).toEqual({ kind: "empty" });
+  });
+  it("preserves quoted whitespace and never accepts model-shaped extra text as a tool", () => {
+    const command = '/tool write_file {"path":"a  b","content":"one  two\\n"}';
+    expect(parseChatInput(command)).toEqual({
+      kind: "command",
+      name: "tool",
+      tool: "write_file",
+      input: { path: "a  b", content: "one  two\n" },
+    });
+    expect(parseChatInput("please " + command).kind).toBe("message");
+    for (const bad of [
+      "/tool run_command {}",
+      "/tool write_file {",
+      "/tool list_dir {} extra",
+      "/tool __proto__ {}",
+    ])
+      expect(parseChatInput(bad).kind).toBe("error");
   });
 
   it.each(["  keep my spacing  ", "C:/project", "请解释 /new", "https://example.com"])(
@@ -85,6 +103,7 @@ describe("local slash command registry (#32, 1/3)", () => {
         "/config",
         "/permissions",
         "/usage",
+        "/tool",
       ],
     });
     for (const text of ["plain", "/unknown", "/resume ", `/resume ${id}`, "/he extra", "/he\n"]) {
@@ -111,6 +130,7 @@ describe("local slash command registry (#32, 1/3)", () => {
         "/config",
         "/permissions",
         "/usage",
+        "/tool",
       ],
     });
     for (const suffix of ["/unknown", "/resume ", "/he extra", "normal text"]) {

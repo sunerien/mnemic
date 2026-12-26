@@ -17,6 +17,8 @@ import { runApprovalHistory, type ApprovalHistoryApi } from "./approval-audit.js
 import { completeFileInput } from "./file-input.js";
 import { FileReferenceError } from "./file-references.js";
 import { runUsageCommand, type UsageApi } from "./usage-commands.js";
+import { fileToolRegistry, runFileTool, type ToolApi } from "./file-tools.js";
+import { ToolWriteSchema } from "@mnemic/shared/file-context";
 
 interface Block {
   id: number;
@@ -32,7 +34,11 @@ export function ChatApp({
   onDone,
 }: {
   session: ChatSession;
-  memoryApi: MemoryApi & RecallApi & ManagementApi & ApprovalHistoryApi & Partial<UsageApi>;
+  memoryApi: MemoryApi &
+    RecallApi &
+    ManagementApi &
+    ApprovalHistoryApi &
+    Partial<UsageApi & ToolApi>;
   approval?: ApprovalController;
   onDone: (code: number) => void;
 }) {
@@ -61,7 +67,9 @@ export function ChatApp({
   const closingRef = useRef(false);
   const mounted = useRef(true);
   const sequence = useRef(0);
-  const pendingCommand = useRef<Promise<string> | undefined>(undefined);
+  const pendingCommand = useRef<Promise<unknown> | undefined>(undefined);
+  const toolPreview = useRef("");
+  const toolAuditFailure = useRef("");
   const completionSequence = useRef(0);
   const append = (label: string, text: string, color: Block["color"]) => {
     if (mounted.current) {
@@ -124,6 +132,10 @@ export function ChatApp({
       code = 1;
       // A queued React block may never render after exit(); emit the final diagnostic directly.
       write(`提交未确认\n${terminalText(chatFailure(error), true)}\n`);
+    }
+    if (toolAuditFailure.current) {
+      code = 1;
+      write(terminalText(toolAuditFailure.current) + "\n");
     }
     onDone(code);
     exit();
@@ -234,6 +246,41 @@ export function ChatApp({
         if (mounted.current) setId(row.id);
         append("续聊会话", "已引用目标会话历史；原会话与切换前会话保持只读。", "gray");
         appendHistory();
+      } else if (parsed.kind === "command" && parsed.name === "tool") {
+        if (!parsed.tool) {
+          append(
+            "本地文件工具",
+            fileToolRegistry.map((t) => `${t.name} · ${t.permission}`).join("\n") +
+              '\n/tool list_dir {"path":"."}\n/tool read_file {"path":"README.md"}\n/tool write_file {"path":"note.txt","content":"hello"}\n默认只读。写入会替换整个文件，覆盖时始终询问。',
+            "gray",
+          );
+        } else if (!session.id || !approval || !memoryApi.recordToolEvent) {
+          append("未执行", "文件工具需要已连接的会话、审批与审计。", "red");
+        } else {
+          if (parsed.tool === "write_file") {
+            const args = ToolWriteSchema.safeParse(parsed.input);
+            if (args.success) {
+              const literal = terminalLiteral(args.data.content);
+              toolPreview.current = `${Buffer.byteLength(args.data.content)} 字节 · ${literal.length > 512 ? literal.slice(0, 512) + "…（仅展示开头）" : literal}`;
+            }
+          }
+          const job = runFileTool(
+            approval,
+            { recordToolEvent: memoryApi.recordToolEvent },
+            session.projectId,
+            session.id,
+            parsed.tool,
+            parsed.input,
+          );
+          pendingCommand.current = job;
+          const result = await job;
+          if (result.status === "audit_error") toolAuditFailure.current = result.output;
+          append(
+            "本地工具 · " + parsed.tool,
+            result.output,
+            result.status === "succeeded" ? "white" : "red",
+          );
+        }
       } else if (parsed.kind === "command" && parsed.name === "permissions") {
         if (!approval) throw new Error("审批控制器未初始化。");
         if (parsed.action === "mode") approval.setMode(parsed.mode);
@@ -264,7 +311,7 @@ export function ChatApp({
         } else
           append(
             "权限",
-            `${approval.mode} · ${approval.root}\n授权目录 ${terminalLiteral(approval.storageDirectory)}\n仅控制未来文件/命令 Tools，当前没有执行器。`,
+            `${approval.mode} · ${approval.root}\n授权目录 ${terminalLiteral(approval.storageDirectory)}\n/tool 写文件受当前模式控制，覆盖已有文件始终需要单次授权。`,
             "gray",
           );
       } else if (parsed.kind === "command" && parsed.name === "usage") {
@@ -355,6 +402,7 @@ export function ChatApp({
       } else append("错误", chatFailure(error), "red");
     } finally {
       pendingCommand.current = undefined;
+      toolPreview.current = "";
       busyRef.current = false;
       if (mounted.current) {
         setBusy(false);
@@ -398,6 +446,7 @@ export function ChatApp({
             审批确认 · {approval.pending.evaluation.operation}
           </Text>
           <Text>{terminalText(approval.pending.evaluation.target)}</Text>
+          {toolPreview.current && <Text>整文件写入预览 · {toolPreview.current}</Text>}
           {approval.pending.command && <Text>{terminalLiteral(approval.pending.command)}</Text>}
           <Text>
             {approval.pending.answering
