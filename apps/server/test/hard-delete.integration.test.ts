@@ -6,6 +6,8 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { uuidv7 } from "uuidv7";
 import { DEFAULT_FEATURE_FLAGS } from "@mnemic/shared/flags";
 import { hardDeleteBelief } from "../src/beliefs/hard-delete.js";
+import { answerMemories } from "../src/chat/answer-memory.js";
+import { saveAnswer } from "../src/chat/respond.js";
 import { attachAuthority } from "../src/extraction/authority.js";
 import { ingestCandidate } from "../src/ingest/ingest.js";
 import { retrieve } from "../src/retrieval/search.js";
@@ -23,18 +25,25 @@ afterAll(async () => {
 
 const oldValue = "cobalt private source";
 const newValue = "cobalt private replacement";
+const lateValue = "private historical branch";
+const evidenceText = (value: string) => `raw-evidence-only: ${value}`;
 const flagsSnapshot = {
   schema_version: 1 as const,
   revision: 0,
   flags: { ...DEFAULT_FEATURE_FLAGS, retrieval_vector: false },
 };
-async function seed(profile = true, projectId = uuidv7(), subject = "demo") {
+async function seed(
+  profile = true,
+  projectId = uuidv7(),
+  subject = "demo",
+  withLateEvidence = false,
+) {
   const conversation = uuidv7();
   await t.sql`insert into projects(id,name) values(${projectId},'delete fixture') on conflict do nothing`;
   await t.sql`insert into conversations(id,project_id) values(${conversation},${projectId})`;
   async function add(value: string, intent: "UPDATE" | "ASSERT", time: string) {
     const evidence = uuidv7();
-    await t.sql`insert into messages(id,conversation_id,speaker,raw_text,msg_time) values(${evidence},${conversation},'user',${value},now())`;
+    await t.sql`insert into messages(id,conversation_id,speaker,raw_text,msg_time) values(${evidence},${conversation},'user',${evidenceText(value)},now())`;
     return ingestCandidate(
       t.db,
       projectId,
@@ -59,11 +68,13 @@ async function seed(profile = true, projectId = uuidv7(), subject = "demo") {
   const first = await add(oldValue, "ASSERT", "2025-01-01");
   const ignored = await add("different", "ASSERT", "2025-01-02");
   const updated = await add(newValue, "UPDATE", "2025-01-03");
+  const sources = [first, ignored, updated];
+  if (withLateEvidence) sources.push(await add(lateValue, "UPDATE", "2024-12-01"));
   const beliefId = first.beliefId!;
   await t.sql`update beliefs set profile_dirty=false where id=${beliefId}`;
   const versions =
     await t.sql`select id from belief_versions where belief_id=${beliefId} order by id`;
-  expect(versions).toHaveLength(2);
+  expect(versions).toHaveLength(withLateEvidence ? 3 : 2);
   const vector = JSON.stringify(Array(1024).fill(0.25));
   await t.sql`insert into memory_embeddings(id,belief_version_id,embedding,model)
  select gen_random_uuid(),v.id,${vector}::vector,'offline' from belief_versions v cross join generate_series(1,2) where v.belief_id=${beliefId}`;
@@ -71,7 +82,7 @@ async function seed(profile = true, projectId = uuidv7(), subject = "demo") {
     projectId,
     beliefId,
     versionIds: versions.map((v) => String(v.id)),
-    observationIds: [first, ignored, updated].map((r) => r.observationId!),
+    observationIds: sources.map((r) => r.observationId!),
     input: { projectId, beliefId, confirm: true },
   };
 }
@@ -132,7 +143,7 @@ it.each([true, false])(
     const retained =
       await t.sql`select o.value,m.raw_text from observations o join messages m on m.id=o.evidence_id where o.id in ${t.sql(f.observationIds)}`;
     expect(retained).toHaveLength(3);
-    expect(retained).toContainEqual({ value: oldValue, raw_text: oldValue });
+    expect(retained).toContainEqual({ value: oldValue, raw_text: evidenceText(oldValue) });
   },
 );
 
@@ -302,6 +313,124 @@ async function check(response: Response, status: number) {
   expect(problem).toMatchObject({ status, requestId: response.headers.get("x-request-id") });
   expect(JSON.stringify(problem)).not.toMatch(/private|secret-sentinel|audit_log|postgres/i);
 }
+
+it("propagates HTTP deletion through late evidence, replay traces and saved citations", async () => {
+  const f = await seed(true, uuidv7(), "private-subject", true);
+  const lateId = f.versionIds[2]!;
+  const [original, , current, late] = f.observationIds;
+  const before = await state(f);
+  expect(before.vectors).toHaveLength(6);
+  expect(before.versions).toMatchObject([
+    { value: oldValue, source_observation_id: original },
+    { value: newValue, source_observation_id: current },
+    {
+      value: lateValue,
+      source_observation_id: late,
+      supersedes_version_id: null,
+      valid_to: expect.any(String),
+    },
+  ]);
+  expect(JSON.stringify([before.belief, before.versions])).not.toContain("raw-evidence-only");
+  expect(before.traces).toHaveLength(3);
+  expect(JSON.stringify(before.traces)).not.toMatch(/private|raw-evidence-only|different/);
+
+  const search = () =>
+    retrieve(t.db, TEST_MASTER_KEY, f.projectId, "cobalt", {
+      flagsSnapshot: {
+        ...flagsSnapshot,
+        flags: { ...flagsSnapshot.flags, read_time_resolution: true },
+      },
+      fusion: { mode: "rrf", threshold: 0.001 },
+      readTimeResolution: true,
+      memoryBudget: { maxTokens: 512, countTokens: (text: string) => text.length },
+    });
+  const initial = await search();
+  const { memories } = answerMemories(initial, f.projectId);
+  expect(memories).toMatchObject([{ value: newValue, belief_version_id: null }]);
+  const trace = async () => {
+    const [row] = await t.sql`select * from retrieval_traces where id=${initial.traceId}`;
+    return row!;
+  };
+  const retained = await trace();
+  expect(retained.candidates).toMatchObject([
+    {
+      beliefVersionId: f.versionIds[1],
+      rankFusion: { mode: "rrf" },
+      readTimeResolution: { status: "selected", memoryBudget: { contextPosition: 1 } },
+    },
+  ]);
+  expect(retained.candidates[0].readTimeResolution.decisions).toContainEqual(
+    expect.objectContaining({ observationId: late, reason: "late_evidence" }),
+  );
+  expect(JSON.stringify(retained)).not.toMatch(/private|raw-evidence-only|different/);
+
+  // Keep the answer separate from the original Evidence, which intentionally survives.
+  const conversation = uuidv7();
+  const answer = uuidv7();
+  await t.sql`insert into conversations(id,project_id) values(${conversation},${f.projectId})`;
+  expect(
+    await saveAnswer(t.db, conversation, answer, "saved answer", [
+      {
+        belief_id: f.beliefId,
+        belief_version_id: lateId,
+        subject: "private-subject",
+        attribute: "engine",
+        value: lateValue,
+      },
+      ...memories,
+    ]),
+  ).toBe(true);
+  const [saved] = await t.sql`select memories from messages where id=${answer}`;
+  expect(saved?.memories).toEqual([
+    lateId,
+    {
+      kind: "observation_replay",
+      belief_id: f.beliefId,
+      anchor_version_id: f.versionIds[1],
+      observation_id: current,
+      evidence_id: expect.any(String),
+    },
+  ]);
+  const history = async () => {
+    const response = await fetch(`${base}/projects/${f.projectId}/conversations/${conversation}`, {
+      headers,
+    });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  expect(await history()).toMatchObject({
+    messages: [{ memories: [{ value: lateValue }, { value: newValue }] }],
+  });
+  await check(await send(f), 204);
+  const after = await history();
+  expect(after).toMatchObject({
+    messages: [{ raw_text: "saved answer", memories: [], deleted_memory_count: 2 }],
+  });
+  const serialized = JSON.stringify(after);
+  expect(serialized).not.toMatch(/private|raw-evidence-only/);
+  for (const id of [
+    f.beliefId,
+    ...f.versionIds,
+    ...f.observationIds,
+    saved!.memories[1].evidence_id,
+  ])
+    expect(serialized).not.toContain(id);
+  expect(await state(f)).toMatchObject({
+    belief: null,
+    versions: null,
+    vectors: null,
+    traces: null,
+    anchors: [...f.versionIds].sort(),
+    retired: [...f.observationIds].sort(),
+    deletion: { profile_dirty: true },
+  });
+  expect(await search()).toMatchObject({
+    candidates: [],
+    abstained: true,
+    readTimeContext: { memories: [], abstained: true },
+  });
+  expect(await trace()).toEqual(retained);
+});
 
 it("executes the contract confirmation and only acknowledges a committed scoped purge", async () => {
   const f = await seed();
