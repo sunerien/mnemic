@@ -85,6 +85,7 @@ export async function readReadTimeReplays(db: Pick<PostgresJsDatabase, "execute"
           and bv.belief_id=b.id and bv.recorded_to is null
         join observations anchor on anchor.id=bv.source_observation_id
           and anchor.project_id=b.project_id and anchor.subject=b.subject and anchor.attribute=b.attribute
+          and not exists (select 1 from retired_observations r where r.observation_id=anchor.id)
         cross join lateral (
           select obs.id,obs.project_id as "projectId",obs.subject,obs.attribute,
             obs.evidence_id as "evidenceId",obs.value,octet_length(obs.value::text) as value_bytes,
@@ -97,6 +98,8 @@ export async function readReadTimeReplays(db: Pick<PostgresJsDatabase, "execute"
           left join messages m on m.id=obs.evidence_id
           left join conversations c on c.id=m.conversation_id
           where obs.project_id=b.project_id and obs.subject=b.subject and obs.attribute=b.attribute
+            -- Exclude former generations before applying either history budget.
+            and not exists (select 1 from retired_observations r where r.observation_id=obs.id)
           order by obs.recorded_at,obs.id limit ${MAX_REPLAY_OBSERVATIONS + 1}
         ) o
       )

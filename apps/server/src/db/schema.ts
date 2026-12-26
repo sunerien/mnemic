@@ -171,6 +171,17 @@ export const observations = pgTable("observations", {
   isProfile: boolean("is_profile").notNull().default(false),
 });
 
+/**
+ * #11 Observation owner: immutable sources retired by a hard-deleted Belief.
+ * Project scope follows the Observation FK. The former Belief must be removable.
+ */
+export const retiredObservations = pgTable("retired_observations", {
+  observationId: uuid("observation_id")
+    .primaryKey()
+    .references(() => observations.id),
+  beliefId: uuid("belief_id").notNull(),
+});
+
 /** Belief：当前信念（project_id+subject+attribute 唯一逻辑实体） */
 export const beliefs = pgTable(
   "beliefs",

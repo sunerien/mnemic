@@ -64,6 +64,38 @@ async function views(f: Awaited<ReturnType<typeof fixture>>, activeOnly = false)
   const [conv] = await t.db.select().from(conversations).where(eq(conversations.id, f.c));
   return messageViews(t.db, f.p, await loadConversationMessages(t.db, conv!), activeOnly);
 }
+it("a retired replay source is absent from HTTP and model history even under a live same-group anchor", async () => {
+  const f = await fixture();
+  await t.sql`insert into retired_observations(observation_id,belief_id) values(${f.o},${uuidv7()})`;
+  const response = await fetch(`${address}/projects/${f.p}/conversations/${f.c}`, {
+    headers: { authorization: "Bearer offline-replay-test-token-000000000000" },
+  });
+  expect(response.status).toBe(200);
+  const json = await response.json();
+  expect(validateDetail(json), JSON.stringify(validateDetail.errors)).toBe(true);
+  const body = ConversationDetailSchema.parse(json);
+  expect(body.messages[1]?.memories?.map((m) => m.belief_version_id)).toEqual([f.v]);
+  const [conv] = await t.db.select().from(conversations).where(eq(conversations.id, f.c));
+  const history = await modelHistory(t.db, f.p, await loadConversationMessages(t.db, conv!));
+  expect(JSON.stringify(history)).toContain("PostgreSQL anchor sentinel");
+  expect(JSON.stringify([json, history])).not.toContain("SQLite alternate sentinel");
+  expect((await t.sql`select memories from messages where id=${f.a}`)[0]?.memories).toEqual([
+    f.ref,
+    f.v,
+  ]);
+});
+
+it("a retired anchor source invalidates legacy and replay citations together", async () => {
+  const f = await fixture();
+  const source = uuidv7();
+  await t.sql`insert into observations(id,project_id,type,subject,attribute,value,assertion_intent,source_type,authority,evidence_id)
+    values(${source},${f.p},'fact','app','database','"old"','ASSERT','USER_EXPLICIT',60,${f.e})`;
+  await t.sql`update belief_versions set source_observation_id=${source} where id=${f.v}`;
+  await t.sql`insert into retired_observations(observation_id,belief_id) values(${source},${uuidv7()})`;
+  expect((await views(f))[1]?.memories).toEqual([]);
+  expect((await views(f, true))[1]?.memories).toEqual([]);
+});
+
 it("real HTTP history resolves mixed citations from actual Observation and original version", async () => {
   const f = await fixture();
   const response = await fetch(`${address}/projects/${f.p}/conversations/${f.c}`, {

@@ -148,6 +148,13 @@
       "when": 1797921920360,
       "tag": "0020_salience_confirmation",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798281596649,
+      "tag": "0021_retired_observations",
+      "breakpoints": true
     }
   ]
 }

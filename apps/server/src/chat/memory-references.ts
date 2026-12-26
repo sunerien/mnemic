@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { z } from "zod";
 import {
@@ -6,7 +6,14 @@ import {
   type ReplayMemoryReference,
   type CitedMemory,
 } from "@mnemic/shared/chat";
-import { beliefs, beliefVersions, observations, messages, conversations } from "../db/schema.js";
+import {
+  beliefs,
+  beliefVersions,
+  observations,
+  retiredObservations,
+  messages,
+  conversations,
+} from "../db/schema.js";
 
 type Reference = string | ReplayMemoryReference;
 const UUID = z.string().uuid().toLowerCase();
@@ -54,8 +61,13 @@ export async function resolveMemoryReferences(
         })
         .from(beliefVersions)
         .innerJoin(beliefs, eq(beliefVersions.beliefId, beliefs.id))
+        .leftJoin(
+          retiredObservations,
+          eq(retiredObservations.observationId, beliefVersions.sourceObservationId),
+        )
         .where(
           and(
+            isNull(retiredObservations.observationId),
             inArray(beliefVersions.id, versionIds),
             eq(beliefs.projectId, projectId),
             activeOnly ? eq(beliefs.status, "active") : undefined,
@@ -86,8 +98,10 @@ export async function resolveMemoryReferences(
         )
         .innerJoin(messages, eq(messages.id, observations.evidenceId))
         .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+        .leftJoin(retiredObservations, eq(retiredObservations.observationId, observations.id))
         .where(
           and(
+            isNull(retiredObservations.observationId),
             inArray(observations.id, observationIds),
             eq(observations.projectId, projectId),
             eq(conversations.projectId, projectId),
