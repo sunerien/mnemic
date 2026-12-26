@@ -11,6 +11,7 @@ import {
 } from "./attachments.js";
 
 import {
+  deletedMemoryReferenceKeys,
   memoryReferences,
   memoryReferenceKey,
   resolveMemoryReferences,
@@ -77,26 +78,37 @@ export async function messageViews(
     throw new ConversationContextError("文件证据引用不可用");
   }
   const references = new Map(msgs.map((m) => [m.id, memoryReferences(m.memories)]));
-  const cited = await resolveMemoryReferences(
-    db,
-    projectId,
-    [...references.values()].flat(),
-    activeOnly,
-  );
-  return msgs.map((m) => ({
-    ...(m.attachment ? { attachment: fileMetadata(m)! } : {}),
-    id: m.id,
-    speaker: m.speaker,
-    raw_text: m.rawText,
-    ...(m.generationStatus ? { generation_status: m.generationStatus } : {}),
-    msg_time: m.msgTime,
-    memories: Array.isArray(m.memories)
+  const allRefs = [...references.values()].flat();
+  const cited = await resolveMemoryReferences(db, projectId, allRefs, activeOnly);
+  const deleted = activeOnly
+    ? undefined
+    : await deletedMemoryReferenceKeys(
+        db,
+        projectId,
+        allRefs.filter((ref) => !cited.has(memoryReferenceKey(ref))),
+      );
+  return msgs.map((m) => {
+    let deletedCount = 0;
+    const memories = Array.isArray(m.memories)
       ? references.get(m.id)!.flatMap((ref) => {
-          const c = cited.get(memoryReferenceKey(ref));
-          return c ? [c] : [];
+          const key = memoryReferenceKey(ref);
+          const c = cited.get(key);
+          if (c) return [c];
+          if (deleted?.has(key)) deletedCount++;
+          return [];
         })
-      : null,
-  }));
+      : null;
+    return {
+      ...(m.attachment ? { attachment: fileMetadata(m)! } : {}),
+      id: m.id,
+      speaker: m.speaker,
+      raw_text: m.rawText,
+      ...(m.generationStatus ? { generation_status: m.generationStatus } : {}),
+      msg_time: m.msgTime,
+      memories,
+      ...(deletedCount ? { deleted_memory_count: deletedCount } : {}),
+    };
+  });
 }
 
 /** Historical citations stay in assistant/tool context, never promoted to system instructions or current facts. */

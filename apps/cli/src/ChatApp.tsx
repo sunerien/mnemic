@@ -78,7 +78,7 @@ export function ChatApp({
           answer: m.raw_text,
           memories: m.memories ?? [],
           abstained: false,
-        }),
+        }) + (m.deleted_memory_count ? `\n${m.deleted_memory_count} 条引用记忆已删除` : ""),
         "gray",
       );
   };

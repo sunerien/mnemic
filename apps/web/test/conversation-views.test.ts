@@ -244,3 +244,53 @@ it("labels replay citations as Observation sources and retains belief detail lin
   expect(wrapper.find(`a[href='/memories/${id}']`).exists()).toBe(true);
   wrapper.unmount();
 });
+
+it.each([false, true])(
+  "shows a non-link deletion notice alongside live citations: %s",
+  async (mixed) => {
+    const answer = detail.messages[1]!;
+    const getConversation = vi.fn().mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          ...answer,
+          raw_text: "answer",
+          memories: mixed ? answer.memories : [],
+          deleted_memory_count: 2,
+        },
+      ],
+    });
+    const wrapper = mount(ConversationDetailView, {
+      props: { projectId, conversationId, api: { getConversation } as unknown as ApiClient },
+      global: routerStub,
+    });
+    await flushPromises();
+    expect(wrapper.text()).toContain("2 条引用记忆已删除");
+    expect(wrapper.findAll("li a")).toHaveLength(mixed ? 1 : 0);
+    if (mixed) expect(wrapper.get("li a").text()).toContain("PostgreSQL");
+    else expect(wrapper.text()).not.toContain("PostgreSQL");
+  },
+);
+
+it.each(["untrusted marker", -1, 1.5])(
+  "does not display invalid deletion metadata %j",
+  async (count) => {
+    const getConversation = vi.fn().mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          ...detail.messages[1],
+          memories: [],
+          deleted_memory_count: count,
+        },
+      ],
+    });
+    const wrapper = mount(ConversationDetailView, {
+      props: { projectId, conversationId, api: { getConversation } as unknown as ApiClient },
+      global: routerStub,
+    });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("引用记忆");
+    expect(wrapper.text()).not.toContain("untrusted marker");
+  },
+);

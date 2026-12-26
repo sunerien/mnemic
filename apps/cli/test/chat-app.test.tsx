@@ -234,6 +234,7 @@ describe("Ink 对话交互", () => {
             raw_text: "昨日回答\u001b[2J\u202e",
             msg_time: row.started_at,
             memories: reply.memories,
+            deleted_memory_count: 2,
           },
         ],
       })),
@@ -249,6 +250,7 @@ describe("Ink 对话交互", () => {
     await vi.waitFor(() => expect(view.frames.join("\n")).toContain("昨日回答"));
     const text = view.frames.join("\n");
     expect(text).toContain(belief);
+    expect(text).toContain("2 条引用记忆已删除");
     expect(text).not.toContain("\u001b[2J");
     expect(text).not.toContain("\u202e");
     expect(api.sendMessage).not.toHaveBeenCalled();

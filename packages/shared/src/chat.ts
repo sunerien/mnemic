@@ -66,6 +66,7 @@ export const ConversationMessageSchema = z.object({
   raw_text: z.string(),
   msg_time: z.string().datetime({ offset: true }),
   memories: ChatReplySchema.shape.memories.nullable(),
+  deleted_memory_count: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 export const ChatResumeSchema = ChatConversationSchema.extend({
   resumed_from: z.string().uuid(),
