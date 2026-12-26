@@ -28,6 +28,7 @@ export interface ApprovalResult {
   scope?: ApprovalScope;
 }
 interface Waiting {
+  requireOnce: boolean;
   prompt: ApprovalPrompt;
   operation: ApprovalOperation;
   epoch: number;
@@ -165,14 +166,32 @@ export class ApprovalController {
     this.emit();
     return true;
   }
-  private async assess(operation: ApprovalOperation) {
+  private async assess(operation: ApprovalOperation, requireOnce: boolean) {
     const grants = (await this.list()).map((row) => row.grant);
-    return evaluateApproval({ ...this.ctx, grants }, operation);
+    const result = await evaluateApproval({ ...this.ctx, grants }, operation);
+    // Generated instructions need a fresh decision even for a new file in auto mode.
+    if (requireOnce && result.decision !== "deny" && result.operation === "file.create")
+      return {
+        decision: "ask",
+        reason: "confirmation_required",
+        operation: result.operation,
+        target: result.target,
+        allowed_scopes: ["once"],
+      } satisfies Ask;
+    return result;
   }
-  request(input: unknown, requestId: string = randomUUID()): Promise<ApprovalResult> {
+  request(
+    input: unknown,
+    requestId: string = randomUUID(),
+    requireOnce = false,
+  ): Promise<ApprovalResult> {
     const parsed = ApprovalOperationSchema.safeParse(input);
     // Own one immutable snapshot before the first await, not the caller's mutable object.
-    const task = this.auditedRequest(parsed.success ? Object.freeze(parsed.data) : null, requestId);
+    const task = this.auditedRequest(
+      parsed.success ? Object.freeze(parsed.data) : null,
+      requestId,
+      requireOnce,
+    );
     this.requests.add(task);
     void task.then(
       () => this.requests.delete(task),
@@ -191,6 +210,7 @@ export class ApprovalController {
   private async auditedRequest(
     input: ApprovalOperation | null,
     requestId: string,
+    requireOnce: boolean,
   ): Promise<ApprovalResult> {
     const ctx = { ...this.ctx },
       epoch = this.epoch,
@@ -200,7 +220,7 @@ export class ApprovalController {
       const result = this.closed
         ? { approved: false, reason: "closed" }
         : owns
-          ? await this.decide(input)
+          ? await this.decide(input, requireOnce)
           : { approved: false, reason: "busy" };
       const evaluation = result.evaluation;
       const canonical = evaluation && "target" in evaluation ? evaluation : null;
@@ -244,7 +264,7 @@ export class ApprovalController {
       if (owns && result.approved && canonical && input) {
         const recheck = async (): Promise<"changed" | "cancelled" | null> => {
           if (epoch !== this.epoch || this.closed) return "cancelled";
-          const current = await this.assess(input);
+          const current = await this.assess(input, requireOnce);
           if (epoch !== this.epoch || this.closed) return "cancelled";
           return current.decision === "deny" ||
             current.operation !== canonical.operation ||
@@ -285,11 +305,14 @@ export class ApprovalController {
       }
     }
   }
-  private async decide(input: ApprovalOperation | null): Promise<ApprovalResult> {
+  private async decide(
+    input: ApprovalOperation | null,
+    requireOnce: boolean,
+  ): Promise<ApprovalResult> {
     if (!input) return { approved: false, reason: "invalid_request" };
     const epoch = this.epoch;
     try {
-      const evaluation = await this.assess(input);
+      const evaluation = await this.assess(input, requireOnce);
       if (epoch !== this.epoch || this.closed) return { approved: false, reason: "cancelled" };
       if (evaluation.decision !== "ask")
         return {
@@ -299,6 +322,7 @@ export class ApprovalController {
         };
       return await new Promise<ApprovalResult>((resolve) => {
         this.waiting = {
+          requireOnce,
           prompt: {
             id: randomUUID(),
             evaluation,
@@ -336,7 +360,7 @@ export class ApprovalController {
     waiting.prompt.answering = true;
     this.emit();
     try {
-      const current = await this.assess(waiting.operation),
+      const current = await this.assess(waiting.operation, waiting.requireOnce),
         original = waiting.prompt.evaluation;
       if (
         this.waiting !== waiting ||

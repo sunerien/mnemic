@@ -58,6 +58,28 @@ export function registerMemoryPaths(registry: OpenAPIRegistry) {
   const profileHeaders = headers.extend({ "Cache-Control": z.literal("no-store") });
   registry.registerPath({
     method: "get",
+    path: "/v1/projects/{projectId}/agents-md",
+    operationId: "downloadAgentsDocument",
+    tags: ["Memory"],
+    summary: "Download AGENTS.md from the latest published project profile",
+    description:
+      "Requires an authenticated database-backed server. No query parameters. Generates a new file of at most 16 KiB from currently available profile entries without running models. A profile.export audit records preparation before sending. Use CLI /agents to preserve existing handwritten instructions.",
+    request: { params: ProjectParamsSchema },
+    responses: {
+      ...profileErrors,
+      409: error("No published profile or the document exceeds rendering limits."),
+      200: {
+        description: "UTF-8 Markdown with a marked managed region.",
+        headers: profileHeaders.extend({
+          "Content-Disposition": z.literal('attachment; filename="AGENTS.md"'),
+          "X-Content-Type-Options": z.literal("nosniff"),
+        }),
+        content: { "text/markdown": { schema: z.string().min(1).max(16384) } },
+      },
+    },
+  });
+  registry.registerPath({
+    method: "get",
     path: profile,
     operationId: "getProjectProfile",
     tags: ["Memory"],

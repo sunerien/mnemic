@@ -47,6 +47,7 @@ it("generation is deterministic, scoped and never includes environment-specific 
     "/v1/doctor",
     "/v1/doctor/probe",
     "/v1/exports/memory",
+    "/v1/projects/{projectId}/agents-md",
     "/v1/projects/{projectId}/profile",
     "/v1/projects/{projectId}/profile/compile",
     "/v1/projects/{projectId}/profile/versions",
@@ -367,7 +368,8 @@ it("audit log exposes safe typed variants and opaque history with explicit null 
     }
   >;
   const variants = schemas.AuditLogPage!.properties.items!.items!.anyOf!;
-  expect(variants).toHaveLength(14);
+  expect(variants).toHaveLength(15);
+  expect(variants.some((v) => v.properties?.action?.enum?.includes("profile.export"))).toBe(true);
   expect(variants.some((v) => v.properties?.action?.enum?.includes("tool.write_file"))).toBe(true);
   expect(
     variants.filter((v) => v.properties?.action?.enum?.includes("belief.hard_delete")),

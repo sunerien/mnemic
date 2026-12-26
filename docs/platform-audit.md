@@ -10,6 +10,7 @@
 | `provider.update`                                      | Provider UUID | `updated`  | 版本、实际修改的字段名、修改前后协议枚举                                                                   |
 | `flags.update`                                         | `server`      | `updated`  | 既有版本、revision 和 before/after 布尔快照                                                                |
 | `belief.delete` / `belief.restore`                     | Belief UUID   | `updated`  | 版本、项目 UUID、修改前后状态                                                                              |
+| `profile.export`                                       | Project UUID  | `prepared` | 审计版本、项目 UUID 和画像版本号                                                                           |
 | `usage.export`                                         | Project UUID  | `prepared` | 版本、项目/会话 UUID、格式、时间窗、本页行数、输入和下一页游标                                             |
 | `tool.read_file` / `tool.write_file` / `tool.list_dir` | 路径摘要      | 调用状态   | [本地文件工具](cli-file-tools.md)的事件、项目、会话和调用 ID，路径摘要、工具名、状态、版本与客户端来源标记 |
 
@@ -19,7 +20,7 @@
 
 用量导出按**每个 HTTP 分页请求**准备完整 JSON/CSV、验证可序列化，再在同一数据库事务写审计，提交后才发送正文。写审计失败返回 500 problem+json，不返回导出数据或附件头。空页也记一条，重试和后续页各自有记录。`prepared` 只表示服务端已准备该页，网络中断、客户端收到/落盘情况不在证明范围。普通用量查询不记导出事件；非法作用域或参数不产生导出回执。
 
-本轮覆盖当前存在的导出 `/projects/:projectId/usage/export`（JSON/CSV）；#25 的记忆导出尚未实现，将来需同步增加它的事件和查询契约。不会虚构尚不存在的入口。未记录环境变量编辑/服务启动、鉴权失败或全部只读访问，不是合规审计/防篡改存储，也不添加历史回填。
+画像下载 `/v1/projects/:projectId/agents-md` 在生成完整 Markdown 后写入审计，写入失败不发送附件。`prepared` 只证明完成准备。环境变量编辑、服务启动、鉴权失败和一般只读请求不在本表的覆盖范围内。没有历史回填或防篡改保证。
 
 ## 查询 API
 

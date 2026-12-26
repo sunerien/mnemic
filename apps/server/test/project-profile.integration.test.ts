@@ -1,7 +1,13 @@
 import { Ajv } from "ajv";
-import { ProjectProfileSchema } from "@mnemic/shared";
+import { createApiClient, ProjectProfileSchema } from "@mnemic/shared";
 import { CompileReceipt } from "../src/contracts/profile.js";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { uuidv7 } from "uuidv7";
 import { buildApp } from "../src/app.js";
@@ -93,6 +99,119 @@ async function project() {
   };
   return { p, write, path, queue, run };
 }
+
+it("synchronizes only the published profile through the CLI and preserves manual instructions across sessions", async () => {
+  const { p, write, run, queue } = await project();
+  const root = await mkdtemp(join(tmpdir(), "mnemic-agents-"));
+  const path = join(root, "AGENTS.md");
+  const fixture = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+  async function sync() {
+    const { stdout } = await promisify(execFile)(
+      "python3",
+      [
+        fixture("./fixtures/cli-files-pty.py"),
+        process.execPath,
+        fixture("../node_modules/tsx/dist/cli.mjs"),
+        fixture("../../cli/tsconfig.json"),
+        fixture("../../cli/src/index.ts"),
+        base,
+        p,
+        root,
+        "agents",
+      ],
+      {
+        env: {
+          HOME: root,
+          PATH: process.env.PATH,
+          NO_COLOR: "1",
+          TERM: "xterm-256color",
+          MNEMIC_AUTH_TOKEN: authToken,
+        },
+        timeout: 45000,
+      },
+    );
+    expect(JSON.parse(stdout)).toMatchObject({ exit_code: 0 });
+    return readFile(path, "utf8");
+  }
+  try {
+    await write("database", "SQLite");
+    await write("private", "non-profile-secret", false);
+    expect(await run()).toBe(1);
+    await write("database", "PostgreSQL");
+    const original = await sync();
+    expect(original).toContain("SQLite");
+    expect(original).not.toMatch(/non-profile-secret|PostgreSQL/);
+    const download = await fetch(base + "/v1/projects/" + p + "/agents-md", { headers });
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-type")).toContain("text/markdown");
+    expect(download.headers.get("content-disposition")).toContain("AGENTS.md");
+    expect(download.headers.get("cache-control")).toBe("no-store");
+    const markdown = await download.text();
+    expect(markdown).toBe(original);
+    expect(
+      ajv.validate(
+        spec.paths["/v1/projects/{projectId}/agents-md"].get.responses[200].content["text/markdown"]
+          .schema,
+        markdown,
+      ),
+    ).toBe(true);
+    const audit = await fetch(base + "/v1/audit-log?project_id=" + p + "&action=profile.export", {
+      headers,
+    });
+    expect(await audit.json()).toMatchObject({
+      items: [
+        {
+          actor: "server",
+          target: p,
+          decision: "prepared",
+          meta: { project_id: p, revision: 1, version: 1 },
+        },
+      ],
+    });
+    const client = createApiClient({ baseUrl: base, token: authToken });
+    expect(await client.downloadAgentsDocument(p)).toBe(markdown);
+    await writeFile(path, "# Project rules\n" + original + "\nManual rule.  ");
+    // The first and second sync can share a scheduler bucket. Explicitly request a fresh compilation.
+    await queue();
+    await run();
+    const updated = await sync();
+    expect(updated).toContain("PostgreSQL");
+    expect(updated).not.toMatch(/SQLite|non-profile-secret/);
+    expect(updated.startsWith("# Project rules\n")).toBe(true);
+    expect(updated.endsWith("\nManual rule.  ")).toBe(true);
+    const events =
+      await t.sql`select * from audit_log where meta->>'project_id'=${p} and action='tool.write_file' and decision='succeeded'`;
+    expect(events).toHaveLength(2);
+    expect(JSON.stringify(events)).not.toMatch(/Manual rule|PostgreSQL|AGENTS\.md/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 100000);
+
+it("checks scope and requires a published profile and successful audit before download", async () => {
+  const { p, write, run } = await project();
+  const url = base + "/v1/projects/" + p + "/agents-md";
+  expect((await fetch(url)).status).toBe(401);
+  expect((await fetch(url + "?revision=1", { headers })).status).toBe(400);
+  expect((await fetch(base + "/v1/projects/" + uuidv7() + "/agents-md", { headers })).status).toBe(
+    404,
+  );
+  expect((await fetch(url, { headers })).status).toBe(409);
+  await write("database", "private-export-value");
+  await run();
+  await t.sql`alter table audit_log add constraint reject_profile_export check(action<>'profile.export') not valid`;
+  try {
+    const failure = await fetch(url, { headers });
+    expect(failure.status).toBe(500);
+    expect(await failure.text()).not.toContain("private-export-value");
+    expect(failure.headers.has("content-disposition")).toBe(false);
+  } finally {
+    await t.sql`alter table audit_log drop constraint reject_profile_export`;
+  }
+  expect(
+    await t.sql`select id from audit_log where target=${p} and action='profile.export'`,
+  ).toHaveLength(0);
+});
 
 it("the managed worker scans dirty projects and saves version references only", async () => {
   const { p, write, run } = await project();

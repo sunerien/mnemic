@@ -4,6 +4,7 @@ import { RouterLink } from "vue-router";
 import {
   ProfileHistorySchema,
   ProfileSection,
+  prepareAgentsDocument,
   ProjectProfileSchema,
   type ApiClient,
   type ProjectProfile,
@@ -13,7 +14,7 @@ import { formatDateTime, formatValue } from "../lib/format.js";
 
 const props = defineProps<{
   projectId: string;
-  api: Pick<ApiClient, "getProjectProfile" | "listProfileVersions">;
+  api: Pick<ApiClient, "getProjectProfile" | "listProfileVersions" | "downloadAgentsDocument">;
 }>();
 const titles = { stack: "技术栈", progress: "当前进展", issues: "待解决问题", other: "其他约定" };
 const page = shallowRef<ProjectProfile>();
@@ -32,6 +33,43 @@ const historyFailed = ref(false);
 const loadingHistory = ref(false);
 let generation = 0;
 let selection = 0;
+const downloading = ref(false);
+const downloadFailed = ref(false);
+const latest = computed(
+  () => !!page.value?.revision && page.value.revision === versions.value[0]?.revision,
+);
+
+async function download() {
+  const selected = page.value;
+  if (!selected || !latest.value || downloading.value) return;
+  const request = selection;
+  const projectId = props.projectId;
+  downloading.value = true;
+  downloadFailed.value = false;
+  try {
+    const text = await props.api.downloadAgentsDocument(projectId);
+    if (request !== selection) return;
+    // Re-check visible facts too. A source can be withdrawn before the next publication.
+    const expected = await prepareAgentsDocument("", projectId, selected);
+    if (request !== selection) return;
+    if (text !== expected.text) throw Error();
+    const link = globalThis.document.createElement("a");
+    link.download = "AGENTS.md";
+    const url = globalThis.URL.createObjectURL(
+      new globalThis.Blob([text], { type: "text/markdown;charset=utf-8" }),
+    );
+    try {
+      link.href = url;
+      link.click();
+    } finally {
+      globalThis.URL.revokeObjectURL(url);
+    }
+  } catch {
+    if (request === selection) downloadFailed.value = true;
+  } finally {
+    if (request === selection) downloading.value = false;
+  }
+}
 
 async function more() {
   const before = cursor.value;
@@ -64,6 +102,8 @@ async function more() {
 
 async function load(revision?: number) {
   const request = ++selection;
+  downloading.value = false;
+  downloadFailed.value = false;
   page.value = undefined;
   failed.value = false;
   if (revision === undefined) {
@@ -103,8 +143,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex items-center justify-between gap-4">
-    <h1 class="text-2xl font-semibold tracking-tight">项目画像</h1>
+  <div class="flex flex-wrap items-center gap-3">
+    <h1 class="mr-auto text-2xl font-semibold tracking-tight">项目画像</h1>
+    <button
+      v-if="latest"
+      type="button"
+      aria-label="下载 AGENTS.md"
+      class="rounded-md bg-zinc-950 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
+      :disabled="downloading"
+      @click="download"
+    >
+      {{ downloading ? "正在下载…" : "下载 AGENTS.md" }}
+    </button>
     <button
       type="button"
       aria-label="刷新画像"
@@ -114,6 +164,9 @@ onBeforeUnmount(() => {
       刷新
     </button>
   </div>
+  <p v-if="downloadFailed" role="alert" class="mt-3 text-sm text-red-700">
+    下载失败，请刷新画像后重试。
+  </p>
   <div class="mt-6 grid items-start gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
     <aside v-if="versions.length" class="min-w-0 md:col-start-2 md:row-start-1">
       <h2 class="mb-2 text-sm font-semibold">版本历史</h2>

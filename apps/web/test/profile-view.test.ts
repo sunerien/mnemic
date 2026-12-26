@@ -1,5 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
+import { prepareAgentsDocument } from "@mnemic/shared";
 import ProfileView from "../src/views/ProfileView.vue";
 import type { ProjectProfile, ProfileHistory } from "@mnemic/shared";
 
@@ -26,6 +28,9 @@ function page(revision = 2, project_id = p): ProjectProfile {
 }
 function api() {
   return {
+    downloadAgentsDocument: vi.fn(
+      async (id: string) => (await prepareAgentsDocument("", id, page(2, id))).text,
+    ),
     getProjectProfile: vi.fn(async (id: string, r?: number) => page(r, id)),
     listProfileVersions: vi.fn(async (id: string, _before?: number): Promise<ProfileHistory> => ({
       project_id: id,
@@ -51,6 +56,7 @@ it("shows the latest facts and switches to a read-only historical version with u
   await flushPromises();
   expect(client.getProjectProfile).toHaveBeenLastCalledWith(p, 1);
   expect(v.text()).toContain("PostgreSQL");
+  expect(v.text()).not.toContain("下载 AGENTS.md");
   expect(v.text()).not.toContain("SQLite");
   expect(v.find("form").exists()).toBe(false);
   await v.get('button[aria-label="刷新画像"]').trigger("click");
@@ -99,6 +105,7 @@ it("shows an empty project before its first background compilation", async () =>
   const v = view(client);
   await flushPromises();
   expect(v.text()).toContain("暂无项目画像");
+  expect(v.text()).not.toContain("下载 AGENTS.md");
   expect(client.listProfileVersions).not.toHaveBeenCalled();
 });
 
@@ -133,4 +140,62 @@ it("keeps the selected revision while retrying a mis-scoped history page", async
     [p, 2],
   ]);
   expect(v.text()).toContain("SQLite");
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+function captureDownload() {
+  vi.stubGlobal("crypto", webcrypto);
+  const createObjectURL = vi.fn(() => "blob:test");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+  const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  return { createObjectURL, revokeObjectURL, clicked };
+}
+const download = 'button[aria-label="下载 AGENTS.md"]';
+it("downloads only the displayed latest revision once and releases the file URL", async () => {
+  const { clicked, createObjectURL, revokeObjectURL } = captureDownload();
+  const client = api(),
+    v = view(client);
+  await flushPromises();
+  await v.get(download).trigger("click");
+  await vi.waitFor(() => expect(clicked).toHaveBeenCalledTimes(1));
+  expect(clicked.mock.instances[0]).toMatchObject({ download: "AGENTS.md", href: "blob:test" });
+  expect(client.downloadAgentsDocument.mock.calls).toEqual([[p]]);
+  expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+  expect(revokeObjectURL).toHaveBeenCalledWith("blob:test");
+});
+it("refuses a stale export without reflecting its contents", async () => {
+  const { createObjectURL } = captureDownload();
+  const client = api(),
+    v = view(client);
+  client.downloadAgentsDocument.mockResolvedValueOnce("private-message");
+  await flushPromises();
+  await v.get(download).trigger("click");
+  await vi.waitFor(() => expect(v.get('[role="alert"]').text()).toContain("下载失败"));
+  expect(v.text()).not.toContain("private-message");
+  expect(createObjectURL).not.toHaveBeenCalled();
+});
+it("discards pending downloads when switching projects", async () => {
+  const { createObjectURL } = captureDownload();
+  let release!: (s: string) => void;
+  const client = api(),
+    v = view(client);
+  const first = (await prepareAgentsDocument("", p, page())).text;
+  client.downloadAgentsDocument.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  await flushPromises();
+  await v.get(download).trigger("click");
+  expect(v.get(download).attributes("disabled")).toBeDefined();
+  await v.setProps({ projectId: other });
+  release(first);
+  await flushPromises();
+  expect(createObjectURL).not.toHaveBeenCalled();
+  expect(v.find('[role="alert"]').exists()).toBe(false);
 });

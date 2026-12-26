@@ -2761,6 +2761,44 @@
                   "type": "object",
                   "properties": {
                     "actor": { "type": "string", "enum": ["server"] },
+                    "action": { "type": "string", "enum": ["profile.export"] },
+                    "target": { "type": "string", "format": "uuid" },
+                    "decision": { "type": "string", "enum": ["prepared"] },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "version": { "type": "number", "enum": [1] },
+                        "project_id": { "type": "string", "format": "uuid" },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "exclusiveMinimum": true
+                        }
+                      },
+                      "required": ["version", "project_id", "revision"],
+                      "additionalProperties": false
+                    },
+                    "id": { "type": "string", "format": "uuid" },
+                    "ts": { "type": "string", "format": "date-time" },
+                    "metadata_omitted": { "type": "boolean", "enum": [false] }
+                  },
+                  "required": [
+                    "actor",
+                    "action",
+                    "target",
+                    "decision",
+                    "meta",
+                    "id",
+                    "ts",
+                    "metadata_omitted"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "actor": { "type": "string", "enum": ["server"] },
                     "action": { "type": "string", "enum": ["usage.export"] },
                     "target": { "type": "string", "format": "uuid" },
                     "decision": { "type": "string", "enum": ["prepared"] },
@@ -3380,6 +3418,107 @@
           },
           "500": {
             "description": "Snapshot, codec or audit failure. No archive returned, fixed detail and no raw exception or row data. A connection loss around COMMIT can leave a prepared receipt.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/agents-md": {
+      "get": {
+        "operationId": "downloadAgentsDocument",
+        "tags": ["Memory"],
+        "summary": "Download AGENTS.md from the latest published project profile",
+        "description": "Requires an authenticated database-backed server. No query parameters. Generates a new file of at most 16 KiB from currently available profile entries without running models. A profile.export audit records preparation before sending. Use CLI /agents to preserve existing handwritten instructions.",
+        "parameters": [
+          {
+            "schema": { "type": "string", "format": "uuid" },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "UTF-8 Markdown with a marked managed region.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              },
+              "Content-Disposition": {
+                "schema": { "type": "string", "enum": ["attachment; filename=\"AGENTS.md\""] },
+                "required": true
+              },
+              "X-Content-Type-Options": {
+                "schema": { "type": "string", "enum": ["nosniff"] },
+                "required": true
+              }
+            },
+            "content": {
+              "text/markdown": {
+                "schema": { "type": "string", "minLength": 1, "maxLength": 16384 }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid UUID path, query, or body. Structured field errors when available.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "401": {
+            "description": "Global operator Bearer authentication required before parsing or data access.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or requested project revision does not exist.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "409": {
+            "description": "No published profile or the document exceeds rendering limits.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": {
+            "description": "IP or authenticated-token request budget exhausted.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Retry-After": {
+                "schema": { "type": "string", "pattern": "^[1-9]\\d*$" },
+                "required": true
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "500": {
+            "description": "Server/database failure. No internal exception details returned.",
             "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
             "content": {
               "application/problem+json": {
@@ -7155,6 +7294,7 @@
                 "belief.hard_delete",
                 "belief.restore",
                 "usage.export",
+                "profile.export",
                 "memory.export",
                 "redact",
                 "approval.file.read",

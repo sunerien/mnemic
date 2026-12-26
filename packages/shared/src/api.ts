@@ -293,6 +293,12 @@ export function createApiClient(options: ApiClientOptions) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(patch),
       }),
+    downloadAgentsDocument: async (projectId: string) => {
+      const res = await requestResponse(`/v1/projects/${projectId}/agents-md`);
+      if (res.headers.get("content-type")?.split(";")[0]?.trim() !== "text/markdown")
+        throw Error("INVALID_AGENTS_RESPONSE");
+      return res.text();
+    },
     getProjectProfile: (projectId: string, revision?: number) =>
       request<ProjectProfile>(`/v1/projects/${projectId}/profile${toQuery({ revision })}`),
     listProfileVersions: (projectId: string, before?: number) =>
