@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { uuidv7 } from "uuidv7";
 import { setupTestDb, type TestDb } from "./db-helper.js";
@@ -59,6 +61,86 @@ async function snapshot(f: F) {
     from beliefs b where b.id=${f.beliefId}`;
   return JSON.stringify(rows);
 }
+it("keeps only unique Observation and former Belief IDs and survives migration replay", async () => {
+  const f = await fixture();
+  const columns =
+    await t.sql`select column_name,data_type,is_nullable from information_schema.columns
+    where table_schema='public' and table_name='retired_observations' order by ordinal_position`;
+  expect(columns).toEqual([
+    { column_name: "observation_id", data_type: "uuid", is_nullable: "NO" },
+    { column_name: "belief_id", data_type: "uuid", is_nullable: "NO" },
+  ]);
+  expect(
+    await t.sql`select observation_id from retired_observations where observation_id=${f.observationId}`,
+  ).toEqual([]);
+  const former = uuidv7();
+  await t.sql`insert into retired_observations(observation_id,belief_id) values(${f.observationId},${former})`;
+  const ddl = readFileSync(
+    new URL("../drizzle/0021_retired_observations.sql", import.meta.url),
+    "utf8",
+  );
+  for (const statement of ddl.split("--> statement-breakpoint")) await t.sql.unsafe(statement);
+  expect(
+    await t.sql`select belief_id from retired_observations where observation_id=${f.observationId}`,
+  ).toEqual([{ belief_id: former }]);
+  await expect(
+    t.sql`insert into retired_observations(observation_id,belief_id) values(${f.observationId},${uuidv7()})`,
+  ).rejects.toMatchObject({ code: "23505" });
+  await expect(
+    t.sql`insert into retired_observations(observation_id,belief_id) values(${uuidv7()},${former})`,
+  ).rejects.toMatchObject({ code: "23503" });
+});
+
+it("rolls back a retirement marker with its outer transaction", async () => {
+  const f = await fixture();
+  await expect(
+    t.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`insert into retired_observations(observation_id,belief_id) values(${f.observationId},${uuidv7()})`,
+      );
+      expect(await readReadTimeReplay(tx, scope(f))).toBeNull();
+      throw Error("undo retirement");
+    }),
+  ).rejects.toThrow("undo retirement");
+  expect((await readReadTimeReplay(t.db, scope(f)))?.selected?.observationId).toBe(f.observationId);
+});
+
+it("recreating the group cannot replay a retired higher-authority fact", async () => {
+  const f = await fixture();
+  const retired = await incoming(f);
+  await t.sql`update observations set authority=70, source_type='USER_CORRECTION',
+    assertion_intent='CORRECT', recorded_at='2024-01-01Z' where id=${retired}`;
+  expect((await readReadTimeReplay(t.db, scope(f)))?.selected?.value).toBe("SQLite");
+  const before = await snapshot(f);
+  await t.sql`insert into retired_observations(observation_id,belief_id) values(${retired},${uuidv7()})`;
+  for (const authorityEnabled of [true, false]) {
+    const result = await readReadTimeReplay(t.db, { ...scope(f), authorityEnabled });
+    expect(result?.selected?.value).toBe("PostgreSQL");
+    expect(result?.decisions.map((d) => d.observationId)).toEqual([f.observationId]);
+    expect(JSON.stringify(result)).not.toContain(retired);
+  }
+  expect(await snapshot(f)).toBe(before);
+});
+
+it("an anchor sourced from a retired observation cannot borrow another live fact", async () => {
+  const f = await fixture();
+  await incoming(f);
+  await t.sql`insert into retired_observations(observation_id,belief_id) values(${f.observationId},${uuidv7()})`;
+  expect(await readReadTimeReplay(t.db, scope(f))).toBeNull();
+});
+
+it("excludes retired history before counting events and checking the byte budget", async () => {
+  const f = await fixture();
+  await t.sql`with old as (
+    insert into observations(id,project_id,type,subject,attribute,value,assertion_intent,source_type,authority,recorded_at,evidence_id)
+    select gen_random_uuid(),${f.projectId},'fact','app','database',to_jsonb(repeat('x',17000)),
+      'UPDATE','USER_EXPLICIT',60,'2024-01-01Z',${f.evidenceId} from generate_series(1,201)
+    returning id
+  ) insert into retired_observations(observation_id,belief_id) select id,${uuidv7()} from old`;
+  const result = await readReadTimeReplay(t.db, scope(f));
+  expect(result?.decisions.map((d) => d.observationId)).toEqual([f.observationId]);
+});
+
 it("replays actual same-group history without touching any business row or trace", async () => {
   const f = await fixture();
   const id = await incoming(f);
