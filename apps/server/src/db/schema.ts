@@ -191,6 +191,29 @@ export const beliefDeletions = pgTable("belief_deletions", {
   profileDirty: boolean("profile_dirty").notNull(),
   deletedAt: ts("deleted_at").notNull().defaultNow(),
 });
+
+/** Profile owner (#41). Immutable section order and version references survive hard deletion. */
+export const projectProfiles = pgTable(
+  "project_profiles",
+  {
+    id: id(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id),
+    revision: integer("revision").notNull(),
+    compiledAt: ts("compiled_at")
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    stack: uuid("stack").array().notNull(),
+    progress: uuid("progress").array().notNull(),
+    issues: uuid("issues").array().notNull(),
+    other: uuid("other").array().notNull(),
+  },
+  (p) => [
+    uniqueIndex("project_profiles_revision_idx").on(p.projectId, p.revision),
+    check("project_profiles_revision_check", sql`${p.revision}>0`),
+  ],
+);
 export const retiredBeliefVersions = pgTable("retired_belief_versions", {
   versionId: uuid("version_id").primaryKey(),
   beliefId: uuid("belief_id")

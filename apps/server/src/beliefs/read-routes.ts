@@ -175,7 +175,10 @@ export function registerBeliefReadRoutes(
     const updated = await db.transaction(async (tx) => {
       const changed = await tx
         .update(beliefs)
-        .set({ status: "deleted" })
+        .set({
+          status: "deleted",
+          profileDirty: sql`${beliefs.profileDirty} or ${beliefs.isProfile}`,
+        })
         .where(
           and(eq(beliefs.id, id), eq(beliefs.projectId, projectId), eq(beliefs.status, "active")),
         )
@@ -217,7 +220,10 @@ export function registerBeliefReadRoutes(
     const updated = await db.transaction(async (tx) => {
       const changed = await tx
         .update(beliefs)
-        .set({ status: "active" })
+        .set({
+          status: "active",
+          profileDirty: sql`${beliefs.profileDirty} or ${beliefs.isProfile}`,
+        })
         .where(
           and(eq(beliefs.id, id), eq(beliefs.projectId, projectId), eq(beliefs.status, "deleted")),
         )
