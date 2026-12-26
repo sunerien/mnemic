@@ -19,6 +19,7 @@
     "eval:benchmark-plan": "node --import tsx scripts/plan-memory-benchmark.ts",
     "eval:benchmark-review": "node --import tsx scripts/prepare-memory-benchmark-review.ts",
     "eval:benchmark-report": "node --import tsx scripts/report-memory-benchmark.ts",
+    "eval:benchmark-split-report": "node --import tsx scripts/report-memory-benchmark-split.ts",
     "eval:benchmark-ablation": "node --import tsx scripts/compare-memory-benchmark-ablation.ts",
     "eval:benchmark-matrix": "node --import tsx scripts/compare-memory-benchmark-matrix.ts",
     "eval:benchmark-bundle": "node --import tsx scripts/bundle-memory-benchmark.ts",
