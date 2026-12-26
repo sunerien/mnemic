@@ -1061,6 +1061,33 @@ pnpm --filter @mnemic/server --silent run eval:provider survival --allow-billabl
 pnpm --filter @mnemic/server --silent run eval:survival-review < survival-pair.json > survival-review.json
 ```
 
+### Reproduce the input budget
+
+Keep both tokenizer files with the experiment. To check whether two runs
+counted prompt tokens the same way, inspect the recorded settings.
+
+```sh
+jq '.run.tokenCounter' measured.json
+jq '.tokenCounter' survival-pair.json
+```
+
+The provider command records the counting rule (`role-content-v1`),
+`perMessageTokens` and `replyTokens`, plus the SHA-256 digests of the exact
+bytes loaded from each file (`tokenizerSha256` and `tokenizerConfigSha256`).
+Moving a file preserves its identity. Even a whitespace change produces a
+different digest. The record omits local paths and file contents. Keep the
+same dependency lockfile and verify the framing against your model.
+
+The benchmark JSON report carries this record in `settings.tokenCounter`.
+Survival scores keep it at the top level. Reviewers should leave it unchanged.
+Batch scoring and ablation comparisons require matching records across all
+inputs, including controls in different retrieval profiles. Older runs and
+custom counters without a record still work together, but their tokenizer
+identity is unknown. Comparing one of them with a recorded run fails.
+
+These checks compare reported settings. They cannot authenticate an edited
+file or prove that the provider used the same tokenizer for billing.
+
 ## Run Mnemic and all five baselines together
 
 Use `runMemoryBenchmarkSuite` from `apps/server/scripts/benchmark-mnemic.ts`

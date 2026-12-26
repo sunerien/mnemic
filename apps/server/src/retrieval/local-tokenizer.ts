@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Tokenizer } from "@huggingface/tokenizers";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 
@@ -24,7 +25,7 @@ function readJsonObject(path: string, maxBytes: number) {
       new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(0, offset)),
     );
     if (!isJsonObject(json)) throw Error();
-    return json;
+    return { json, bytes: data.subarray(0, offset) };
   } finally {
     closeSync(fd);
   }
@@ -54,10 +55,27 @@ function validatePatterns(data: Record<string, unknown>) {
   }
 }
 
+function readTokenizer(tokenizerFile: string, tokenizerConfigFile: string) {
+  const model = readJsonObject(tokenizerFile, 32 * 1024 * 1024);
+  validatePatterns(model.json);
+  const config = readJsonObject(tokenizerConfigFile, 1024 * 1024);
+  const tokenizer = new Tokenizer(model.json, config.json);
+  const count = (text: string): number =>
+    tokenizer.tokenize(text, { add_special_tokens: false }).length;
+  return { count, modelBytes: model.bytes, configBytes: config.bytes };
+}
+
 /** Loads trusted local assets once. The budget covers the memory block without sequence framing. */
 export function loadLocalTokenizer(tokenizerFile: string, tokenizerConfigFile: string) {
-  const data = readJsonObject(tokenizerFile, 32 * 1024 * 1024);
-  validatePatterns(data);
-  const tokenizer = new Tokenizer(data, readJsonObject(tokenizerConfigFile, 1024 * 1024));
-  return (text: string): number => tokenizer.tokenize(text, { add_special_tokens: false }).length;
+  return readTokenizer(tokenizerFile, tokenizerConfigFile).count;
+}
+
+/** Only evaluations need digests. Hash the bytes actually parsed, without reopening either path. */
+export function loadIdentifiedLocalTokenizer(tokenizerFile: string, tokenizerConfigFile: string) {
+  const { count, modelBytes, configBytes } = readTokenizer(tokenizerFile, tokenizerConfigFile);
+  return {
+    count,
+    tokenizerSha256: createHash("sha256").update(modelBytes).digest("hex"),
+    tokenizerConfigSha256: createHash("sha256").update(configBytes).digest("hex"),
+  };
 }

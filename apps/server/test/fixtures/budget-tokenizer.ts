@@ -33,3 +33,12 @@ export function writeBudgetTokenizerFixture(dir: string) {
   writeFileSync(tokenizerConfigFile, "{}");
   return { tokenizerFile, tokenizerConfigFile };
 }
+
+// Same profile for offline review and comparison fixtures across both datasets.
+export const tokenCounter = {
+  algorithm: "role-content-v1",
+  tokenizerSha256: "a".repeat(64),
+  tokenizerConfigSha256: "b".repeat(64),
+  perMessageTokens: 3,
+  replyTokens: 2,
+};

@@ -2,39 +2,46 @@ import { isAbsolute } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { z } from "zod";
 import { parseMasterKey } from "../src/providers/crypto.js";
-import { loadLocalTokenizer } from "../src/retrieval/local-tokenizer.js";
+import { loadIdentifiedLocalTokenizer } from "../src/retrieval/local-tokenizer.js";
 import type { Message } from "./benchmark-answer.js";
 import { planMemoryBenchmark } from "./benchmark-preflight.js";
+import { counterAlgorithm, tokenCounterSchema } from "./benchmark-token-counter.js";
 import { readEvaluationInput } from "./evaluation-cli.js";
 import { openEvaluationDb } from "./local-evaluation-db.js";
 import { planSurvivalRun } from "./survival-preflight.js";
 
 const asset = z.string().refine(isAbsolute);
-// Bound template overhead before replay so it cannot overflow an otherwise safe token count.
-const framing = z
-  .number()
-  .int()
-  .min(0)
-  .max(2 ** 31 - 1);
-const tokenizerSchema = z
-  .object({
+const tokenizerSchema = tokenCounterSchema
+  .pick({ perMessageTokens: true, replyTokens: true })
+  .extend({
     modelId: z.string().min(1),
     tokenizerFile: asset,
     tokenizerConfigFile: asset,
-    perMessageTokens: framing,
-    replyTokens: framing,
   })
   .strict();
 
 function counter(modelId: string) {
   const binding = tokenizerSchema.parse(JSON.parse(process.env.MNEMIC_EVAL_TOKENIZER_JSON ?? ""));
   if (binding.modelId !== modelId) throw Error("TOKENIZER_MODEL_MISMATCH");
-  const count = loadLocalTokenizer(binding.tokenizerFile, binding.tokenizerConfigFile);
-  return (messages: readonly Message[]) =>
-    messages.reduce(
-      (sum, m) => sum + binding.perMessageTokens + count(m.role) + count(m.content),
-      binding.replyTokens,
-    );
+  const { tokenizerFile, tokenizerConfigFile, perMessageTokens, replyTokens } = binding;
+  const { count, tokenizerSha256, tokenizerConfigSha256 } = loadIdentifiedLocalTokenizer(
+    tokenizerFile,
+    tokenizerConfigFile,
+  );
+  return {
+    tokenCounter: {
+      algorithm: counterAlgorithm,
+      tokenizerSha256,
+      tokenizerConfigSha256,
+      perMessageTokens,
+      replyTokens,
+    },
+    countInputTokens: (messages: readonly Message[]) =>
+      messages.reduce(
+        (sum, m) => sum + perMessageTokens + count(m.role) + count(m.content),
+        replyTokens,
+      ),
+  };
 }
 
 function preflight(mode: "benchmark" | "survival", input: unknown) {
@@ -58,26 +65,30 @@ async function execute(mode: "benchmark" | "survival") {
   const options = preflight(mode, await readEvaluationInput());
   const providerName = process.env.MNEMIC_EVAL_PROVIDER;
   if (!providerName?.trim()) throw Error("MISSING_PROVIDER");
-  const countInputTokens = counter(options.generationModel);
+  const { countInputTokens, tokenCounter } = counter(options.generationModel);
   // Keep stdout a single JSON artifact even if the SDK or telemetry warns.
   process.env.LOG_LEVEL = "silent";
   globalThis.AI_SDK_LOG_WARNINGS = false;
   const { runProviderBenchmark, runProviderSurvivalPair } = await import("./provider-benchmark.js");
-  const run = mode === "benchmark" ? runProviderBenchmark : runProviderSurvivalPair;
   const masterKey = parseMasterKey(process.env.MNEMIC_EVAL_MASTER_KEY ?? "");
   try {
     const client = openEvaluationDb(process.env.MNEMIC_EVAL_DATABASE_URL, "mnemic_eval");
     try {
       const pricingJson = process.env.MNEMIC_USAGE_PRICES_JSON;
       const rerankerProviderId = process.env.MNEMIC_EVAL_RERANKER_PROVIDER_ID;
-      return await run(options, {
+      const sources = {
         db: drizzle(client),
         masterKey,
         providerName,
         countInputTokens,
         ...(pricingJson !== undefined ? { pricingJson } : {}),
         ...(rerankerProviderId !== undefined ? { rerankerProviderId } : {}),
-      });
+      };
+      if (mode === "benchmark") {
+        const measured = await runProviderBenchmark(options, sources);
+        return { ...measured, run: { ...measured.run, tokenCounter } };
+      }
+      return { ...(await runProviderSurvivalPair(options, sources)), tokenCounter };
     } finally {
       await client.end({ timeout: 5 });
     }

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
+import { tokenCounterSchema } from "./benchmark-token-counter.js";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import {
   matchesUsageBreakdown,
@@ -58,6 +59,7 @@ const pairSchema = z
     decayProfile: z.literal(benchmarkDecayProfile.id).optional(),
     rerankerProfile: benchmarkRerankerProfileSchema.optional(),
     modelCallBudget: survivalCallBudgetSchema.optional(),
+    tokenCounter: tokenCounterSchema.optional(),
     metering: meteringSchema.optional(),
     mnemicFlagsSnapshot: FeatureFlagSnapshotSchema.optional(),
     rows: z
@@ -536,6 +538,7 @@ export function scoreValidatedSurvivalPair(
     embeddingModel: pair.embeddingModel,
     extractionModel: pair.extractionModel,
     inputTokenBudget: pair.inputTokenBudget,
+    ...(pair.tokenCounter && { tokenCounter: pair.tokenCounter }),
     topK: pair.topK,
     ...(pair.resolutionProfile ? { resolutionProfile: pair.resolutionProfile } : {}),
     ...(pair.decayProfile ? { decayProfile: pair.decayProfile } : {}),
