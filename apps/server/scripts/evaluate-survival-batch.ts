@@ -1,4 +1,4 @@
-import { runEvaluation } from "./evaluation-cli.js";
 import { scoreSurvivalBatch } from "./survival-batch.js";
+import { runSurvivalReport } from "./survival-report-cli.js";
 
-await runEvaluation(scoreSurvivalBatch, "INVALID_MEMORY_SURVIVAL_BATCH");
+await runSurvivalReport(scoreSurvivalBatch, "INVALID_MEMORY_SURVIVAL_BATCH");

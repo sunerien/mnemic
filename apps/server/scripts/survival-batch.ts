@@ -7,6 +7,7 @@ import {
 } from "./memory-run-comparison.js";
 import { buildMemorySurvivalDataset } from "./memory-survival-dataset.js";
 import {
+  type SurvivalContextCheck,
   checkSurvivalUsage,
   replayScope,
   scoreValidatedSurvivalPair,
@@ -168,8 +169,9 @@ function prepareSurvivalBatch(input: unknown, checkProject = replayScope()) {
   };
 }
 
-export function scoreSurvivalBatch(input: unknown) {
+export function scoreSurvivalBatch(input: unknown, checkContext?: SurvivalContextCheck) {
   const { validated, metadata } = prepareSurvivalBatch(input);
+  checkContext?.(validated);
   // Only flag values are shared. Revisions belong to the individual batches.
   const { mnemicFlagsSnapshot: _snapshot, ...score } = scoreValidatedSurvivalPair(validated);
   return { ...score, ...metadata };

@@ -496,6 +496,34 @@ source IDs show `null` for unavailable coverage. To verify the actual
 version-to-message links or diagnose a miss, follow the trace and version
 IDs in the evaluation database and inspect the original answer.
 
+#### Verify Survival vector prompts
+
+Set `MNEMIC_EVAL_TOKENIZER_JSON` to the same local binding used during
+generation. Add `--verify-context` to either scoring command before
+reporting the vector comparison.
+
+```sh
+pnpm --filter @mnemic/server --silent run eval:survival-pair --verify-context < survival-review.json
+jq -sc '.' database-review.json package-manager-review.json |
+  pnpm --filter @mnemic/server --silent run eval:survival-batch --verify-context > combined.json
+```
+
+The check requires at least one probe, recorded tokenizer digests and
+framing, and exactly `min(topK, checkpoint)` vector session IDs per
+probe. For example, with `topK=51` the session 50 probe must list all
+50 visible sessions. The scorer rebuilds the system instruction, selected
+messages and question from the frozen dataset. It checks the recorded
+input count even for prompts that overflowed. Editing the reference text
+in the review cannot change the reconstructed prompt.
+
+A mismatch in any project rejects the entire report with
+`INVALID_MEMORY_SURVIVAL_PAIR` or `INVALID_MEMORY_SURVIVAL_BATCH` and
+no partial output. Unknown or repeated switches also fail. Omit the
+switch to score older submissions without a tokenizer or complete vector
+sources. Verification preserves the scoring rules and output fields.
+It does not validate the embedding ranking, reconstruct Mnemic's generated
+memory block, check billed tokens or grade answers.
+
 #### Explain a Survival checkpoint
 
 Use `checkpoints[].diagnostics` in the paired report to find the probes
