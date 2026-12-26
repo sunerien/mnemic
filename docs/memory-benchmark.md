@@ -1028,10 +1028,54 @@ tokens and cost. Planning never starts or changes a run. A valid plan
 exits 0 even with a shortfall. Invalid input exits 1 with
 `INVALID_MEMORY_BENCHMARK_PLAN` and no partial plan.
 
+### Run with a saved provider
+
+Use `runProviderBenchmark` from `apps/server/scripts/provider-benchmark.ts`
+to run the same six methods without implementing a model adapter. **Calling
+this function can incur charges.** Use a dedicated migrated evaluation
+database without workers. Keep the provider configuration fixed during the run.
+
+```ts
+const measured = await runProviderBenchmark(options, {
+  db,
+  masterKey,
+  providerName,
+  countInputTokens,
+  pricingJson,
+});
+```
+
+- Use the suite options above with a positive `maxModelCalls`. Set
+  `questionIds` explicitly for a small first run. Supply a local
+  `countInputTokens(messages)` for the complete answer prompt, including
+  message framing. Keep the same tokenizer and budget across methods.
+- Name one stored OpenAI-compatible provider with all three slots. Before
+  creating replay projects, the runner matches `generationModel` to chat,
+  `embeddingModel` to embedding and all three extraction and classification
+  labels to extraction. It requests temperature zero and the recorded seed
+  for language calls. Check that the endpoint honors these settings.
+- Mem0-style extraction expects a JSON string array. Classification expects
+  a single ADD, NOOP, UPDATE or DELETE object. UPDATE and DELETE must name
+  a supplied candidate. Incomplete answers and malformed decisions fail the run.
+  Use 1024-dimensional embeddings. When vector retrieval is enabled, the
+  run fails on a missing or invalid query vector before grading a fallback.
+  Disabling the vector route for Mnemic leaves baseline embeddings in place.
+- The adapter makes one SDK call per admitted operation. Native replay
+  retries also spend the shared budget. An optional reranker experiment
+  still needs its own trusted `rerankerProviderId`. A failed run returns
+  no partial report. Earlier requests may already be billable and committed
+  evaluation rows remain in the database.
+- Pass the optional [usage price table](usage-reports.md) as `pricingJson`.
+  Adapter receipts use the matching rate at call start and preserve unknown
+  totals and costs independently. Adapter calls write unscoped usage rows.
+  Only the fresh projects' memory work contributes to the native SDK totals,
+  so answers and baseline calls count once. Save the same measured artifacts
+  described below for review and scoring.
+
 ### Measure usage during the run
 
-Use `runMeasuredMemoryBenchmarkSuite` from the same module to generate the
-optional `usage.json` for the comparison below. Pass the same options with
+Use `runMeasuredMemoryBenchmarkSuite` from `apps/server/scripts/benchmark-mnemic.ts`
+to generate the optional `usage.json` for the comparison below. Pass the same options with
 a positive `maxModelCalls` and use a dedicated evaluation database.
 
 ```ts
@@ -1050,7 +1094,7 @@ Save `run` as `run.json` and `usage` as `usage.json`. Keep the complete
 return value `measured` as `measured.json` for the [combined report](#generate-one-benchmark-report).
 This preserves the usage breakdown, `pricingRevision` and `sdkCoverage` alongside the totals.
 
-- Implement `MeasuredModel` from `apps/server/scripts/benchmark-usage.ts`.
+- For a custom adapter, implement `MeasuredModel` from `apps/server/scripts/benchmark-usage.ts`.
   Keep token counting local. Each `answer`, `embed`, `extract` and `classify`
   returns its usual result as `value` alongside `usage`. For example, an
   answer can return the following object.
@@ -1854,7 +1898,7 @@ the same `context-overflow` behavior as the other baselines.
 The index stores original sessions, including previous choices and their
 withdrawal messages. It performs no fact extraction or conflict resolution.
 Keep the embedding model version and `topK` with the evaluation artifacts.
-Provider wiring and measured quality and costs remain separate work.
+The [saved provider runner](#run-with-a-saved-provider) supplies this adapter and records usage.
 
 ## Mem0-style write baseline
 
@@ -1907,5 +1951,6 @@ Each row records the cutoff, selected memory IDs and their source session
 IDs. Resolve the memory IDs against that cutoff's snapshot in
 `writeReplay` to recover the exact selected facts. The shared token budget
 still applies. A `context-overflow` row records the planned selection and
-skips generation, so its memories were not delivered. Live provider runs,
-comparative scoring and cost reporting remain separate work.
+skips generation, so its memories were not delivered. Use the
+[saved provider runner](#run-with-a-saved-provider) for measured runs.
+Grade the answers before comparing quality.

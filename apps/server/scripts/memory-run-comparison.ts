@@ -92,7 +92,7 @@ function costUnits(amount: string) {
   return BigInt(amount.replace(".", ""));
 }
 
-function formatCost(units: bigint) {
+export function formatCost(units: bigint) {
   const digits = (units < 0n ? -units : units).toString().padStart(13, "0");
   return (units < 0n ? "-" : "") + digits.slice(0, -12) + "." + digits.slice(-12);
 }

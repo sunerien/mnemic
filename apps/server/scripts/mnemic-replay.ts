@@ -49,6 +49,7 @@ export type ReplayDependencies = {
   factory: ProviderFactory;
   answerModel: ContextModel;
   callBudget?: ModelCallBudget;
+  requireQueryEmbedding?: boolean;
   /** Only trusted benchmark callers can select a stored Score capability. */
   rerankerProviderId?: string;
 };
@@ -146,7 +147,15 @@ export async function runMnemicReplay(
   dependencies: ReplayDependencies,
 ) {
   const { inputTokenBudget, questionIds, mnemicFlagOverrides } = options;
-  const { db, masterKey, providerName, factory, answerModel, callBudget } = dependencies;
+  const {
+    db,
+    masterKey,
+    providerName,
+    factory,
+    answerModel,
+    callBudget,
+    requireQueryEmbedding = false,
+  } = dependencies;
   const dataset: Dataset =
     scope === "SURVIVAL" ? buildMemorySurvivalDataset() : buildMemoryBenchmark();
   const title = scope === "SURVIVAL" ? "Survival" : "Synthetic";
@@ -266,6 +275,7 @@ export async function runMnemicReplay(
       }
       const result = await retrieve(db, masterKey, projectId, question.text, {
         ...models,
+        requireQueryEmbedding,
         ...(score ? { reranker: score.config } : {}),
         ...(decay
           ? {

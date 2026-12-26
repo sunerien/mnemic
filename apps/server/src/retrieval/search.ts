@@ -58,6 +58,8 @@ export interface RetrieveOptions extends ResolveOptions {
   readTimeResolution?: unknown;
   /** Trusted internal experiment, requires its own threshold; not accepted from HTTP bodies. */
   fusion?: unknown;
+  /** Trusted evaluation only. Never grade keyword fallback as an enabled vector route. */
+  requireQueryEmbedding?: boolean;
   /** Trusted explicit Score API experiment; requires fusion, snapshot and admission. Never HTTP input. */
   reranker?: unknown;
   /** Trusted persisted source: {} selects earliest configured capability; never HTTP input. */
@@ -88,6 +90,7 @@ export async function retrieve(
   options: RetrieveOptions = {},
 ): Promise<RetrieveResult> {
   const topK = options.topK ?? DEFAULT_TOP_K;
+  const requireQueryEmbedding = options.requireQueryEmbedding === true;
   const fusion = parseRuntimeFusion(options.fusion);
   const salience = captureSalienceDecay(options, fusion !== undefined);
   const readTimeSnapshot = captureReadTimeBinding(options, fusion !== undefined, topK);
@@ -148,12 +151,13 @@ export async function retrieve(
       if (
         !queryVec.every(Number.isFinite) ||
         queryVec.every((n) => n === 0) ||
-        (fusion && queryVec.length !== 1024)
+        ((fusion || requireQueryEmbedding) && queryVec.length !== 1024)
       )
         queryVec = null;
     } catch {
       queryVec = null;
     }
+    if (requireQueryEmbedding && !queryVec) throw Error("QUERY_EMBEDDING_FAILED");
   }
   let all: RetrievalCandidate[];
   const entityScores = new Map<string, number>();
