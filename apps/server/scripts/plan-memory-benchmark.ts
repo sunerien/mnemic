@@ -1,5 +1,5 @@
 import { planMemoryBenchmark } from "./benchmark-preflight.js";
-import { measureFullContext } from "./context-baselines.js";
+import { measureBenchmarkContexts } from "./context-baselines.js";
 import { runEvaluation } from "./evaluation-cli.js";
 
 await runEvaluation(async (input) => {
@@ -10,7 +10,7 @@ await runEvaluation(async (input) => {
 
   const { loadEvaluationCounter } = await import("./evaluation-counter.js");
   const counter = loadEvaluationCounter(plan.options.generationModel);
-  const rows = await measureFullContext(plan.options, counter);
+  const { prompts: rows, comparisonRisks } = await measureBenchmarkContexts(plan.options, counter);
 
   // Each independent run replays its own project prefixes. Never allocate the cap twice.
   function cohort(overflow: boolean) {
@@ -31,6 +31,7 @@ await runEvaluation(async (input) => {
     fullContext: {
       tokenCounter: counter.tokenCounter,
       prompts: rows.map(({ questionId, inputTokens }) => ({ questionId, inputTokens })),
+      comparisonRisks,
       fit,
       overflow,
       splitMinimum: {
