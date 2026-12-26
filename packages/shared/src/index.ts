@@ -1,5 +1,6 @@
 export * from "./errors.js";
 export * from "./api.js";
+export * from "./mcp.js";
 export * from "./profile.js";
 export * from "./agents-document.js";
 export * from "./tool-event.js";

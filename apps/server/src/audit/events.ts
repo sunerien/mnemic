@@ -14,6 +14,21 @@ export const PlatformEventSchema = z
     z
       .object({
         ...base,
+        action: z.literal("mcp.write"),
+        target: z.union([uuid, z.literal("server")]),
+        decision: z.enum(["unauthorized", "unconfirmed", "rejected", "completed", "failed"]),
+        meta: z
+          .object({
+            ...version,
+            operation: z.enum(["retain", "delete_memory"]),
+            project_id: uuid.optional(),
+          })
+          .strict(),
+      })
+      .strict(),
+    z
+      .object({
+        ...base,
         action: z.literal("provider.reranker.create"),
         target: uuid,
         decision: z.literal("created"),

@@ -29,6 +29,7 @@ import { registerDiagnosticPaths } from "./openapi-diagnostics.js";
 import { registerProviderPaths } from "./openapi-providers.js";
 import { registerConversationPaths } from "./openapi-conversations.js";
 import { registerMemoryExportPaths } from "./openapi-data-export.js";
+import { registerMcpPaths } from "./openapi-mcp.js";
 import { registerMemoryPaths } from "./openapi-memory.js";
 extendZodWithOpenApi(z);
 const artifact = new URL("../../../docs/openapi.json", import.meta.url);
@@ -155,6 +156,7 @@ export function createOpenApiDocument(): OpenApiDocument {
   });
   registerMemoryExportPaths(registry);
   registerMemoryPaths(registry);
+  registerMcpPaths(registry);
   registerConversationPaths(registry);
   registerProviderPaths(registry);
   registerDiagnosticPaths(registry);
@@ -175,7 +177,7 @@ export function createOpenApiDocument(): OpenApiDocument {
         url: "https://www.apache.org/licenses/LICENSE-2.0.html",
       },
       description:
-        "HTTP contract for implemented health, static documentation, configuration, project memory/conversations, JSON/SSE chat and cancellation, Provider, recall/diagnostics, PENDING, usage/export, approval and audit APIs (Issue #24). Instances without required database or master key expose a subset. Runtime refinements and operation side effects also apply; schema validation is not an authorization or readiness guarantee. Future MCP APIs are not implemented here. Error type URIs are stable identifiers, not guaranteed live web pages.",
+        "HTTP contract for implemented health, static documentation, configuration, project memory/conversations, JSON/SSE chat and cancellation, Provider, recall/diagnostics, PENDING, usage/export, approval and audit APIs (Issue #24). Instances without required database or master key expose a subset. Runtime refinements and operation side effects also apply; schema validation is not an authorization or readiness guarantee. Includes the two HTTP write operations used by the local MCP adapter. Error type URIs are stable identifiers, not guaranteed live web pages.",
     },
     servers: [
       {

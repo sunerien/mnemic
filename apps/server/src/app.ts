@@ -15,6 +15,7 @@ import { ErrorCode, problem } from "@mnemic/shared";
 import { registerProviderRoutes } from "./providers/routes.js";
 import { registerGateRoutes } from "./gate/routes.js";
 import { registerBeliefRoutes } from "./beliefs/correct-route.js";
+import { registerMcpRoutes } from "./mcp/routes.js";
 import { registerBeliefReadRoutes } from "./beliefs/read-routes.js";
 import { registerHardDeleteRoute } from "./beliefs/hard-delete-route.js";
 import { registerProfileRoutes } from "./profile/routes.js";
@@ -262,6 +263,13 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   });
 
   if (options.db && options.masterKey) {
+    if (authToken !== undefined)
+      registerMcpRoutes(app, options.db, options.masterKey, {
+        ...quotaOptions,
+        debugTrace,
+        usageLogger: app.log,
+        ...(options.providerFactory ? { factory: options.providerFactory } : {}),
+      });
     registerProviderRoutes(app, options.db, options.masterKey);
     registerRecallRoutes(
       app,

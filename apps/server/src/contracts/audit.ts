@@ -23,6 +23,7 @@ export const AuditQuerySchema = z
     actor: z.enum(["server", "cli", "gate"]).optional(),
     action: z
       .enum([
+        "mcp.write",
         "provider.create",
         "provider.update",
         "flags.update",

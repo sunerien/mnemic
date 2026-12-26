@@ -3,6 +3,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { and, eq, sql } from "drizzle-orm";
 import { conversations, messages } from "../db/schema.js";
 import { extractCandidates, type ExtractionResult } from "../extraction/extractor.js";
+import type { McpDecision } from "@mnemic/shared";
 import { processCandidate } from "../gate/pipeline.js";
 import { ingestCandidate, type IngestRoute, type IndexEmbeddingArgs } from "../ingest/ingest.js";
 import { resolveModel, type ResolveOptions } from "../providers/slots.js";
@@ -131,6 +132,7 @@ export async function applyExtraction(
   scoped: ResolveOptions,
   indexEmbedding: (args: IndexEmbeddingArgs) => Promise<void>,
   onPhase?: (phase: "gate" | "ingest") => void,
+  onDecision?: (decision: McpDecision) => void,
 ): Promise<WritebackResult> {
   const flagsSnapshot = await captureFeatureFlags(db, scoped, { operation: "memory_write" });
   const result: WritebackResult = {
@@ -159,10 +161,12 @@ export async function applyExtraction(
       },
     });
     if (gate.decision === "SKIP") {
+      onDecision?.({ decision: "SKIP" });
       result.skipped += 1;
       continue;
     }
     if (gate.decision === "PENDING") {
+      onDecision?.({ decision: "PENDING", pending_id: gate.pendingId });
       result.pending += 1;
       continue;
     }
@@ -170,6 +174,12 @@ export async function applyExtraction(
     const ingested = await ingestCandidate(db, args.projectId, gate.candidate, args.evidenceId, {
       indexEmbedding,
       flagsSnapshot,
+    });
+    onDecision?.({
+      decision: "WRITE",
+      route: ingested.route,
+      observation_id: ingested.observationId,
+      belief_id: ingested.beliefId,
     });
     result.routes[ingested.route] += 1;
     scoped.debugTrace?.({

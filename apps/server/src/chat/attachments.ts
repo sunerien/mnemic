@@ -10,6 +10,7 @@ import { sanitizeText, type SecretHit } from "../gate/secrets.js";
 export const SOURCE_BY_CHANNEL = {
   "project-file": "PROJECT_FILE",
   "tool-output": "TOOL_OBSERVATION",
+  mcp: "AGENT_INFERENCE",
 } as const;
 export type EvidenceChannel = keyof typeof SOURCE_BY_CHANNEL;
 export class FileEvidenceError extends Error {}

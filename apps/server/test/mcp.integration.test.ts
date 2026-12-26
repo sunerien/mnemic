@@ -1,0 +1,185 @@
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { McpReceiptSchema } from "@mnemic/shared";
+import { readFileSync } from "node:fs";
+import { Ajv } from "ajv";
+import type { OpenApiDocument } from "../scripts/openapi.js";
+import { uuidv7 } from "uuidv7";
+import { buildApp } from "../src/app.js";
+import { createProvider } from "../src/providers/repository.js";
+import { setupTestDb, type TestDb } from "./db-helper.js";
+import { TEST_MASTER_KEY } from "./test-keys.js";
+import { candidate, durableModels } from "./fixtures/durable-models.js";
+
+let t: TestDb, app: ReturnType<typeof buildApp>, base: string;
+const token = "mcp-offline-token-00000000000000000";
+const models = durableModels();
+const secret = "ghp_" + "F".repeat(36);
+const logs: string[] = [];
+beforeAll(async () => {
+  t = await setupTestDb({ isolated: true });
+  await createProvider(t.db, TEST_MASTER_KEY, {
+    name: "mcp",
+    protocol: "openai-compatible",
+    baseUrl: "https://example.invalid",
+    apiKey: "offline",
+    models: { extraction: "extract", embedding: "embed" },
+  });
+  app = buildApp({
+    authToken: token,
+    db: t.db,
+    masterKey: TEST_MASTER_KEY,
+    providerFactory: models.factory,
+    logStream: {
+      write: (m) => {
+        logs.push(String(m));
+      },
+    },
+  });
+  base = await app.listen({ host: "127.0.0.1", port: 0 });
+}, 180000);
+afterAll(async () => {
+  await app?.close();
+  await t?.close();
+});
+async function project() {
+  const id = uuidv7();
+  await t.sql`insert into projects(id,name) values(${id},'mcp')`;
+  return id;
+}
+const send = (id: string, op: string, body: unknown, key = token) =>
+  fetch(base + "/v1/projects/" + id + "/mcp/" + op, {
+    method: "POST",
+    headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+const spec = JSON.parse(
+  readFileSync(new URL("../../../docs/openapi.json", import.meta.url), "utf8"),
+) as OpenApiDocument;
+const validator = new Ajv({ strict: false, validateFormats: false });
+async function receipt(response: Response) {
+  const data: unknown = await response.json();
+  const schema = spec.paths["/v1/projects/{projectId}/mcp/retain"]!.post!.responses["200"];
+  if (!schema || !("content" in schema) || !schema.content) throw Error("missing success response");
+  expect(
+    validator.validate(
+      { ...schema.content["application/json"]!.schema, components: spec.components },
+      data,
+    ),
+  ).toBe(true);
+  return McpReceiptSchema.parse(data);
+}
+const accepted = { text: "database PostgreSQL " + secret, confirm: true };
+it.each(["retain", "delete_memory"])(
+  "audits denied %s without reading payloads or touching memory",
+  async (op) => {
+    const p = await project(),
+      calls = models.generate.mock.calls.length;
+    const data = op === "retain" ? { text: secret } : { id: uuidv7() };
+    const before = await t.sql`select id from audit_log where action='mcp.write'`;
+    expect((await send(p, op, "{broken", "wrong")).status).toBe(401);
+    for (const confirm of [undefined, false, 1, "true"]) {
+      const res = await send(p, op, { ...data, confirm });
+      expect(res.status).toBe(400);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+    const rows = (await t.sql`select * from audit_log where action='mcp.write' order by ts`).filter(
+      (r) => !before.some((b) => b.id === r.id),
+    );
+    expect(rows.map((r) => r.decision)).toEqual(["unauthorized", ...Array(4).fill("unconfirmed")]);
+    expect(rows.every((r) => r.meta.operation === op)).toBe(true);
+    expect(JSON.stringify(rows) + logs.join("")).not.toContain(secret);
+    expect(await t.sql`select id from conversations where project_id=${p}`).toHaveLength(0);
+    expect(models.generate).toHaveBeenCalledTimes(calls);
+  },
+);
+it("rejects scope overrides and missing projects before calling the extractor", async () => {
+  const p = await project(),
+    calls = models.generate.mock.calls.length;
+  expect((await send(p, "retain", { ...accepted, project_id: p })).status).toBe(400);
+  expect((await send(uuidv7(), "retain", accepted)).status).toBe(404);
+  expect(models.generate).toHaveBeenCalledTimes(calls);
+});
+it("scrubs before extraction, reports each Gate decision and resolves conflicting evidence", async () => {
+  const p = await project();
+  models.output([
+    candidate({ source_type: "USER_CORRECTION" }),
+    candidate(),
+    candidate({ attribute: "maybe", confidence: 0.4 }),
+    candidate({ attribute: "weak", confidence: 0.1 }),
+  ]);
+  const r = await send(p, "retain", accepted);
+  expect(r.status).toBe(200);
+  const body = await receipt(r);
+  expect(body.decisions).toMatchObject([
+    { decision: "WRITE", route: "created" },
+    { decision: "WRITE", route: "skipped" },
+    { decision: "PENDING", pending_id: expect.any(String) },
+    { decision: "SKIP" },
+  ]);
+  const evidence = body.evidence_id;
+  if (body.decisions[0]?.decision !== "WRITE" || body.decisions[2]?.decision !== "PENDING")
+    throw Error("missing decisions");
+  const rows =
+    await t.sql`select o.id,o.source_type,o.authority,m.raw_text,m.extracted_at from observations o join messages m on m.id=o.evidence_id where o.project_id=${p} and m.id=${evidence}`;
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    id: body.decisions[0].observation_id,
+    source_type: "AGENT_INFERENCE",
+    authority: 10,
+    raw_text: "database PostgreSQL [REDACTED]",
+  });
+  expect(rows[0]!.extracted_at).not.toBeNull();
+  expect(JSON.stringify(models.generate.mock.calls)).not.toContain(secret);
+  expect(await t.sql`select id from pending_candidates where evidence_id=${evidence}`).toEqual([
+    { id: body.decisions[2].pending_id },
+  ]);
+  expect(
+    await t.sql`select target from audit_log where action='mcp.write' and decision='completed' and target=${evidence}`,
+  ).toHaveLength(1);
+  expect(
+    await t.sql`select id from audit_log where action='redact' and target=${evidence}`,
+  ).toHaveLength(1);
+  models.output([candidate({ value: "MySQL" })]);
+  const second = await receipt(await send(p, "retain", accepted));
+  if (second.decisions[0]?.decision !== "WRITE") throw Error("missing conflict");
+  expect(second.decisions[0].route).toBe("conflict");
+  expect(
+    await t.sql`select id from resolution_traces where observation_id=${second.decisions[0].observation_id}`,
+  ).toHaveLength(1);
+});
+it("restricts deletion to the confirmed project and audits the state transition", async () => {
+  const p = await project();
+  models.output([candidate()]);
+  const { decisions } = await receipt(await send(p, "retain", accepted));
+  if (decisions[0]?.decision !== "WRITE" || !decisions[0].belief_id) throw Error("missing receipt");
+  const id = decisions[0].belief_id,
+    data = { id, confirm: true };
+  expect((await send(await project(), "delete_memory", data)).status).toBe(404);
+  expect((await send(p, "delete_memory", { id })).status).toBe(400);
+  expect((await send(p, "delete_memory", data, "wrong")).status).toBe(401);
+  expect(await (await send(p, "delete_memory", data)).json()).toEqual({ id, status: "deleted" });
+  expect((await send(p, "delete_memory", data)).status).toBe(409);
+  expect(await t.sql`select status from beliefs where id=${id}`).toEqual([{ status: "deleted" }]);
+  expect(
+    await t.sql`select id from audit_log where target=${id} and action='mcp.write' and decision='completed'`,
+  ).toHaveLength(1);
+});
+it("never returns an empty success on degraded extraction", async () => {
+  const p = await project();
+  models.output({ bad: secret });
+  expect((await send(p, "retain", accepted)).status).toBe(500);
+  expect(await t.sql`select id from conversations where project_id=${p}`).toHaveLength(0);
+  expect(logs.join("")).not.toContain(secret);
+});
+it("rolls memory back when the success audit fails", async () => {
+  const p = await project();
+  models.output([candidate()]);
+  await t.sql`alter table audit_log add constraint block_mcp check(action!='mcp.write' or decision!='completed') not valid`;
+  try {
+    expect((await send(p, "retain", accepted)).status).toBe(500);
+    expect(await t.sql`select id from observations where project_id=${p}`).toHaveLength(0);
+    expect(await t.sql`select id from conversations where project_id=${p}`).toHaveLength(0);
+  } finally {
+    await t.sql`alter table audit_log drop constraint block_mcp`;
+  }
+});
