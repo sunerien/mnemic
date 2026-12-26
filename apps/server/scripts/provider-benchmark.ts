@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { wrapLanguageModel } from "ai";
+import type { z } from "zod";
 import { realProviderFactory, type ProviderFactory } from "../src/providers/factory.js";
 import type { ProviderWithKey } from "../src/providers/repository.js";
 import { resolveModel } from "../src/providers/slots.js";
@@ -9,11 +10,12 @@ import { runMeasuredMemoryBenchmarkSuite } from "./benchmark-mnemic.js";
 import { suiteOptions } from "./benchmark-options.js";
 import type { MeasuredModel } from "./benchmark-usage.js";
 import { formatCost } from "./memory-run-comparison.js";
+import { runMeasuredSurvivalPair } from "./survival-pair.js";
+import type { survivalPairOptions } from "./survival-pair-options.js";
+import { planSurvivalRun } from "./survival-preflight.js";
 
-type Sources = Omit<
-  Parameters<typeof runMeasuredMemoryBenchmarkSuite>[1],
-  "model" | "factory" | "requireQueryEmbedding"
-> &
+type ProviderRun = Parameters<typeof runMeasuredMemoryBenchmarkSuite>[1];
+type Sources = Omit<ProviderRun, "model" | "factory" | "requireQueryEmbedding"> &
   Pick<MeasuredModel, "countInputTokens">;
 type Counts = {
   inputTokens?: number | undefined;
@@ -87,6 +89,36 @@ export async function runProviderBenchmark(input: unknown, sources: Sources) {
   const parsed = suiteOptions.required({ maxModelCalls: true }).safeParse(input);
   if (!parsed.success) throw Error("INVALID_BENCHMARK_OPTIONS");
   const options = parsed.data;
+  if (
+    options.mem0ExtractionModel !== options.extractionModel ||
+    options.mem0ClassificationModel !== options.extractionModel
+  )
+    throw Error("BENCHMARK_PROVIDER_MISMATCH");
+  return withProvider(options, sources, (dependencies) =>
+    runMeasuredMemoryBenchmarkSuite(options, dependencies),
+  );
+}
+
+/** Run both Survival methods under one explicit, potentially billable call budget. */
+export async function runProviderSurvivalPair(input: unknown, sources: Sources) {
+  // Resolve checkpoint IDs and experiment combinations before accessing credentials.
+  let options: z.infer<typeof survivalPairOptions>;
+  try {
+    options = planSurvivalRun({ options: input }).options;
+  } catch {
+    throw Error("INVALID_SURVIVAL_OPTIONS");
+  }
+  if (options.maxModelCalls === undefined) throw Error("INVALID_SURVIVAL_OPTIONS");
+  return withProvider(options, sources, (dependencies) =>
+    runMeasuredSurvivalPair(options, dependencies),
+  );
+}
+
+async function withProvider<Result>(
+  options: z.infer<typeof survivalPairOptions>,
+  sources: Sources,
+  run: (dependencies: ProviderRun) => Promise<Result>,
+) {
   const { db, providerName, countInputTokens, pricingJson, rerankerProviderId } = sources;
   if (
     typeof providerName !== "string" ||
@@ -134,9 +166,7 @@ export async function runProviderBenchmark(input: unknown, sources: Sources) {
     if (
       chat.modelId !== options.generationModel ||
       embedding.modelId !== options.embeddingModel ||
-      [options.extractionModel, options.mem0ExtractionModel, options.mem0ClassificationModel].some(
-        (id) => id !== write.modelId,
-      )
+      write.modelId !== options.extractionModel
     )
       throw Error("BENCHMARK_PROVIDER_MISMATCH");
 
@@ -192,7 +222,7 @@ export async function runProviderBenchmark(input: unknown, sources: Sources) {
         };
       },
     };
-    const measured = await runMeasuredMemoryBenchmarkSuite(options, {
+    const measured = await run({
       db,
       masterKey,
       providerName,
@@ -209,6 +239,8 @@ export async function runProviderBenchmark(input: unknown, sources: Sources) {
       throw Error("BENCHMARK_PROVIDER_MISMATCH");
     if (error instanceof Error && error.message === "BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED")
       throw Error("BENCHMARK_MODEL_CALL_BUDGET_EXHAUSTED");
+    if (error instanceof Error && error.message === "SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED")
+      throw Error("SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED");
     throw Error("BENCHMARK_PROVIDER_FAILED");
   } finally {
     masterKey.fill(0);

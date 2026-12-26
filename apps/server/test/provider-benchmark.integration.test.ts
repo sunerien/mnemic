@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { runProviderBenchmark } from "../scripts/provider-benchmark.js";
+import { prepareSurvivalReview, scoreSurvivalPair } from "../scripts/survival-pair-scoring.js";
+import { runProviderBenchmark, runProviderSurvivalPair } from "../scripts/provider-benchmark.js";
 import { buildMemoryBenchmark } from "../scripts/memory-benchmark.js";
 import {
   buildMemoryBenchmarkReport,
@@ -29,6 +30,11 @@ function responseText(call: Call) {
       : '{"operation":"ADD"}';
   if (instruction?.includes("Extract distinct"))
     return fault === "invalid" ? "bad-private-json" : '["selected fact"]';
+  if (
+    fault === "survival" &&
+    call.messages?.at(-1)?.content.includes("Session 7: The team approved PostgreSQL")
+  )
+    return JSON.stringify([candidate({ valid_time: "2026-01-07" })]);
   if (fault === "index" && calls.length === 1)
     return JSON.stringify([candidate({ valid_time: "2026-01-01" })]);
   return "[]";
@@ -52,7 +58,12 @@ const server = createServer(async (req, res) => {
         data: [
           {
             embedding: Array.from(
-              { length: fault === "dimension" && calls.length === 3 ? 64 : 1024 },
+              {
+                length:
+                  (fault === "dimension" && calls.length === 3) || fault === "bad-vector"
+                    ? 64
+                    : 1024,
+              },
               (_, i) => (i === 0 && !(fault === "zero" && calls.length === 3) ? 1 : 0),
             ),
           },
@@ -96,6 +107,17 @@ const options = {
   inputTokenBudget: 512,
   maxModelCalls: 19,
 };
+const survival = {
+  questionIds: ["database-at-50-session-7-choice"],
+  generationModel: models.chat,
+  extractionModel: models.extraction,
+  embeddingModel: models.embedding,
+  topK: 1,
+  inputTokenBudget: 512,
+  seed: 73,
+  maxModelCalls: 104,
+};
+
 const pricingJson = JSON.stringify({
   currency: "USD",
   rates: Object.entries(models).map(([slot, model_id]) => ({
@@ -254,12 +276,13 @@ it("rejects invalid options without exposing their unrecognized field names", as
   expect(calls).toHaveLength(0);
 });
 
-it("stops before answering if retrieval swallowed a configuration change", async () => {
+it.each([
+  ["benchmark query", () => runProviderBenchmark(options, deps())],
+  ["Survival extraction", () => runProviderSurvivalPair(survival, deps())],
+] as const)("stops on a provider configuration change during %s", async (_, run) => {
   fault = "drift";
   try {
-    await expect(runProviderBenchmark(options, deps())).rejects.toThrow(
-      /^BENCHMARK_PROVIDER_MISMATCH$/,
-    );
+    await expect(run()).rejects.toThrow(/^BENCHMARK_PROVIDER_MISMATCH$/);
     expect(calls.map((c) => c.model)).toEqual(["write-v1", "write-v1"]);
   } finally {
     await t.sql`update provider_configs set models=jsonb_set(models,'{embedding}','"embed-v1"') where name=${providerName}`;
@@ -344,4 +367,139 @@ it("meters index and query embeddings once and carries the retrieved fact into t
     estimatedCost: { amount: "0.000057000000" },
   });
   expect(calls).toHaveLength(20);
+});
+
+it("pairs the session 7 evidence with the vector baseline at 50, 100 and 500 and scores the measured artifact", async () => {
+  fault = "survival";
+  const checkpoints = [50, 100, 500];
+  const ids = checkpoints.map((n) => "database-at-" + n + "-session-7-choice");
+  const request = { ...survival, questionIds: [...ids].reverse(), maxModelCalls: 1013 };
+  const source = deps();
+  const pending = runProviderSurvivalPair(request, source);
+  request.seed = 1;
+  request.questionIds.length = 0;
+  source.providerName = "changed";
+  const pair = await pending;
+
+  expect(pair.rows.map((r) => r.questionId)).toEqual(ids);
+  expect(pair.rows.map((r) => r.mnemic.untilSessionId)).toEqual([
+    "database-s50",
+    "database-s100",
+    "database-s500",
+  ]);
+  expect(new Set(pair.rows.map((r) => r.mnemic.projectId)).size).toBe(1);
+  for (const row of pair.rows) {
+    expect(row.mnemic.sourceEvidenceIds).toEqual(["database-s7-message"]);
+    expect(row.vectorMemory.sessionIds).toEqual(["database-s1"]);
+  }
+  const answers = calls.filter((c) => c.model === models.chat);
+  expect(answers).toHaveLength(6);
+  const answeredAt: number[] = [];
+  let extracted = 0;
+  for (const call of calls) {
+    if (call.model === models.extraction) extracted++;
+    if (call.model === models.chat) answeredAt.push(extracted);
+  }
+  expect(answeredAt.slice(0, 3)).toEqual(checkpoints);
+  expect(source.countInputTokens).toHaveBeenCalledTimes(6);
+  for (const answer of answers.slice(0, 3))
+    expect(answer.messages![0]!.content).toContain("PostgreSQL");
+  for (const answer of answers.slice(3))
+    expect(answer.messages![1]!.content).toContain("Session 1:");
+  for (const call of calls.filter((c) => c.messages))
+    expect(call).toMatchObject({ seed: 73, temperature: 0 });
+  // One extraction and one baseline embedding per session, one indexed fact,
+  // plus one query and one answer per method at each checkpoint.
+  expect(calls).toHaveLength(1013);
+  expect(pair.modelCallBudget).toEqual({ limit: 1013, used: 1013 });
+  expect(pair.metering).toMatchObject({
+    sdkCoverage: "complete",
+    mnemicUsageBreakdown: {
+      memory: { calls: 504, totalTokens: "8512" },
+      answers: { calls: 3, totalTokens: "51" },
+    },
+    usage: {
+      mnemic: { totalTokens: "8563", estimatedCost: { currency: "USD", amount: "0.008563000000" } },
+      "vector-memory": {
+        totalTokens: "1560",
+        estimatedCost: { currency: "USD", amount: "0.001560000000" },
+      },
+    },
+  });
+  expect(JSON.stringify(pair)).not.toMatch(/offline-private-key|127\.0\.0\.1/);
+  const review = prepareSurvivalReview(pair);
+  expect(review.grades).toHaveLength(6);
+  const report = scoreSurvivalPair({
+    ...review,
+    grades: review.grades.map((g) => ({ ...g, outcome: "abstain" })),
+  });
+  expect(report.metering).toEqual(pair.metering);
+  expect(report.status).toBe("insufficient-data");
+});
+
+it.each(["generationModel", "embeddingModel", "extractionModel"])(
+  "rejects mismatched Survival %s before writing projects",
+  async (field) => {
+    const before = await t.sql`select count(*) from projects`;
+    await expect(
+      runProviderSurvivalPair({ ...survival, [field]: "different" }, deps()),
+    ).rejects.toThrow(/^BENCHMARK_PROVIDER_MISMATCH$/);
+    expect(await t.sql`select count(*) from projects`).toEqual(before);
+    expect(calls).toHaveLength(0);
+  },
+);
+
+it.each([
+  { maxModelCalls: undefined },
+  { maxModelCalls: 0 },
+  { mem0ExtractionModel: "private" },
+  { questionIds: ["unknown"] },
+  { mnemicFlagOverrides: { reranker: true } },
+  { resolutionExperiment: "read", mnemicFlagOverrides: { read_time_reinforcement: true } },
+])("rejects invalid Survival inputs before replay (%#)", async (override) => {
+  const source = deps();
+  const readKey = vi.fn(() => {
+    throw Error("unexpected key access");
+  });
+  Object.defineProperty(source, "masterKey", { get: readKey });
+  await expect(runProviderSurvivalPair({ ...survival, ...override }, source)).rejects.toThrow(
+    /^INVALID_SURVIVAL_OPTIONS$/,
+  );
+  expect(readKey).not.toHaveBeenCalled();
+  expect(calls).toHaveLength(0);
+});
+
+it.each([50, 103])(
+  "stops before the next Survival request when the shared cap is %i",
+  async (limit) => {
+    await expect(
+      runProviderSurvivalPair({ ...survival, maxModelCalls: limit }, deps()),
+    ).rejects.toThrow(/^SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED$/);
+    expect(calls).toHaveLength(limit);
+    expect(calls.filter((c) => c.model === models.chat)).toHaveLength(limit === 50 ? 0 : 1);
+  },
+);
+
+it("does not grade a degraded Survival query as a vector result", async () => {
+  fault = "bad-vector";
+  await expect(runProviderSurvivalPair(survival, deps())).rejects.toThrow(
+    /^BENCHMARK_PROVIDER_FAILED$/,
+  );
+  expect(calls).toHaveLength(51);
+  expect(calls.at(-1)?.model).toBe(models.embedding);
+});
+
+it("respects an explicit vector ablation and keeps baseline costs on context overflow", async () => {
+  const pair = await runProviderSurvivalPair(
+    { ...survival, inputTokenBudget: 29, mnemicFlagOverrides: { retrieval_vector: false } },
+    deps(),
+  );
+  expect(pair.mnemicFlagsSnapshot.flags.retrieval_vector).toBe(false);
+  expect(calls.some((c) => c.model === models.chat)).toBe(false);
+  expect(pair.modelCallBudget?.used).toBe(101);
+  expect(pair.metering.usage).toMatchObject({
+    mnemic: { totalTokens: "850" },
+    "vector-memory": { totalTokens: "153" },
+  });
+  expect(prepareSurvivalReview(pair).grades).toEqual([]);
 });

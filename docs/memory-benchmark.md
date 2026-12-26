@@ -274,6 +274,50 @@ A runner exception stops the pair and leaves any records already written
 in the evaluation database for diagnosis. Save the entire paired artifact
 as JSON and keep its provenance for reviewing individual answers.
 
+### Run Survival with a saved provider
+
+Use `runProviderSurvivalPair` from `apps/server/scripts/provider-benchmark.ts`
+to compare Mnemic and ordinary vector memory with the same stored provider.
+**Calling it can incur charges.** [Plan the run offline](#plan-a-paired-run-offline)
+first. Use a dedicated migrated database without workers and keep the provider
+configuration fixed throughout the run.
+
+```ts
+const pair = await runProviderSurvivalPair(
+  {
+    questionIds: ["database-at-50-session-7-choice"],
+    generationModel,
+    extractionModel,
+    embeddingModel,
+    seed: 73,
+    topK: 3,
+    inputTokenBudget: 4096,
+    maxModelCalls: 150,
+  },
+  { db, masterKey, providerName, countInputTokens, pricingJson },
+);
+```
+
+Set the three model IDs to the chat, extraction and embedding slots of one
+OpenAI-compatible provider. Supply a local token counter for the full answer
+prompt. Both methods use the [same provider settings](#run-with-a-saved-provider)
+as the six-method runner. Survival takes no Mem0 or sliding-window options.
+
+The example asks about session 7 after 50 sessions. For the same probe at
+100 and 500, add `database-at-100-session-7-choice` and
+`database-at-500-session-7-choice` and revise the cap. Omitting `questionIds`
+selects all 180 probes. The shared cap includes retries and indexing, so the
+example limit cannot guarantee completion. On exhaustion the call fails with
+`SURVIVAL_MODEL_CALL_BUDGET_EXHAUSTED`. Committed rows and earlier charges
+can remain.
+
+The runner checks the probe selection and experiment options before reading
+the provider key. An enabled vector route requires a valid query embedding.
+Disabling it for Mnemic leaves ordinary vector memory enabled. The returned
+pair includes the [usage breakdown](#measure-survival-tokens-and-estimated-cost).
+Save the whole pair and [prepare a grading draft](#prepare-a-manual-grading-draft)
+before comparing the checkpoint results.
+
 ### Measure Survival tokens and estimated cost
 
 Use `runMeasuredSurvivalPair` from `apps/server/scripts/survival-pair.ts`
@@ -292,7 +336,7 @@ const pair = await runMeasuredSurvivalPair(options, {
 });
 ```
 
-Implement `MeasuredVectorModel` from `apps/server/scripts/benchmark-usage.ts`.
+For a custom adapter, implement `MeasuredVectorModel` from `apps/server/scripts/benchmark-usage.ts`.
 Keep `countInputTokens` local. Both `embed` and `answer` return
 `{ value, usage }` using the [same receipt format](#measure-usage-during-the-run)
 as the six-method benchmark. Include adapter-internal retries in the receipt.
