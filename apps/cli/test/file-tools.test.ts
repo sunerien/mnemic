@@ -100,6 +100,19 @@ it("does not execute writes by default, during a prompt or after refusal", async
   expect(await readdir(join(root, "src"))).toEqual([]);
   expect(recordToolEvent.mock.calls.map(([, e]) => e.result_status)).toEqual(["denied", "denied"]);
 });
+it("audits an existing target as overwrite even when the user refuses", async () => {
+  await writeFile(target(), "original");
+  controller.setMode("auto");
+  const task = write();
+  await choose("deny");
+  expect((await task).status).toBe("denied");
+  expect(await readFile(target(), "utf8")).toBe("original");
+  expect(approval.mock.calls[0]![0]).toMatchObject({
+    operation: "file.overwrite",
+    decision: "deny",
+    request_id: recordToolEvent.mock.calls[0]![1].call_id,
+  });
+});
 it("binds the exact input, scope, approval and audit IDs before waiting", async () => {
   controller.setMode("confirm");
   const input = { path: "src/new.txt", content: "original" };

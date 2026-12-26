@@ -134,8 +134,9 @@ export async function runFileTool(
     return refuse();
   }
   if (tool.permission === "write") {
-    const decision = await controller.request({ kind: "file.create", target }, call_id);
     const expected = original.previous === null ? "file.create" : "file.overwrite";
+    // A refusal can precede a canonical evaluation. Audit the actual requested operation too.
+    const decision = await controller.request({ kind: expected, target }, call_id);
     const check = decision.evaluation;
     if (
       !decision.approved ||

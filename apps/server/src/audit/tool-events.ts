@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { FastifyInstance } from "fastify";
-import { ErrorCode, problem, ToolEventSchema } from "@mnemic/shared";
+import { ErrorCode, problem, ToolEventSchema, zodIssues } from "@mnemic/shared";
+import type { ZodError } from "zod";
 import { ApprovalParamsSchema } from "../contracts/approval.js";
 import { auditLog, conversations } from "../db/schema.js";
 import { emitDebugTrace, type DebugTrace } from "../debug/trace.js";
@@ -22,7 +23,7 @@ export function registerToolEvents(
       },
     },
     async (req, reply) => {
-      const fail = (status: 400 | 404 | 409, detail: string) =>
+      const fail = (status: 400 | 404 | 409, detail: string, error?: ZodError) =>
         reply
           .code(status)
           .type("application/problem+json")
@@ -31,6 +32,15 @@ export function registerToolEvents(
               status,
               requestId: req.id,
               detail,
+              // Zod messages can quote unknown field names and enum values.
+              ...(error
+                ? {
+                    errors: zodIssues(error).map(({ path }) => ({
+                      path,
+                      message: "字段不符合工具审计契约",
+                    })),
+                  }
+                : {}),
               code:
                 status === 400
                   ? ErrorCode.VALIDATION_FAILED
@@ -41,7 +51,8 @@ export function registerToolEvents(
           );
       const scope = ApprovalParamsSchema.safeParse(req.params);
       const parsed = ToolEventSchema.safeParse(req.body);
-      if (!scope.success || !parsed.success) return fail(400, "工具事件参数无效");
+      if (!scope.success) return fail(400, "项目参数无效", scope.error);
+      if (!parsed.success) return fail(400, "工具事件参数无效", parsed.error);
       const e = parsed.data;
       const [conversation] = await db
         .select({ project: conversations.projectId })

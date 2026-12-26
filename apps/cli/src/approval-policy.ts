@@ -60,7 +60,7 @@ async function inspectTarget(root: string, operation: ApprovalOperation): Promis
 
 /**
  * Policy assessment, NOT an execution capability or sandbox. Only a trusted local controller may
- * supply context/grants. Future executors must revalidate and use exclusive create/no-follow checks
+ * supply context/grants. Executors must revalidate and use exclusive create/no-follow checks
  * at the actual syscall: this metadata snapshot cannot close TOCTOU races.
  */
 export async function evaluateApproval(

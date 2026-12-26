@@ -84,6 +84,11 @@ it("authenticates before parsing, scopes the conversation and rejects plaintext 
     ).status,
   ).toBe(401);
   const e = report();
+  const invalid = await send({ ...e, tool_name: "private-fixture", "private-fixture": true });
+  expect(invalid.status).toBe(400);
+  const details = await invalid.json();
+  expect(JSON.stringify(details)).not.toContain("private-fixture");
+  expect(details.errors).toContainEqual(expect.objectContaining({ path: "tool_name" }));
   for (const body of [
     { ...e, content: "private-fixture" },
     { ...e, tool_name: "shell" },

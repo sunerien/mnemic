@@ -2,7 +2,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { isAbsolute, join, parse, posix, relative, sep } from "node:path";
 import { ApprovalPathSchema } from "@mnemic/shared/approval";
-import { isBlockedProjectPath } from "@mnemic/shared/file-context";
+import { isApprovalStorePath, isBlockedProjectPath } from "@mnemic/shared/file-context";
 import {
   FileReferenceError,
   normalizeReferencePath,
@@ -72,10 +72,7 @@ async function projectRoot(input: string): Promise<string> {
 }
 
 function blocked(path: string) {
-  return (
-    isBlockedProjectPath(path) ||
-    path.split("/").some((part) => part.toLowerCase() === ".mnemic-approvals")
-  );
+  return isBlockedProjectPath(path) || isApprovalStorePath(path);
 }
 /** Recheck every component below the canonical root; no symlink expansion below that root. */
 async function inspect(root: string, path: string): Promise<{ absolute: string; info: Stats }> {

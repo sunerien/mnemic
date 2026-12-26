@@ -42,9 +42,11 @@ const Path = z
         path.split("/").every((part) => part !== "" && part !== "." && part !== "..")),
     "非法项目相对路径",
   );
-const ToolPath = Path.refine(
-  (p) => !p.split("/").some((part) => part.toLowerCase() === ".mnemic-approvals"),
-);
+/** CLI-only restriction. Keep the persisted attachment contract backward compatible. */
+export function isApprovalStorePath(path: string): boolean {
+  return path.split("/").some((part) => part.toLowerCase() === ".mnemic-approvals");
+}
+const ToolPath = Path.refine((path) => !isApprovalStorePath(path));
 export const ToolReadSchema = z.object({ path: ToolPath.refine((p) => p !== ".") }).strict();
 export const ToolListSchema = z.object({ path: ToolPath }).strict();
 export const ToolWriteSchema = ToolReadSchema.extend({
