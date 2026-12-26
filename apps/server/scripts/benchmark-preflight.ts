@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { checkBenchmarkReranker, checkResolutionFlags, suiteOptions } from "./benchmark-options.js";
+import type { loadEvaluationCounter } from "./evaluation-counter.js";
 import { measureBenchmarkContexts } from "./context-baselines.js";
 import { buildMemoryBenchmark } from "./memory-benchmark.js";
 import { benchmarkDecayExperiment } from "./survival-pair-options.js";
@@ -103,9 +104,10 @@ export function planMemoryBenchmark(input: unknown) {
   };
 }
 
-export async function splitMemoryBenchmark(plan: ReturnType<typeof planMemoryBenchmark>) {
-  const { loadEvaluationCounter } = await import("./evaluation-counter.js");
-  const counter = loadEvaluationCounter(plan.options.generationModel);
+export async function splitMemoryBenchmark(
+  plan: ReturnType<typeof planMemoryBenchmark>,
+  counter: ReturnType<typeof loadEvaluationCounter>,
+) {
   const { prompts: rows, comparisonRisks } = await measureBenchmarkContexts(plan.options, counter);
 
   // Each independent run replays its own project prefixes. Never allocate the cap twice.

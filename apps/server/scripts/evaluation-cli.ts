@@ -17,9 +17,9 @@ export async function runEvaluation<T extends object>(
   score: (input: unknown) => T | Promise<T>,
   errorCode: string,
   csv?: (report: T) => string,
+  args = process.argv.slice(2),
 ) {
   try {
-    const args = process.argv.slice(2);
     if (csv && args.length && (args.length !== 1 || args[0] !== "--csv")) {
       throw new Error("Invalid evaluation format");
     }

@@ -84,6 +84,23 @@ function baselinePrompt(history: Message[], question: string): Message[] {
   return [{ role: "system", content: prompt }, ...history, { role: "user", content: question }];
 }
 
+function memoryMessage(memory: { text: string }): Message {
+  return { role: "user", content: memory.text };
+}
+
+// Review has already resolved every ID against its question's visible cutoff.
+// Mem0 sends only the ranked facts, even when several came from one session.
+export function reviewedBaselinePrompt(row: {
+  question: { text: string };
+  sourceSessions: readonly Session[];
+  memories?: readonly { text: string }[];
+}) {
+  const history = row.memories
+    ? row.memories.map(memoryMessage)
+    : row.sourceSessions.flatMap(sessionMessages);
+  return baselinePrompt(history, row.question.text);
+}
+
 type ComparisonRisk = {
   questionId: string;
   method: Exclude<Baseline, "full-context">;
@@ -258,7 +275,7 @@ export async function runMem0Baseline(input: unknown, model: ContextModel & Mem0
           untilSessionId: snapshot.sessionId,
           memoryIds: selected.map(({ memory }) => memory.id),
           sessionIds: [...new Set(selected.map(({ memory }) => memory.sourceSessionId))],
-          history: selected.map(({ memory }) => ({ role: "user", content: memory.text })),
+          history: selected.map(({ memory }) => memoryMessage(memory)),
         },
       ];
     },
