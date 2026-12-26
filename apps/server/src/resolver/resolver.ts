@@ -12,7 +12,7 @@ export type ObservationRow = typeof observations.$inferSelect;
 export type BeliefRow = typeof beliefs.$inferSelect;
 
 /** Resolver 版本：写入 belief_versions.resolver_version 与 trace（算法变更需升版，否则历史不可比） */
-export const RESOLVER_VERSION = "0.2.0";
+export const RESOLVER_VERSION = "0.2.1";
 
 // A0 启发式系数（校准归 #12 评测平台，勿分散硬编码）
 export const STRENGTHEN_BOOST = 0.1;
@@ -247,7 +247,8 @@ export async function resolveObservation(
         .update(beliefs)
         .set({
           currentVersionId: id,
-          status: "active", // 修正 RETRACT 后的信念时复活（新版本成当前即恢复生效）
+          // 新版本可让撤回的信念生效。软删除只能显式恢复，按更新时的行状态判断，避免覆盖并发删除。
+          status: sql`case when ${beliefs.status} = 'deleted' then ${beliefs.status} else 'active' end`,
           evidenceCount: bumpEvidence,
           confidence: observation.confidence ?? belief.confidence,
           ...markDirty,

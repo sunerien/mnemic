@@ -1,4 +1,5 @@
 import { generateText, type LanguageModel } from "ai";
+import { modelQuotaError } from "../quota/repository.js";
 import { attachAuthority, type CandidateWithAuthority } from "./authority.js";
 import { buildExtractionPrompt } from "./prompt.js";
 import { CandidateSchema } from "./schema.js";
@@ -13,6 +14,8 @@ import { CandidateSchema } from "./schema.js";
 
 export interface ExtractOptions {
   signal?: AbortSignal;
+  /** Synchronous callers can report admission failures directly. Background jobs keep degradation. */
+  propagateQuotaErrors?: boolean;
   /** 注入"今天"（YYYY-MM-DD），保证时间分类可复现；缺省取当前日期 */
   today?: string;
   maxAttempts?: number;
@@ -96,6 +99,10 @@ export async function extractCandidates(
       options.logger?.warn({ attempt, input: input.slice(0, 80) }, "extraction attempt failed");
     } catch (err) {
       options.signal?.throwIfAborted();
+      if (options.propagateQuotaErrors) {
+        const denial = modelQuotaError(err);
+        if (denial) throw denial;
+      }
       lastError = err instanceof Error ? err.message : String(err);
       feedback = `调用失败：${lastError}`;
       options.logger?.warn({ attempt, err: lastError }, "extraction attempt error");

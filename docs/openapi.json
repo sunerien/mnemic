@@ -7,7 +7,7 @@
       "name": "Apache License 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0.html"
     },
-    "description": "HTTP contract for implemented health, static documentation, configuration, project memory/conversations, JSON/SSE chat and cancellation, Provider, recall/diagnostics, PENDING, usage/export, approval and audit APIs (Issue #24). Instances without required database or master key expose a subset. Runtime refinements and operation side effects also apply; schema validation is not an authorization or readiness guarantee. Future MCP APIs are not implemented here. Error type URIs are stable identifiers, not guaranteed live web pages."
+    "description": "HTTP contract for implemented health, static documentation, configuration, project memory/conversations, JSON/SSE chat and cancellation, Provider, recall/diagnostics, PENDING, usage/export, approval and audit APIs (Issue #24). Instances without required database or master key expose a subset. Runtime refinements and operation side effects also apply; schema validation is not an authorization or readiness guarantee. Includes the two HTTP write operations used by the local MCP adapter. Error type URIs are stable identifiers, not guaranteed live web pages."
   },
   "servers": [
     {
@@ -2322,6 +2322,47 @@
                   "type": "object",
                   "properties": {
                     "actor": { "type": "string", "enum": ["server"] },
+                    "action": { "type": "string", "enum": ["mcp.write"] },
+                    "target": {
+                      "anyOf": [
+                        { "type": "string", "format": "uuid" },
+                        { "type": "string", "enum": ["server"] }
+                      ]
+                    },
+                    "decision": {
+                      "type": "string",
+                      "enum": ["unauthorized", "unconfirmed", "rejected", "completed", "failed"]
+                    },
+                    "meta": {
+                      "type": "object",
+                      "properties": {
+                        "version": { "type": "number", "enum": [1] },
+                        "operation": { "type": "string", "enum": ["retain", "delete_memory"] },
+                        "project_id": { "type": "string", "format": "uuid" }
+                      },
+                      "required": ["version", "operation"],
+                      "additionalProperties": false
+                    },
+                    "id": { "type": "string", "format": "uuid" },
+                    "ts": { "type": "string", "format": "date-time" },
+                    "metadata_omitted": { "type": "boolean", "enum": [false] }
+                  },
+                  "required": [
+                    "actor",
+                    "action",
+                    "target",
+                    "decision",
+                    "meta",
+                    "id",
+                    "ts",
+                    "metadata_omitted"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "actor": { "type": "string", "enum": ["server"] },
                     "action": { "type": "string", "enum": ["provider.reranker.create"] },
                     "target": { "type": "string", "format": "uuid" },
                     "decision": { "type": "string", "enum": ["created"] },
@@ -4572,6 +4613,321 @@
           },
           "500": {
             "description": "Server/database failure. No internal exception details returned.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/mcp/retain": {
+      "post": {
+        "operationId": "retainAgentMemory",
+        "tags": ["Memory"],
+        "summary": "Extract and evaluate external agent evidence",
+        "description": "Internal HTTP bridge for the local stdio adapter. Requires operator Bearer, database, master key and literal confirm=true. No browser Origin. Successful writes include a transactional audit. Do not automatically retry an ambiguous outcome. May incur extraction and deferred indexing costs. Returns one Gate decision per valid extracted candidate. WRITE reports ingestion routing, not necessarily a new belief. An empty array means no valid candidates.",
+        "parameters": [
+          {
+            "schema": { "type": "string", "format": "uuid" },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": { "type": "string", "minLength": 1, "maxLength": 8192 },
+                  "confirm": { "type": "boolean", "enum": [true] }
+                },
+                "required": ["text", "confirm"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed and audited",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "project_id": { "type": "string", "format": "uuid" },
+                    "evidence_id": { "type": "string", "format": "uuid" },
+                    "decisions": {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": { "decision": { "type": "string", "enum": ["SKIP"] } },
+                            "required": ["decision"],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "decision": { "type": "string", "enum": ["PENDING"] },
+                              "pending_id": { "type": "string", "format": "uuid" }
+                            },
+                            "required": ["decision", "pending_id"],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "decision": { "type": "string", "enum": ["WRITE"] },
+                              "route": {
+                                "type": "string",
+                                "enum": ["created", "merged", "skipped", "conflict"]
+                              },
+                              "observation_id": {
+                                "type": "string",
+                                "nullable": true,
+                                "format": "uuid"
+                              },
+                              "belief_id": { "type": "string", "nullable": true, "format": "uuid" }
+                            },
+                            "required": ["decision", "route", "observation_id", "belief_id"],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": ["project_id", "evidence_id", "decisions"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid scope, JSON, confirmation or arguments",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser Origin rejected",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable route, project or memory",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON required",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": {
+            "description": "Request or model budget exhausted",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "500": {
+            "description": "Processing, persistence or audit failure",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "503": {
+            "description": "Model quota unavailable",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/mcp/delete_memory": {
+      "post": {
+        "operationId": "deleteAgentMemory",
+        "tags": ["Memory"],
+        "summary": "Soft-delete an active memory for an external agent",
+        "description": "Internal HTTP bridge for the local stdio adapter. Requires operator Bearer, database, master key and literal confirm=true. No browser Origin. Successful writes include a transactional audit. Do not automatically retry an ambiguous outcome. Active to deleted only. No hard deletion or model call.",
+        "parameters": [
+          {
+            "schema": { "type": "string", "format": "uuid" },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string", "format": "uuid" },
+                  "confirm": { "type": "boolean", "enum": [true] }
+                },
+                "required": ["id", "confirm"],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Committed and audited",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string", "format": "uuid" },
+                    "status": { "type": "string", "enum": ["deleted"] }
+                  },
+                  "required": ["id", "status"]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid scope, JSON, confirmation or arguments",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser Origin rejected",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "404": {
+            "description": "Unavailable route, project or memory",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "409": {
+            "description": "Memory is not active",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON required",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": {
+            "description": "Request or model budget exhausted",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "500": {
+            "description": "Processing, persistence or audit failure",
             "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
             "content": {
               "application/problem+json": {
@@ -7305,6 +7661,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "mcp.write",
                 "provider.create",
                 "provider.update",
                 "flags.update",
