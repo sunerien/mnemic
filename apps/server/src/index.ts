@@ -69,7 +69,7 @@ const app = buildApp({
   ...(db ? { modelDailyCallLimit } : {}),
   debugMode,
   debugContent,
-  ...(db && masterKey ? { extractionQueue: {} } : {}),
+  ...(db && masterKey ? { extractionQueue: {} } : { profileOnlyQueue: !!db }),
 });
 if (db) {
   app.log.info("embedding 维度守卫通过");

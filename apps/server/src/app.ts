@@ -17,6 +17,7 @@ import { registerGateRoutes } from "./gate/routes.js";
 import { registerBeliefRoutes } from "./beliefs/correct-route.js";
 import { registerBeliefReadRoutes } from "./beliefs/read-routes.js";
 import { registerHardDeleteRoute } from "./beliefs/hard-delete-route.js";
+import { registerProfileRoutes } from "./profile/routes.js";
 import { registerChatRoutes } from "./chat/routes.js";
 import { registerConversationReadRoutes } from "./chat/read-routes.js";
 import { waitForChatJobs } from "./chat/jobs.js";
@@ -78,6 +79,8 @@ export interface BuildAppOptions {
   shutdownDrainMs?: number | undefined;
   /** Library opt-in; official server enables durable extraction whenever DB + master key are configured. */
   extractionQueue?: ExtractionQueueOptions;
+  /** DB-only startup can run profile compilation without any model credentials. */
+  profileOnlyQueue?: boolean;
   /** Explicit externally managed engine; mutually exclusive with extractionQueue. */
   taskWorker?: Pick<TaskWorker, "start" | "stop">;
   /** CORS 允许的源（#8 Web 记忆中心跨源调 API）；未配置则不启用 CORS */
@@ -94,10 +97,13 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     throw new Error("MNEMIC_DEBUG_CONTENT requires MNEMIC_DEBUG=1");
   if (options.extractionQueue && (!options.db || !options.masterKey))
     throw Error("durable extraction requires database and master key");
-  if (options.extractionQueue && options.taskWorker) throw Error("choose one managed task worker");
+  if (options.profileOnlyQueue && (!options.db || options.extractionQueue))
+    throw Error("profile-only worker requires a database and no extraction queue");
+  if ((options.extractionQueue || options.profileOnlyQueue) && options.taskWorker)
+    throw Error("choose one managed task worker");
   const drainMs = options.shutdownDrainMs ?? DEFAULT_SHUTDOWN_DRAIN_MS;
   if (
-    (options.taskWorker || options.extractionQueue) &&
+    (options.taskWorker || options.extractionQueue || options.profileOnlyQueue) &&
     (!Number.isInteger(drainMs) || drainMs < 0 || drainMs > 60000)
   )
     throw new Error("managed worker shutdownDrainMs must be an integer from 0 to 60000");
@@ -176,21 +182,22 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
           : []),
       ])
     : undefined;
-  const taskWorker = options.extractionQueue
-    ? createMemoryWorker(
-        options.db!,
-        options.masterKey!,
-        options.extractionQueue,
-        {
-          debugTrace,
-          ...(modelDebug ? { modelDebug } : {}),
-          usageLogger: app.log,
-          ...quotaOptions,
-          ...(options.providerFactory ? { factory: options.providerFactory } : {}),
-        },
-        { warn: (msg) => app.log.warn(msg) },
-      )
-    : options.taskWorker;
+  const taskWorker =
+    options.extractionQueue || options.profileOnlyQueue
+      ? createMemoryWorker(
+          options.db!,
+          options.profileOnlyQueue ? undefined : options.masterKey,
+          options.extractionQueue ?? {},
+          {
+            debugTrace,
+            ...(modelDebug ? { modelDebug } : {}),
+            usageLogger: app.log,
+            ...quotaOptions,
+            ...(options.providerFactory ? { factory: options.providerFactory } : {}),
+          },
+          { warn: (msg) => app.log.warn(msg) },
+        )
+      : options.taskWorker;
   app.addHook("onRequest", rateLimits.ip);
   if (authToken !== undefined) {
     registerBearerAuth(app, authToken, options.corsOrigin, options.local?.accept);
@@ -281,6 +288,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerGateRoutes(app, options.db, debugTrace);
     registerBeliefRoutes(app, options.db, debugTrace);
     registerBeliefReadRoutes(app, options.db, debugTrace);
+    registerProfileRoutes(app, options.db, authToken !== undefined);
     if (authToken !== undefined) registerHardDeleteRoute(app, options.db);
     registerConversationReadRoutes(app, options.db);
   }

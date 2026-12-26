@@ -9,6 +9,7 @@ import { isProjectId, PROJECT_STORAGE_KEY } from "./lib/project.js";
 const router = useRouter();
 const links = [
   { to: "/memories", label: "记忆" },
+  { to: "/profile", label: "项目画像" },
   { to: "/conversations", label: "对话" },
   { to: "/usage", label: "用量" },
 ];
@@ -86,9 +87,14 @@ function changeProject() {
 <template>
   <div class="min-h-screen bg-zinc-50 font-sans text-zinc-900">
     <header class="border-b border-zinc-200 bg-white">
-      <div class="mx-auto flex h-14 max-w-6xl flex-wrap items-center gap-6 px-6">
+      <div
+        class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2 sm:px-6"
+      >
         <span class="font-mono text-sm font-semibold tracking-tight">mnemic</span>
-        <nav v-if="connected && !wizard" class="flex gap-1 text-sm">
+        <nav
+          v-if="connected && !wizard"
+          class="order-last flex w-full gap-1 text-sm md:order-none md:w-auto"
+        >
           <RouterLink
             v-for="link in links"
             :key="link.to"
@@ -100,7 +106,9 @@ function changeProject() {
           </RouterLink>
         </nav>
         <div v-if="connected && !wizard" class="ml-auto flex items-center gap-3">
-          <span class="max-w-56 truncate font-mono text-[11px] text-zinc-500">{{ projectId }}</span>
+          <span class="max-w-32 truncate font-mono text-[11px] text-zinc-500 sm:max-w-56">{{
+            projectId
+          }}</span>
           <button
             type="button"
             class="text-xs font-medium text-zinc-500 hover:text-zinc-900"
