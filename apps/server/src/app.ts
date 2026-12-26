@@ -17,6 +17,7 @@ import { registerGateRoutes } from "./gate/routes.js";
 import { registerBeliefRoutes } from "./beliefs/correct-route.js";
 import { registerBeliefReadRoutes } from "./beliefs/read-routes.js";
 import { registerHardDeleteRoute } from "./beliefs/hard-delete-route.js";
+import { registerProfileRoutes } from "./profile/routes.js";
 import { registerChatRoutes } from "./chat/routes.js";
 import { registerConversationReadRoutes } from "./chat/read-routes.js";
 import { waitForChatJobs } from "./chat/jobs.js";
@@ -287,6 +288,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerGateRoutes(app, options.db, debugTrace);
     registerBeliefRoutes(app, options.db, debugTrace);
     registerBeliefReadRoutes(app, options.db, debugTrace);
+    registerProfileRoutes(app, options.db, authToken !== undefined);
     if (authToken !== undefined) registerHardDeleteRoute(app, options.db);
     registerConversationReadRoutes(app, options.db);
   }

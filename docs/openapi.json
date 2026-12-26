@@ -645,6 +645,65 @@
           ]
         }
       },
+      "ProjectProfile": {
+        "type": "object",
+        "properties": {
+          "project_id": { "type": "string", "format": "uuid" },
+          "revision": {
+            "anyOf": [
+              { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+              { "type": "number", "enum": [0] }
+            ]
+          },
+          "compiled_at": { "type": "string", "nullable": true, "format": "date-time" },
+          "unavailable_count": { "type": "integer", "minimum": 0 },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "section": { "type": "string", "enum": ["stack", "progress", "issues", "other"] },
+                "belief_id": { "type": "string", "format": "uuid" },
+                "version_id": { "type": "string", "format": "uuid" },
+                "subject": { "type": "string" },
+                "attribute": { "type": "string" },
+                "value": {}
+              },
+              "required": ["section", "belief_id", "version_id", "subject", "attribute", "value"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["project_id", "revision", "compiled_at", "unavailable_count", "entries"],
+        "additionalProperties": false
+      },
+      "ProfileHistory": {
+        "type": "object",
+        "properties": {
+          "project_id": { "type": "string", "format": "uuid" },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "revision": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+                "compiled_at": { "type": "string", "format": "date-time" }
+              },
+              "required": ["revision", "compiled_at"],
+              "additionalProperties": false
+            },
+            "maxItems": 50
+          },
+          "next_before": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 2147483647
+          }
+        },
+        "required": ["project_id", "versions", "next_before"],
+        "additionalProperties": false
+      },
       "BeliefDeleted": {
         "type": "object",
         "properties": {
@@ -3235,6 +3294,309 @@
           },
           "500": {
             "description": "Snapshot, codec or audit failure. No archive returned, fixed detail and no raw exception or row data. A connection loss around COMMIT can leave a prepared receipt.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/profile": {
+      "get": {
+        "operationId": "getProjectProfile",
+        "tags": ["Memory"],
+        "summary": "Read the latest compiled project profile or a historical revision",
+        "description": "No model calls. Before the first compilation the latest page has revision 0 and no entries. Missing and inactive source versions are omitted and counted, including in history.",
+        "parameters": [
+          {
+            "schema": { "type": "string", "format": "uuid" },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          },
+          {
+            "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,9}$" },
+            "required": false,
+            "name": "revision",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ordered sections backed by stored version references.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ProjectProfile" } }
+            }
+          },
+          "400": {
+            "description": "Invalid UUID path, query, or body. Structured field errors when available.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "401": {
+            "description": "Global operator Bearer authentication required before parsing or data access.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or requested project revision does not exist.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": {
+            "description": "IP or authenticated-token request budget exhausted.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Retry-After": {
+                "schema": { "type": "string", "pattern": "^[1-9]\\d*$" },
+                "required": true
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "500": {
+            "description": "Server/database failure. No internal exception details returned.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/profile/versions": {
+      "get": {
+        "operationId": "listProfileVersions",
+        "tags": ["Memory"],
+        "summary": "List profile revisions from newest to oldest",
+        "description": "Default 20, maximum 50. Use next_before as the next exclusive before cursor.",
+        "parameters": [
+          {
+            "schema": { "type": "string", "format": "uuid" },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          },
+          {
+            "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,9}$" },
+            "required": false,
+            "name": "before",
+            "in": "query"
+          },
+          {
+            "schema": { "type": "string", "pattern": "^(?:[1-9]|[1-4][0-9]|50)$" },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revision numbers and compile times.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ProfileHistory" } }
+            }
+          },
+          "400": {
+            "description": "Invalid UUID path, query, or body. Structured field errors when available.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "401": {
+            "description": "Global operator Bearer authentication required before parsing or data access.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or requested project revision does not exist.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": {
+            "description": "IP or authenticated-token request budget exhausted.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Retry-After": {
+                "schema": { "type": "string", "pattern": "^[1-9]\\d*$" },
+                "required": true
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "500": {
+            "description": "Server/database failure. No internal exception details returned.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{projectId}/profile/compile": {
+      "post": {
+        "operationId": "compileProjectProfile",
+        "tags": ["Memory"],
+        "summary": "Queue a confirmed profile rebuild",
+        "description": "Requires authentication. No query parameters. The worker publishes only if there are pending changes. Acceptance does not guarantee completion.",
+        "parameters": [
+          {
+            "schema": { "type": "string", "format": "uuid" },
+            "required": true,
+            "name": "projectId",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "confirm": { "type": "boolean", "enum": [true] } },
+                "required": ["confirm"],
+                "additionalProperties": false
+              },
+              "example": { "confirm": true }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Task registered.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Cache-Control": {
+                "schema": { "type": "string", "enum": ["no-store"] },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "task_id": { "type": "string", "format": "uuid" } },
+                  "required": ["task_id"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid UUID path, query, or body. Structured field errors when available.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "401": {
+            "description": "Global operator Bearer authentication required before parsing or data access.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or requested project revision does not exist.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "413": {
+            "description": "Body exceeds the server limit.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported media type.",
+            "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": {
+            "description": "IP or authenticated-token request budget exhausted.",
+            "headers": {
+              "x-request-id": { "schema": { "type": "string" }, "required": true },
+              "Retry-After": {
+                "schema": { "type": "string", "pattern": "^[1-9]\\d*$" },
+                "required": true
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "500": {
+            "description": "Server/database failure. No internal exception details returned.",
             "headers": { "x-request-id": { "schema": { "type": "string" }, "required": true } },
             "content": {
               "application/problem+json": {

@@ -1,6 +1,12 @@
 import { z } from "zod";
 import type { OpenAPIRegistry } from "@asteasolutions/zod-to-openapi";
-import { ProblemDetailsSchema } from "@mnemic/shared";
+import { ProblemDetailsSchema, ProjectProfileSchema, ProfileHistorySchema } from "@mnemic/shared";
+import {
+  ProfileQuery,
+  HistoryQuery,
+  CompileBody,
+  CompileReceipt,
+} from "../src/contracts/profile.js";
 import { BeliefListSchema } from "@mnemic/shared/memory";
 import {
   BeliefListQuerySchema,
@@ -44,6 +50,77 @@ export function registerMemoryPaths(registry: OpenAPIRegistry) {
     404: error("Belief missing or belongs to a different project; same response."),
   };
   const base = "/projects/{projectId}/beliefs/{id}";
+  const profile = "/v1/projects/{projectId}/profile";
+  const profileErrors = {
+    ...common,
+    404: error("Project or requested project revision does not exist."),
+  };
+  const profileHeaders = headers.extend({ "Cache-Control": z.literal("no-store") });
+  registry.registerPath({
+    method: "get",
+    path: profile,
+    operationId: "getProjectProfile",
+    tags: ["Memory"],
+    summary: "Read the latest compiled project profile or a historical revision",
+    description:
+      "No model calls. Before the first compilation the latest page has revision 0 and no entries. Missing and inactive source versions are omitted and counted, including in history.",
+    request: { params: ProjectParamsSchema, query: ProfileQuery },
+    responses: {
+      ...profileErrors,
+      200: {
+        description: "Ordered sections backed by stored version references.",
+        headers: profileHeaders,
+        content: {
+          "application/json": { schema: registry.register("ProjectProfile", ProjectProfileSchema) },
+        },
+      },
+    },
+  });
+  registry.registerPath({
+    method: "get",
+    path: profile + "/versions",
+    operationId: "listProfileVersions",
+    tags: ["Memory"],
+    summary: "List profile revisions from newest to oldest",
+    description: "Default 20, maximum 50. Use next_before as the next exclusive before cursor.",
+    request: { params: ProjectParamsSchema, query: HistoryQuery },
+    responses: {
+      ...profileErrors,
+      200: {
+        description: "Revision numbers and compile times.",
+        headers: profileHeaders,
+        content: {
+          "application/json": { schema: registry.register("ProfileHistory", ProfileHistorySchema) },
+        },
+      },
+    },
+  });
+  registry.registerPath({
+    method: "post",
+    path: profile + "/compile",
+    operationId: "compileProjectProfile",
+    tags: ["Memory"],
+    summary: "Queue a confirmed profile rebuild",
+    description:
+      "Requires authentication. No query parameters. The worker publishes only if there are pending changes. Acceptance does not guarantee completion.",
+    request: {
+      params: ProjectParamsSchema,
+      body: {
+        required: true,
+        content: { "application/json": { schema: CompileBody, example: { confirm: true } } },
+      },
+    },
+    responses: {
+      ...profileErrors,
+      413: error("Body exceeds the server limit."),
+      415: error("Unsupported media type."),
+      202: {
+        description: "Task registered.",
+        headers: profileHeaders,
+        content: { "application/json": { schema: CompileReceipt } },
+      },
+    },
+  });
   registry.registerPath({
     method: "get",
     path: "/projects/{projectId}/beliefs",

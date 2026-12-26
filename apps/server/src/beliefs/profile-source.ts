@@ -62,3 +62,31 @@ export async function takeProfileSources(tx: MemoryTransaction, projectId: strin
     )
     .orderBy(asc(beliefs.subject), asc(beliefs.attribute));
 }
+
+// Version IDs are references, not authority. Do not fall back to the current
+// value when a published version is gone, or expose an inactive belief.
+export async function resolveProfileSources(
+  db: PostgresJsDatabase,
+  projectId: string,
+  ids: string[],
+) {
+  if (!ids.length) return [];
+  return db
+    .select({
+      belief_id: beliefs.id,
+      version_id: beliefVersions.id,
+      subject: beliefs.subject,
+      attribute: beliefs.attribute,
+      value: beliefVersions.value,
+    })
+    .from(beliefVersions)
+    .innerJoin(beliefs, eq(beliefVersions.beliefId, beliefs.id))
+    .where(
+      and(
+        eq(beliefs.projectId, projectId),
+        eq(beliefs.isProfile, true),
+        eq(beliefs.status, "active"),
+        sql`${beliefVersions.id} = any(${sql.param(ids)}::uuid[])`,
+      ),
+    );
+}

@@ -46,6 +46,9 @@ it("generation is deterministic, scoped and never includes environment-specific 
     "/v1/doctor",
     "/v1/doctor/probe",
     "/v1/exports/memory",
+    "/v1/projects/{projectId}/profile",
+    "/v1/projects/{projectId}/profile/compile",
+    "/v1/projects/{projectId}/profile/versions",
     "/v1/providers/reranker",
     "/v1/providers/{id}/reranker",
   ]);
