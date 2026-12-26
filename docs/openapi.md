@@ -47,20 +47,23 @@ pnpm --filter @mnemic/server run openapi:check
 
 ## 记忆中心契约扩展（#24 后续拆分）
 
-产物现在另覆盖以下六个现有操作，均继承全局 Bearer 鉴权，项目 ID 是数据查询作用域，**不代表按用户划分的所有权鉴权**：
+记忆中心包括以下七个操作，均继承全局 Bearer 鉴权，项目 ID 是数据查询作用域，**不代表按用户划分的所有权鉴权**：
 
-| 操作 | 路径                                             |
-| ---- | ------------------------------------------------ |
-| GET  | `/projects/{projectId}/beliefs`                  |
-| GET  | `/projects/{projectId}/beliefs/{id}`             |
-| GET  | `/projects/{projectId}/beliefs/{id}/resolutions` |
-| POST | `/projects/{projectId}/beliefs/{id}/correct`     |
-| POST | `/projects/{projectId}/beliefs/{id}/delete`      |
-| POST | `/projects/{projectId}/beliefs/{id}/restore`     |
+| 操作   | 路径                                             |
+| ------ | ------------------------------------------------ |
+| GET    | `/projects/{projectId}/beliefs`                  |
+| GET    | `/projects/{projectId}/beliefs/{id}`             |
+| GET    | `/projects/{projectId}/beliefs/{id}/resolutions` |
+| POST   | `/projects/{projectId}/beliefs/{id}/correct`     |
+| POST   | `/projects/{projectId}/beliefs/{id}/delete`      |
+| POST   | `/projects/{projectId}/beliefs/{id}/restore`     |
+| DELETE | `/projects/{projectId}/beliefs/{id}?hard=true`   |
+
+硬删除单独要求 `hard=true` 与 JSON 请求体 `{"confirm":true}`，不允许其他参数或重复确认字段。提交成功返回 204，无响应体。无法恢复。部分客户端生成器和代理会忽略 DELETE 请求体，集成前须确认其保留请求体。详见[删除传播和保留边界](observation-retirement.md)。
 
 路径参数必须是 UUID，详情或修改跨项目访问与不存在均为 404。列表缺失项目返回空数组。列表默认 status=active、limit=200、offset=0，上限 1000；共享 CLI 默认 20 不变。q 只按字面量查 subject/attribute，不查 value，百分号/下划线不扩张匹配。列表按 subject/attribute 排序，offset 分页不是并发变化期间的稳定快照。详情版本和消解历史仍为全量返回，无新增分页。
 
-输入校验来自生产路由实际使用的 `apps/server/src/contracts/memory.ts`（复用 shared 的列表规则），输出 Zod 描述也在此文件（列表直接复用 shared）。输出 schema 不作为 Fastify response serializer，避免为了文档而删除、强转业务响应；真实 TCP + 独立 Ajv 测试对提交产物验证所有六个操作。原有兼容语义不变：未知查询/修正 body 字段被忽略，修正 value 要求非空字符串但不 trim；详情和状态操作忽略查询。删除/恢复无必填 body，仅对应 active→deleted、deleted→active，重复操作为 409，同事务审计后返回。
+输入校验来自生产路由实际使用的 `apps/server/src/contracts/memory.ts`（复用 shared 的列表规则），输出 Zod 描述也在此文件（列表直接复用 shared）。输出 schema 不作为 Fastify response serializer，避免为了文档而删除、强转业务响应；真实 TCP + 独立 Ajv 测试对提交产物验证这七个操作。原有兼容语义不变：未知查询/修正 body 字段被忽略，修正 value 要求非空字符串但不 trim；详情和状态操作忽略查询。软删除/恢复无必填 body，仅对应 active→deleted、deleted→active，重复操作为 409，同事务审计后返回。
 
 修正示例 body 为 `{ "value": "SQLite" }`。测试创建独立项目、信念及版本，以实际 ID 替换模板，执行产物中的 body 后检查新值、版本链、provenance、消解记录、删除/恢复审计；不是向读者现有项目写示例数据。手工使用时必须先明确选中自己的项目和记忆，不能将模板占位符原样发送。已删除的记忆修正返回 409，必须先显式恢复；retracted 记忆允许修正复活。修正走同步 ingest/Resolver，无提取或 embedding 模型调用；本接口不新增秘密检测，不应向修正值提交凭据。
 

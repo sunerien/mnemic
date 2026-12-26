@@ -1,3 +1,6 @@
+import { Ajv } from "ajv";
+import { buildApp } from "../src/app.js";
+import { requestOversizeHeaders } from "./fixtures/oversize-request.js";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { uuidv7 } from "uuidv7";
@@ -244,4 +247,216 @@ it("rolls back with an enclosing transaction", async () => {
     }),
   ).rejects.toThrow("cancel outer operation");
   expect(await state(f)).toEqual(before);
+});
+
+const artifact = JSON.parse(
+  readFileSync(new URL("../../../docs/openapi.json", import.meta.url), "utf8"),
+);
+const op = artifact.paths["/projects/{projectId}/beliefs/{id}"].delete;
+const ajv = new Ajv({ strict: false, validateFormats: false });
+ajv.addSchema({ components: artifact.components }, "contract");
+const authToken = "hard-delete-offline-test-token-000000";
+const headers = { authorization: "Bearer " + authToken, "content-type": "application/json" };
+const body = JSON.stringify({ confirm: true });
+let app: ReturnType<typeof buildApp>, base: string;
+const logs: string[] = [];
+beforeAll(async () => {
+  app = buildApp({
+    authToken,
+    db: t.db,
+    logStream: {
+      write: (line) => {
+        logs.push(String(line));
+      },
+    },
+  });
+  base = await app.listen({ host: "127.0.0.1", port: 0 });
+});
+afterAll(async () => {
+  await app?.close();
+});
+const route = (f: Fixture, query = "?hard=true") =>
+  `/projects/${f.projectId}/beliefs/${f.beliefId}${query}`;
+const send = (f: Fixture, payload = body, query = "?hard=true") =>
+  fetch(base + route(f, query), { method: "DELETE", headers, body: payload });
+async function check(response: Response, status: number) {
+  expect(response.status).toBe(status);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("x-request-id")).toBeTruthy();
+  const declared = op.responses[status];
+  expect(declared).toBeDefined();
+  if (status === 204) {
+    expect(declared.content).toBeUndefined();
+    expect(await response.text()).toBe("");
+    return;
+  }
+  expect(response.headers.get("content-type")).toContain("application/problem+json");
+  const schema = declared.content["application/problem+json"].schema;
+  const problem = await response.json();
+  expect(
+    ajv.validate(
+      JSON.parse(JSON.stringify(schema).replaceAll('"#/components/', '"contract#/components/')),
+      problem,
+    ),
+  ).toBe(true);
+  expect(problem).toMatchObject({ status, requestId: response.headers.get("x-request-id") });
+  expect(JSON.stringify(problem)).not.toMatch(/private|secret-sentinel|audit_log|postgres/i);
+}
+
+it("executes the contract confirmation and only acknowledges a committed scoped purge", async () => {
+  const f = await seed();
+  const before = await state(f);
+  expect(op?.operationId).toBe("hardDeleteBelief");
+  expect(op.parameters).toContainEqual(
+    expect.objectContaining({
+      name: "hard",
+      in: "query",
+      required: true,
+      schema: expect.objectContaining({ enum: ["true"] }),
+    }),
+  );
+  expect(op.requestBody.required).toBe(true);
+  const media = op.requestBody.content["application/json"];
+  expect(ajv.validate(media.schema, media.example)).toBe(true);
+  for (const input of [{}, { confirm: false }, { confirm: "true" }, { confirm: true, extra: 1 }])
+    expect(ajv.validate(media.schema, input)).toBe(false);
+  const other = await seed();
+  await check(await send({ ...f, projectId: other.projectId }), 404);
+  expect(await state(f)).toEqual(before);
+  await check(
+    await send({ ...f, beliefId: f.beliefId.toUpperCase() }, JSON.stringify(media.example)),
+    204,
+  );
+  expect(await state(f)).toMatchObject({
+    belief: null,
+    versions: null,
+    vectors: null,
+    traces: null,
+    deletion: { profile_dirty: true },
+    audit: [{ action: "belief.hard_delete" }],
+  });
+  await check(await send(f), 404);
+  expect((await state(f)).audit).toHaveLength(1);
+  expect((await fetch(base + route(f, ""), { headers })).status).toBe(404);
+  expect(
+    (
+      await fetch(base + route(f, "/restore"), {
+        method: "POST",
+        headers: { authorization: headers.authorization },
+      })
+    ).status,
+  ).toBe(404);
+});
+
+it.each([
+  ["missing switch", "", body],
+  ["false", "?hard=false", body],
+  ["numeric", "?hard=1", body],
+  ["extra", "?hard=true&extra=1", body],
+  ["repeated", "?hard=true&hard=true", body],
+  ["missing confirmation", "?hard=true", "{}"],
+  ["false confirmation", "?hard=true", '{"confirm":false}'],
+  ["string", "?hard=true", '{"confirm":"true"}'],
+  ["extra field", "?hard=true", '{"confirm":true,"secret-sentinel":1}'],
+  ["duplicate", "?hard=true", '{"confirm":false,"confirm":true}'],
+  ["escaped duplicate", "?hard=true", '{"confirm":false,"confir\\u006d":true}'],
+  ["malformed", "?hard=true", "{secret-sentinel"],
+  ["array", "?hard=true", '[{"confirm":true}]'],
+] as const)("rejects %s without changing any deletion state", async (_, query, raw) => {
+  const f = await seed();
+  const before = await state(f);
+  await check(await send(f, raw, query), 400);
+  expect(await state(f)).toEqual(before);
+});
+
+it("rejects invalid paths, missing confirmation, non-JSON and oversized requests", async () => {
+  const f = await seed();
+  const before = await state(f);
+  await check(await send({ ...f, projectId: "bad" }), 400);
+  await check(await send({ ...f, beliefId: "bad" }), 400);
+  const url = base + route(f);
+  await check(await fetch(url, { method: "DELETE", headers }), 400);
+  await check(
+    await fetch(url, {
+      method: "DELETE",
+      headers: { ...headers, "content-type": "text/plain" },
+      body,
+    }),
+    415,
+  );
+  await check(await requestOversizeHeaders(url, headers, 2 * 1024 * 1024, "DELETE"), 413);
+  expect(await state(f)).toEqual(before);
+});
+
+it("serializes concurrent requests against a soft-deleted belief with only one audit", async () => {
+  const f = await seed(false);
+  await t.sql`update beliefs set status='deleted' where id=${f.beliefId}`;
+  const results = await Promise.all([send(f), send(f), send(f)]);
+  expect(results.map((r) => r.status).sort()).toEqual([204, 404, 404]);
+  expect((await state(f)).audit).toHaveLength(1);
+});
+
+it("rolls back every side effect on audit failure and returns only a fixed problem", async () => {
+  const f = await seed();
+  const before = await state(f);
+  await t.sql`alter table audit_log add constraint reject_hard_delete_fixture check (action<>'belief.hard_delete') not valid`;
+  try {
+    await check(await send(f), 500);
+    expect(await state(f)).toEqual(before);
+    expect(logs.join("")).not.toMatch(
+      /secret-sentinel|private|reject_hard_delete_fixture|hard-delete-offline-test-token/,
+    );
+  } finally {
+    await t.sql`alter table audit_log drop constraint reject_hard_delete_fixture`;
+  }
+});
+
+it("runs auth and token admission before parsing or database access", async () => {
+  let reads = 0;
+  const db = new Proxy(t.db, {
+    get() {
+      reads++;
+      throw Error("unexpected database access");
+    },
+  });
+  const guarded = buildApp({
+    authToken,
+    db,
+    rateLimit: { token: { capacity: 1, refillPerSecond: 0.001 } },
+    logStream: { write: () => {} },
+  });
+  try {
+    const addr = await guarded.listen({ host: "127.0.0.1", port: 0 });
+    const f = await seed();
+    const url = addr + route(f);
+    await check(
+      await fetch(url, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: "{",
+      }),
+      401,
+    );
+    await check(await fetch(url, { method: "DELETE", headers, body: "{}" }), 400);
+    const denied = await fetch(url, { method: "DELETE", headers, body });
+    await check(denied, 429);
+    expect(denied.headers.get("retry-after")).toBeTruthy();
+    expect(reads).toBe(0);
+  } finally {
+    await guarded.close();
+  }
+});
+
+it("does not register destructive operations without authenticated database access", async () => {
+  for (const opts of [{ auth: false, db: t.db }, { authToken }]) {
+    const bare = buildApp(opts);
+    try {
+      await bare.ready();
+      expect(bare.hasRoute({ method: "DELETE", url: "/projects/:projectId/beliefs/:id" })).toBe(
+        false,
+      );
+    } finally {
+      await bare.close();
+    }
+  }
 });

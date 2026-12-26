@@ -10,6 +10,8 @@ export const BeliefListQuerySchema = MemoryListQuerySchema.extend({
   limit: z.coerce.number().int().min(1).max(1000).default(200),
 });
 export const CorrectBodySchema = z.object({ value: z.string().min(1) });
+export const HardDeleteQuerySchema = z.object({ hard: z.literal("true") }).strict();
+export const HardDeleteBodySchema = z.object({ confirm: z.literal(true) }).strict();
 
 // JSONB may hold any JSON value, including null; a missing property is not a value.
 const value = z.unknown().refine((v) => v !== undefined, "值字段不可缺失");

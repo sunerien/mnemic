@@ -202,6 +202,8 @@ curl --fail-with-body --request POST -H "Authorization: Bearer $MNEMIC_AUTH_TOKE
 
 修正走同步 Observation / Resolver 路径并保留版本和消解历史，不调用提取模型；不要提交秘密值，它不是通用脱敏入口。对已删除记忆修正返回 409，必须先显式恢复。delete 只做 active→deleted，移出默认检索；restore 只做 deleted→active，重复或其他状态为 409。软删除不清除证据 / 审计 / 历史，也不是“抹除所有副本”；硬删除传播是另一项能力。
 
+需要永久移除信念、版本和向量时，请单独阅读[硬删除的确认与保留边界](observation-retirement.md)。此操作不可恢复，原始消息和 Observation 仍保留。
+
 结束会话时提交：
 
 ```sh
