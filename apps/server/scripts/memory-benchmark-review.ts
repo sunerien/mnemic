@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { FeatureFlagSnapshotSchema } from "@mnemic/shared/flags";
 import { z } from "zod";
+import { reviewedBaselinePrompt } from "./context-baselines.js";
+import type { loadEvaluationCounter } from "./evaluation-counter.js";
 import { tokenCounterSchema } from "./benchmark-token-counter.js";
 import { createReplayValidator, replaySourcesSchema } from "./benchmark-replay-sources.js";
 import { prepareMemoryBaselineBundle } from "./memory-baseline-bundle.js";
@@ -320,6 +322,18 @@ export function registerBenchmarkReplay(seen: ReturnType<typeof replayRegistry>,
   for (const row of mnemic.rows) {
     seen.projects.add(row.projectId.toLowerCase());
     seen.traces.add(row.traceId.toLowerCase());
+  }
+}
+
+export function verifyBenchmarkContext(
+  { suite, tokenCounter }: ReturnType<typeof prepareMemoryBenchmarkReview>,
+  counter: ReturnType<typeof loadEvaluationCounter>,
+) {
+  if (!isDeepStrictEqual(tokenCounter, counter.tokenCounter))
+    throw Error("INVALID_BENCHMARK_COUNTER");
+  for (const row of suite.rows) {
+    if (counter.countInputTokens(reviewedBaselinePrompt(row)) !== row.inputTokens)
+      throw Error("INVALID_BASELINE_INPUT_TOKENS");
   }
 }
 

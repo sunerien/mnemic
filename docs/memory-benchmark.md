@@ -1475,6 +1475,35 @@ input exits 1 with `INVALID_MEMORY_BENCHMARK_REPORT` and no partial report.
 The report omits answers and evidence text. Keep model labels free of
 credentials and keep the original run and review private.
 
+#### Verify baseline prompt counts
+
+To recheck all five baselines before publishing a report, set
+`MNEMIC_EVAL_TOKENIZER_JSON` to the local tokenizer binding used for
+the run. Pass the same graded submission as above.
+
+```sh
+jq -cs '.[0] + {review: .[1]}' measured.json review.json |
+  pnpm --filter @mnemic/server --silent run eval:benchmark-report --verify-context > verified.json
+```
+
+The check compares both asset digests and the framing settings, then
+recounts each answer prompt, including overflows. It uses the system
+instruction, the selected messages and the question. No-memory uses
+an empty history. Sliding window, vector memory and full context use
+complete messages from the validated sessions. Mem0-style uses one
+message per selected fact at that cutoff, even if several facts came
+from the same session.
+
+A mismatch, missing counter metadata or unavailable assets produce
+`INVALID_MEMORY_BENCHMARK_REPORT` with no partial output. Combine
+`--verify-context` with `--csv` in either order. Successful verification
+leaves the output format unchanged. Without the switch, single reports
+still work without tokenizer assets or recorded counter metadata.
+
+These counts describe the local input budget. The check does not
+reconstruct Mnemic's generated memory block from ID references, rerun
+ranking, prove what a provider received or validate billed tokens.
+
 #### Export a CSV comparison
 
 Pass `--csv` to export the [six method rows](metrics.md#export-the-comparison-as-csv)
@@ -1559,8 +1588,10 @@ jq -c . split.json fit.json overflow.json |
 jq '{modelCalls, fit: .fit.scale, overflow: .overflow.scale}' split-report.json
 ```
 
-The command rebuilds the plan offline and checks the full-context input
-count at every frozen cutoff, including prompts exactly at the budget.
+The command rebuilds the plan offline and automatically
+[verifies all five baseline prompt counts](#verify-baseline-prompt-counts)
+with the same counter for both groups. A full-context prompt exactly at
+the budget belongs in the fitting group.
 Each submission must cover exactly its planned questions, use the same
 tokenizer fingerprint and framing, and match the planned models, seed,
 budget, retrieval settings and flag overrides. Both runs must agree on
@@ -1576,7 +1607,7 @@ decimal strings. Both stay null if either submission lacks call accounting.
 A recorded count below the group's planned minimum fails validation.
 A combined allocation above the original cap stays visible for review.
 This offline check cannot enforce spending, authenticate artifacts or
-recount generated memory prompts.
+recount Mnemic's generated memory prompts.
 
 Each line is limited to 8 MiB of UTF-8 JSON. Invalid input, an incompatible
 local tokenizer or extra arguments produce only

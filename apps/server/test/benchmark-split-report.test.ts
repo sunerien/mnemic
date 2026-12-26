@@ -56,15 +56,15 @@ function plan(overrides: Record<string, unknown> = {}) {
   return JSON.parse(result.stdout);
 }
 
-async function graded(questionId: string, limit: number) {
+async function graded(questionId: string, limit: number, facts = ["PRIVATE FACT"], topK = 1) {
   const counter = loadEvaluationCounter(common.generationModel);
   const suite = await runMemoryBaselineSuite(
-    { ...settings, questionIds: [questionId] },
+    { ...settings, topK, questionIds: [questionId] },
     {
       countInputTokens: counter.countInputTokens,
       answer: () => "PRIVATE BASELINE",
       embed: () => [1, 0],
-      extract: () => ["PRIVATE FACT"],
+      extract: () => facts,
       classify: () => ({ operation: "ADD" }),
     },
   );
@@ -294,3 +294,90 @@ it.each(["count", "tokenizer", "flags", "grade"])(
     reject([split, fit, altered]);
   },
 );
+
+const single = "report-memory-benchmark";
+const verify = "--verify-context";
+
+function rejectSingle(submission: unknown, args = [verify]) {
+  const out = command(single, [submission], args);
+  expect(out.status).toBe(1);
+  expect(out.stdout).toBe("");
+  expect(out.stderr).toBe("INVALID_MEMORY_BENCHMARK_REPORT\n");
+}
+
+it.each(["no-memory", "sliding-window", "vector-memory", "mem0-style", "full-context"])(
+  "recounts %s even when both files agree and the answer status stays valid",
+  (baseline) => {
+    const altered = structuredClone(overflow);
+    for (const record of [altered.run, altered.review]) {
+      record.suite.rows.find((row) => row.baseline === baseline)!.inputTokens++;
+    }
+    // Ordinary reports check structural consistency without local tokenizer assets.
+    buildMemoryBenchmarkReport(altered);
+    reject([split, fit, altered]);
+    rejectSingle(altered);
+    rejectSingle(altered, ["--csv", verify]);
+  },
+);
+
+it.each([
+  { facts: [], topK: 1 },
+  { facts: ["PRIVATE one", "PRIVATE two longer"], topK: 2 },
+])(
+  "verifies selected memories independently of source session count ($topK)",
+  async ({ facts, topK }) => {
+    const submission = await graded(after, 70, facts, topK);
+    const rows = submission.review.suite.rows;
+    const mem0 = rows.find((row) => row.baseline === "mem0-style")!;
+    expect(mem0.memories).toHaveLength(facts.length);
+    expect(mem0.sourceSessions).toHaveLength(facts.length ? 1 : 0);
+    const fixed = rows.find((row) => row.baseline === "no-memory")!.inputTokens;
+    // Three framing tokens and one role per memory. The two facts contain five words.
+    expect(mem0.inputTokens).toBe(fixed + (facts.length ? 13 : 0));
+    const out = command(single, [submission], [verify]);
+    expect(out.status, out.stderr).toBe(0);
+    expect(out.stderr).toBe("");
+    expect(out.stdout).not.toMatch(/PRIVATE|tokenizer\.json/);
+    expect(JSON.parse(out.stdout)).toEqual(buildMemoryBenchmarkReport(submission));
+  },
+);
+
+it("preserves CSV bytes in either switch order and rejects repeats", () => {
+  const plain = command(single, [fit], ["--csv"]);
+  expect(plain.status, plain.stderr).toBe(0);
+  for (const args of [
+    [verify, "--csv"],
+    ["--csv", verify],
+  ]) {
+    const checked = command(single, [fit], args);
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout).toBe(plain.stdout);
+  }
+  rejectSingle(fit, [verify, verify]);
+  rejectSingle(fit, [verify, "--csv", "--csv"]);
+  rejectSingle(fit, [verify, "--unknown"]);
+});
+
+it.each(["missing", "assets", "framing"])("requires the recorded local counter (%s)", (kind) => {
+  const altered = structuredClone(fit);
+  for (const record of [altered.run, altered.review]) {
+    if (kind === "missing") Reflect.deleteProperty(record, "tokenCounter");
+    if (kind === "assets") record.tokenCounter!.tokenizerConfigSha256 = "a".repeat(64);
+    if (kind === "framing") record.tokenCounter!.perMessageTokens++;
+  }
+  buildMemoryBenchmarkReport(altered);
+  rejectSingle(altered);
+});
+
+it("reads local assets only on explicit verification for a single submission", () => {
+  const prev = process.env.MNEMIC_EVAL_TOKENIZER_JSON;
+  try {
+    process.env.MNEMIC_EVAL_TOKENIZER_JSON = "PRIVATE invalid";
+    const ordinary = command(single, [fit]);
+    expect(ordinary.status, ordinary.stderr).toBe(0);
+    expect(JSON.parse(ordinary.stdout)).toEqual(buildMemoryBenchmarkReport(fit));
+    rejectSingle(fit);
+  } finally {
+    process.env.MNEMIC_EVAL_TOKENIZER_JSON = prev;
+  }
+});
