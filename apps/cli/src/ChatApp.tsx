@@ -248,7 +248,14 @@ export function ChatApp({
         append("续聊会话", "已引用目标会话历史；原会话与切换前会话保持只读。", "gray");
         appendHistory();
       } else if (parsed.kind === "command" && parsed.name === "agents") {
-        if (
+        const allowed = session.activeSkill?.tools;
+        if (allowed && (!allowed.includes("read_file") || !allowed.includes("write_file"))) {
+          append(
+            "未执行",
+            "当前技能未声明画像同步所需的读写工具。输入 /skills off 关闭技能后重试。",
+            "red",
+          );
+        } else if (
           !session.id ||
           !approval ||
           !memoryApi.getProjectProfile ||

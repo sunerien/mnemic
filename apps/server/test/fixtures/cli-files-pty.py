@@ -97,6 +97,8 @@ def skills():
     command("weekly report", "未召回跨会话记忆，已提供技能格式。")
     wait_for("## 下周计划")
     command("/tool", "当前技能未声明工具")
+    command("/agents", "当前技能未声明画像同步所需的读写工具")
+    assert not os.path.exists(os.path.join(root, "AGENTS.md"))
     command('/tool list_dir {"path":"."}', "工具调用已拒绝")
     command("Write a README", "未召回跨会话记忆；已提供会话历史。")
     wait_for("## Tests")
