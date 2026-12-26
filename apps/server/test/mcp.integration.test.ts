@@ -170,6 +170,43 @@ it("restricts deletion to the confirmed project and audits the state transition"
     await t.sql`select id from audit_log where target=${id} and action='mcp.write' and decision='completed'`,
   ).toHaveLength(1);
 });
+it.each([
+  ["extend", "ASSERT", "PostgreSQL 17"],
+  ["supersede", "UPDATE", "MySQL"],
+] as const)(
+  "retain records %s evidence without undoing a soft delete",
+  async (relation, intent, value) => {
+    const p = await project();
+    const api = createApiClient({ baseUrl: base, token });
+    models.output([candidate()]);
+    const first = await receipt(await send(p, "retain", accepted));
+    const initial = first.decisions[0];
+    if (initial?.decision !== "WRITE" || !initial.belief_id) throw Error("missing initial belief");
+    const id = initial.belief_id;
+    expect((await send(p, "delete_memory", { id, confirm: true })).status).toBe(200);
+
+    models.output([candidate({ value, assertion_intent: intent, valid_time: "2026-10-28" })]);
+    const next = await receipt(
+      await send(p, "retain", { text: "database " + value, confirm: true }),
+    );
+    expect(next.evidence_id).not.toBe(first.evidence_id);
+    expect(next.decisions).toMatchObject([{ decision: "WRITE", belief_id: id }]);
+    expect(
+      await t.sql`
+    select r.relation, v.value from observations o
+    join resolution_traces r on r.observation_id = o.id
+    join belief_versions v on v.id = r.result_version_id and v.source_observation_id = o.id
+    where o.evidence_id = ${next.evidence_id} and v.belief_id = ${id}
+  `,
+    ).toEqual([{ relation, value }]);
+    expect(await api.getBelief(p, id)).toMatchObject({ status: "deleted", current_value: value });
+    expect(await api.listBeliefs(p)).toEqual([]);
+    expect((await api.recallBeliefs(p, value)).abstained).toBe(true);
+
+    expect(await api.restoreBelief(p, id)).toEqual({ id, status: "active" });
+    expect((await api.recallBeliefs(p, value)).candidates).toMatchObject([{ beliefId: id, value }]);
+  },
+);
 it("never returns an empty success on degraded extraction", async () => {
   const p = await project();
   models.output({ bad: secret });

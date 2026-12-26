@@ -59,6 +59,7 @@ realpath apps/mcp-server/dist/index.js
 `retain` 先脱敏再提取，使用 `AGENT_INFERENCE` 来源，沿用当前 Gate 配置及去重、分流、消解流程。提取成功会保存一条独立 Evidence，即使没有候选。提取失败和无候选有不同表现，前者返回错误，后者返回空的 `decisions`。
 
 - `WRITE` 表示进入写入管道。看 `route` 区分新建、合并、冲突或跳过，不保证新建一条记忆。向量索引异步更新，刚写入时可先核对列表或用值中的关键词召回。
+- 软删除后再用 `retain` 写入同一主体和属性，仍会记录通过 Gate 的新证据并按规则消解。即使生成了新版本，记忆也保持已删除状态。只有显式恢复后，当前版本才重新出现在生效列表和召回结果中。
 - `PENDING` 附带 `pending_id`，`SKIP` 表示跳过该候选。
 - 提取时若日配额耗尽或配额服务不可用，`retain` 分别返回 `MODEL_QUOTA_EXCEEDED` 或 `MODEL_QUOTA_UNAVAILABLE`。对应的 HTTP 响应为 429 或 503，并带 `Retry-After`。本次写入没有保存 Evidence，先前已发出的模型请求仍可能计费。适配器不会自动重发。详见[模型调用日配额](model-quotas.md)。
 - 单次 HTTP 等待上限 55 秒，解码后响应上限 2 MiB。待审核列表按分页前的完整响应计入上限。超时、断开或出现 `WRITE_UNCONFIRMED_CHECK_BEFORE_RETRY` 时，先检查记忆、待审核项和审计。请求可能已提交，重新调用 `retain` 会产生新的 Evidence 和模型费用。

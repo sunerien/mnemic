@@ -124,6 +124,28 @@ describe("Resolver 编排与落库（#5）", () => {
     return { records, writer };
   };
 
+  it("preserves a deletion committed after the caller read an active belief", async () => {
+    const belief = await seedBelief({
+      subject: "deleted-during-resolution",
+      value: "PostgreSQL",
+      authority: 10,
+      validFrom: "2026-09-01",
+    });
+    const observation = await mkObservation({
+      subject: belief.subject,
+      value: "PostgreSQL 17",
+      authority: 10,
+      validTime: "2026-09-02",
+    });
+    expect(belief.status).toBe("active");
+    await t.sql`update beliefs set status = 'deleted' where id = ${belief.id}`;
+    const result = await resolveObservation(t.db, { projectId, belief, observation });
+    expect(result.relation).toBe("extend");
+    expect(await t.sql`select status from beliefs where id = ${belief.id}`).toEqual([
+      { status: "deleted" },
+    ]);
+  });
+
   it("supersede：高权威冲突改判，旧版本双时态关闭、新版本成当前、supersedes 链与 resolver_version 写入", async () => {
     const belief = await seedBelief({
       value: "MySQL",
