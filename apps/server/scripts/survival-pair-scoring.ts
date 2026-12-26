@@ -506,8 +506,14 @@ function checkpointDiagnostics(reviews: ProbeReviews) {
   };
 }
 
-export function scoreSurvivalPair(input: unknown) {
-  return scoreValidatedSurvivalPair(validateGradedSurvivalPair(input));
+export type SurvivalContextCheck = (
+  submission: ReturnType<typeof validateGradedSurvivalPair>,
+) => void;
+
+export function scoreSurvivalPair(input: unknown, checkContext?: SurvivalContextCheck) {
+  const validated = validateGradedSurvivalPair(input);
+  checkContext?.(validated);
+  return scoreValidatedSurvivalPair(validated);
 }
 
 export function scoreValidatedSurvivalPair(
