@@ -4,13 +4,14 @@
 
 ## 事件与原子性
 
-| action                             | target        | decision   | meta 的内容                                                    |
-| ---------------------------------- | ------------- | ---------- | -------------------------------------------------------------- |
-| `provider.create`                  | Provider UUID | `created`  | 版本、协议枚举、已配置槽位名                                   |
-| `provider.update`                  | Provider UUID | `updated`  | 版本、实际修改的字段名、修改前后协议枚举                       |
-| `flags.update`                     | `server`      | `updated`  | 既有版本、revision 和 before/after 布尔快照                    |
-| `belief.delete` / `belief.restore` | Belief UUID   | `updated`  | 版本、项目 UUID、修改前后状态                                  |
-| `usage.export`                     | Project UUID  | `prepared` | 版本、项目/会话 UUID、格式、时间窗、本页行数、输入和下一页游标 |
+| action                                                 | target        | decision   | meta 的内容                                                                                                |
+| ------------------------------------------------------ | ------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `provider.create`                                      | Provider UUID | `created`  | 版本、协议枚举、已配置槽位名                                                                               |
+| `provider.update`                                      | Provider UUID | `updated`  | 版本、实际修改的字段名、修改前后协议枚举                                                                   |
+| `flags.update`                                         | `server`      | `updated`  | 既有版本、revision 和 before/after 布尔快照                                                                |
+| `belief.delete` / `belief.restore`                     | Belief UUID   | `updated`  | 版本、项目 UUID、修改前后状态                                                                              |
+| `usage.export`                                         | Project UUID  | `prepared` | 版本、项目/会话 UUID、格式、时间窗、本页行数、输入和下一页游标                                             |
+| `tool.read_file` / `tool.write_file` / `tool.list_dir` | 路径摘要      | 调用状态   | [本地文件工具](cli-file-tools.md)的事件、项目、会话和调用 ID，路径摘要、工具名、状态、版本与客户端来源标记 |
 
 新写入通过严格 schema，拒绝额外字段。Provider 名、端点、模型名、密钥明文/密文、记忆正文、导出内容均不复制到新审计中。库的 `createProvider` 保持允许空槽位的兼容行为，审计记空数组；HTTP 创建依然要求至少一个槽位。
 

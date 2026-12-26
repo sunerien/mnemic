@@ -5,8 +5,8 @@
 
 ## 范围与取舍
 
-#34 是 B/C 阶段文件与命令 Tools 的安全前置。当前 CLI 没有文件写入或 shell 执行能力，
-本 PR 不增加这类能力，也不改变现有聊天、记忆删除或配置命令。**`Refs #34`，不能关闭 Issue。**
+#34 是 B/C 阶段文件与命令 Tools 的安全前置。本页记录策略设计。
+当前 CLI 用法见[本地文件工具](cli-file-tools.md)，shell 执行归 #30。
 
 - **本轮 1/3**：`@mnemic/shared/approval` 严格契约；CLI 的 `evaluateApproval(context, operation)`；
   三模式决策、可复用规则匹配和真实文件系统路径边界测试。

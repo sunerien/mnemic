@@ -1,7 +1,7 @@
 # 调试轨迹（#37）
 
 三部分交付：服务端元数据与日志安全、显式正文捕获、本地 CLI 查看器及人工记忆操作轨迹。
-不把内容复制到派生表，不新增数据库表、依赖、公开 debug API 或 Tools 执行器。
+不把内容复制到派生表，不新增数据库表、依赖或公开 debug API。
 
 ## 开关与输出
 
@@ -25,6 +25,7 @@
 | memory.gate.decided         | 源 Evidence 消息 ID | 项目、WRITE/SKIP/PENDING、可选 pending ID           |
 | memory.write.completed      | 源 Evidence 消息 ID | 项目、四路分流、Observation/Belief ID、消解关系     |
 | memory.write.failed         | 源 Evidence 消息 ID | 项目、失败阶段 extraction/gate/ingest，不记录原异常 |
+| tool.execution              | audit_log.id        | 项目、会话、调用 ID、工具名和执行状态               |
 
 检索成功在持久化 trace 与可选强化完成后输出；写入完成在 ingest 与 embedding 钩子返回后输出。
 失败事件不表示回滚：例如 Observation 已落库而索引失败，需沿 Evidence ID 查询已有结果。
@@ -32,7 +33,8 @@
 同一条消息多个候选会有多个 gate/write 事件；这不是重复 Evidence 或新增佐证。
 当前覆盖 JSON/SSE 聊天、commit/resume 写回、手动 recall、人工修正、软删除/恢复与 PENDING 确认/拒绝。
 PENDING retry/expire 函数提供显式 sink 参数；尚无自动调度器，不宣称后台自动产生这些事件。
-尚未实现的工具执行没有虚构轨迹；现有审批决策可经 `/permissions history` 查看。
+[本地文件工具](cli-file-tools.md) 的每条新回执触发一次轨迹，重复上报不重发。轨迹不含路径、路径摘要或文件内容。
+审批决策另经 `/permissions history` 查看。
 Resolver 的结果关系随写入事件提供，完整得分与消解决策仍以原有
 retrieval_traces/resolution_traces 为事实源，调试事件只存引用和计数。
 

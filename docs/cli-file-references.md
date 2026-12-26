@@ -49,7 +49,7 @@
 附件使用 #92 的独立已脱敏 Evidence、静态 PROJECT_FILE 权威及父引用，不复制到派生 trace 或改成用户修正。
 对话输入文字仍是用户自己提交的消息；不要把凭据写进输入或文件名。
 Secret 扫描仅覆盖已知模式，不是完整秘密/PII 检测；数据块编码不是 Prompt Injection 防护保证。
-文件不能指挥 CLI 执行代码或修改文件，本轮不增加 Tools 执行器或 shell。
+文件不能指挥 CLI 执行代码或修改文件。用户可在终端显式调用独立的[本地文件工具](cli-file-tools.md)。
 
 保留 #91 的链接/越界/常见敏感路径拒绝、UTF-8 与特殊文件保护、枚举上限和非 OS sandbox 边界。
 本轮仅验证 macOS 与 Linux/CI，不声明 Windows 支持。真实终端测试需要 python3 标准库 PTY；运行时不依赖 Python。

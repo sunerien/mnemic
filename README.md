@@ -132,9 +132,24 @@ pnpm cli chat --project <项目UUID> --root /absolute/project
 
 引用会将文件内容发送给所配置服务端及其模型，`read-only` 模式也允许这类读取和对话发送。
 附件正文和元数据路径在服务端按已知 Secret 模式脱敏后保存，不保证发现所有秘密；请使用可信服务端，
-不要把凭据放进聊天文字或文件名。路径越界、链接和常见密钥路径会被拒绝；CLI 没有文件编辑或命令执行器，
+不要把凭据放进聊天文字或文件名。路径越界、链接和常见密钥路径会被拒绝。引用不会触发文件写入，
 数据块仍不保证模型能抵抗文件中的恶意指令。
 完整语法、提示与限制见 [CLI 文件引用](docs/cli-file-references.md)。
+
+### 本地文件工具
+
+在已连接的 CLI 会话中输入 `/tool` 查看命令。路径相对 `--root`，省略时使用启动目录。
+文件内容留在终端，CLI 向服务端上报调用状态和路径摘要。要把文件送入对话，请使用上面的 `@路径`。
+
+```text
+/tool list_dir {"path":"."}
+/tool read_file {"path":"README.md"}
+/permissions confirm
+/tool write_file {"path":"note.txt","content":"hello\n"}
+```
+
+默认只读。审批提示中按 `1` 允许本次写入，按 `n` 拒绝。**写入会替换整个文件**，覆盖每次都要单独确认。
+自动模式仅对受信目录内的新建文件免问。详见[文件工具与审计](docs/cli-file-tools.md)。
 
 ## 记忆修正与消解历史 API
 
