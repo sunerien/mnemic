@@ -1,3 +1,9 @@
+import { claimTasks } from "../src/tasks/repository.js";
+import { createMemoryTaskHandlers } from "../src/tasks/memory-handlers.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { createApiClient } from "@mnemic/shared";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { McpReceiptSchema } from "@mnemic/shared";
 import { readFileSync } from "node:fs";
@@ -182,4 +188,57 @@ it("rolls memory back when the success audit fails", async () => {
   } finally {
     await t.sql`alter table audit_log drop constraint block_mcp`;
   }
+});
+it("drives the six tools over SDK stdio and observes the same data from the Web and CLI client", async () => {
+  const p = await project(),
+    before = models.generate.mock.calls.length;
+  models.output([candidate(), candidate({ attribute: "uncertain", confidence: 0.45 })]);
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ["--import", "tsx", "test/stdio.ts"],
+    {
+      cwd: fileURLToPath(new URL("../../mcp-server/", import.meta.url)),
+      env: {
+        PATH: process.env.PATH,
+        MNEMIC_PROJECT_ID: p,
+        MNEMIC_SERVER_URL: base,
+        MNEMIC_AUTH_TOKEN: token,
+      },
+      timeout: 20000,
+    },
+  );
+  const { id, context } = JSON.parse(stdout);
+  expect(context).toBe("PostgreSQL");
+  const api = createApiClient({ baseUrl: base, token });
+  expect(await api.getBelief(p, id)).toMatchObject({
+    project_id: p,
+    current_value: "PostgreSQL",
+    status: "deleted",
+  });
+  expect(models.generate).toHaveBeenCalledTimes(before + 1);
+  expect(
+    await t.sql`select id from audit_log where action='mcp.write' and meta->>'project_id'=${p} and decision='unconfirmed'`,
+  ).toHaveLength(3);
+});
+it("queues one index job and makes non-keyword recall possible after the worker commits", async () => {
+  const p = await project();
+  models.output([candidate()]);
+  const r = await receipt(await send(p, "retain", accepted));
+  const api = createApiClient({ baseUrl: base, token });
+  expect((await api.recallBeliefs(p, "database")).abstained).toBe(true);
+  const tasks = await claimTasks(t.db, {
+    projectId: p,
+    types: ["REEMBED", "EXTRACT"],
+    limit: 5,
+    leaseMs: 30000,
+  });
+  expect(tasks.map((t) => t.type)).toEqual(["REEMBED"]);
+  await createMemoryTaskHandlers(t.db, TEST_MASTER_KEY, { factory: models.factory }).REEMBED(
+    tasks[0]!,
+    { signal: new AbortController().signal, checkpoint: () => {} },
+  );
+  const after = await api.recallBeliefs(p, "database");
+  expect(after.abstained).toBe(false);
+  expect(after.candidates[0]).toMatchObject({ value: "PostgreSQL", vectorScore: 1 });
+  expect(r.decisions[0]).toMatchObject({ belief_id: after.candidates[0]!.beliefId });
 });

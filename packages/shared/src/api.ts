@@ -287,6 +287,13 @@ export function createApiClient(options: ApiClientOptions) {
     health: () => request<{ status: string }>("/health"),
     doctor: (probe = false): Promise<DoctorReport> =>
       probe ? post<DoctorReport>("/v1/doctor/probe", {}) : request<DoctorReport>("/v1/doctor"),
+    listPending: (projectId: string) =>
+      request<unknown>("/pending" + toQuery({ project_id: projectId })),
+    mcpWrite: (
+      projectId: string,
+      operation: "retain" | "delete_memory",
+      body: import("./mcp.js").McpWriteInput,
+    ) => post<unknown>(`/v1/projects/${projectId}/mcp/${operation}`, body),
     recallBeliefs: (projectId: string, query: string) =>
       post<RecallResult>(`/projects/${projectId}/recall`, { query }),
     getProjectStatus: (projectId: string, conversationId: string) =>

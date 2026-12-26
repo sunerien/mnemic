@@ -25,6 +25,8 @@ export const McpDecisionSchema = z.discriminatedUnion("decision", [
     })
     .strict(),
 ]);
+export type McpWriteInput =
+  z.infer<typeof McpDeleteSchema> | z.infer<typeof McpRetainSchema> | { confirm: false };
 export type McpDecision = z.infer<typeof McpDecisionSchema>;
 export const McpReceiptSchema = z
   .object({ project_id: id, evidence_id: id, decisions: z.array(McpDecisionSchema) })
