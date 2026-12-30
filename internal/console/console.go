@@ -1,0 +1,148 @@
+// Package console serves an opt-in, read-only viewer on a random loopback port.
+package console
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sunerien/mnemic/internal/memory"
+)
+
+//go:embed index.html app.js style.css
+var assets embed.FS
+
+func Serve(ctx context.Context, db *memory.Store, out io.Writer) error {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	host, key := l.Addr().String(), rand.Text()
+	server := &http.Server{Handler: handler(db, host, key), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	if _, err = fmt.Fprintf(out, "http://%s/#%s\n", host, key); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { server.Close() })
+	defer stop()
+	err = server.Serve(l)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func handler(db *memory.Store, host, key string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if r.Host != host || r.Method != http.MethodGet {
+			w.WriteHeader(403)
+			return
+		}
+		file := strings.TrimPrefix(r.URL.Path, "/")
+		if file == "" {
+			file = "index.html"
+		}
+		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" {
+			data, err := assets.ReadFile(file)
+			if err != nil {
+				w.WriteHeader(500)
+				return
+			}
+			h.Set("Content-Type", mime+"; charset=utf-8")
+			w.Write(data)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+key)) != 1 {
+			w.WriteHeader(403)
+			return
+		}
+		if !strings.HasPrefix(file, "api/") {
+			w.WriteHeader(404)
+			return
+		}
+		data, err := read(r, db, strings.TrimPrefix(file, "api/"))
+		switch {
+		case errors.Is(err, memory.ErrInvalid):
+			w.WriteHeader(400)
+		case errors.Is(err, memory.ErrNotFound):
+			w.WriteHeader(404)
+		case err != nil:
+			w.WriteHeader(500)
+		default:
+			h.Set("Content-Type", "application/json")
+			h.Set("X-Project", db.Name)
+			json.NewEncoder(w).Encode(data)
+		}
+	})
+}
+
+func accepts(view, field string) bool {
+	switch view {
+	case "active", "deleted":
+		return field == "q" || field == "offset"
+	case "pending":
+		return field == "offset"
+	case "timeline":
+		return field == "id" || field == "offset"
+	case "history":
+		return field == "id"
+	default:
+		return false
+	}
+}
+
+func read(r *http.Request, db *memory.Store, view string) (any, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, memory.ErrInvalid
+	}
+	for k, values := range q {
+		if len(values) != 1 || !accepts(view, k) {
+			return nil, memory.ErrInvalid
+		}
+	}
+	ctx := r.Context()
+	// The extra row tells the UI whether another page exists.
+	f := memory.Filter{Limit: 21, Q: q.Get("q"), Deleted: view == "deleted"}
+	if q.Has("offset") {
+		f.Offset, err = strconv.Atoi(q.Get("offset"))
+		if err != nil {
+			return nil, memory.ErrInvalid
+		}
+	}
+	switch view {
+	case "profile":
+		snapshot, err := db.Profile(ctx, 0)
+		if errors.Is(err, memory.ErrNotFound) {
+			return nil, nil // No profile has been published yet.
+		}
+		return snapshot, err
+	case "timeline":
+		return db.ActiveTimeline(ctx, q.Get("id"), f)
+	case "history":
+		return db.History(ctx, q.Get("id"))
+	case "active", "deleted":
+		return db.List(ctx, f)
+	case "pending":
+		return db.Pending(ctx, f)
+	default:
+		return nil, memory.ErrNotFound
+	}
+}

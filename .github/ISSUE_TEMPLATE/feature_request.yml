@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose a change and explain how to verify it.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [existing issues](https://github.com/sunerien/mnemic/issues) first. Use fictional examples and keep credentials and private project data out of this public form.
+        Report suspected vulnerabilities through the [security policy](https://github.com/sunerien/mnemic/security/policy).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow, who is affected and where the current behavior gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should change?
+      description: Give one concrete example of the behavior you want to see.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would you verify the change?
+      description: Describe an observable outcome and any existing behavior that must stay intact.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround or alternatives
+      description: What have you tried, and where does it fall short?
+  - type: textarea
+    id: impact
+    attributes:
+      label: Data, permissions and cost
+      description: If known, mention any new data storage, file access, model requests, charges or compatibility concerns.

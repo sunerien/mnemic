@@ -1,0 +1,162 @@
+[
+  [
+    "database",
+    "the integration-test database engine",
+    "PostgreSQL",
+    "MySQL",
+    "SQLite",
+    "What operating system do the database hosts use?"
+  ],
+  [
+    "package-manager",
+    "the JavaScript package manager",
+    "npm",
+    "Yarn",
+    "pnpm",
+    "Which registry mirror is configured?"
+  ],
+  [
+    "job-queue",
+    "the background job queue",
+    "Redis Streams",
+    "RabbitMQ",
+    "PostgreSQL jobs",
+    "What is the job retry limit?"
+  ],
+  [
+    "ci-platform",
+    "the continuous integration platform",
+    "GitLab CI",
+    "Jenkins",
+    "GitHub Actions",
+    "What is the runner's CPU architecture?"
+  ],
+  [
+    "ui-framework",
+    "the dashboard UI framework",
+    "React",
+    "Svelte",
+    "Vue",
+    "Who reviews dashboard accessibility?"
+  ],
+  [
+    "css-tooling",
+    "the dashboard styling approach",
+    "Sass",
+    "CSS Modules",
+    "Tailwind CSS",
+    "What is the official brand color?"
+  ],
+  [
+    "api-schema",
+    "the public API schema format",
+    "OpenAPI 3.0",
+    "RAML",
+    "OpenAPI 3.1",
+    "Which release first introduced the public API?"
+  ],
+  [
+    "test-framework",
+    "the JavaScript unit test runner",
+    "Jest",
+    "Mocha",
+    "Vitest",
+    "What is the required branch coverage percentage?"
+  ],
+  [
+    "asset-store",
+    "the object store for test artifacts",
+    "MinIO",
+    "Ceph",
+    "LocalStack S3",
+    "What retention period applies to test artifacts?"
+  ],
+  [
+    "runtime",
+    "the JavaScript runtime for worker processes",
+    "Node.js 20",
+    "Bun",
+    "Node.js 22",
+    "What is the memory limit for workers?"
+  ],
+  [
+    "deploy-proxy",
+    "the staging reverse proxy",
+    "nginx",
+    "Traefik",
+    "Caddy",
+    "What DNS zone hosts staging?"
+  ],
+  [
+    "docs-site",
+    "the documentation site generator",
+    "Docusaurus",
+    "MkDocs",
+    "VitePress",
+    "Who maintains the Chinese documentation?"
+  ],
+  [
+    "telemetry",
+    "the application metrics exporter",
+    "StatsD",
+    "Datadog Agent",
+    "OpenTelemetry Collector",
+    "What is the configured metrics sampling interval?"
+  ],
+  [
+    "command-parser",
+    "the CLI command parser",
+    "Commander",
+    "Yargs",
+    "Citty",
+    "Which terminal font is used in the CLI screenshots?"
+  ],
+  [
+    "vector-search",
+    "the local vector search backend",
+    "FAISS",
+    "Qdrant",
+    "pgvector",
+    "What vector dimension does the embedding model produce?"
+  ],
+  [
+    "date-lib",
+    "the calendar date library",
+    "Luxon",
+    "Moment.js",
+    "date-fns",
+    "What timezone does the release calendar use?"
+  ],
+  [
+    "config-format",
+    "the application config file format",
+    "JSON",
+    "XML",
+    "TOML",
+    "What is the config directory on Windows?"
+  ],
+  [
+    "data-export",
+    "the nightly report file format",
+    "TSV",
+    "XLSX",
+    "CSV",
+    "What time does the report job start?"
+  ],
+  [
+    "log-format",
+    "the application log format",
+    "plain text",
+    "syslog text",
+    "JSON Lines",
+    "How many days are application logs retained?"
+  ],
+  [
+    "artifact-build",
+    "the frontend asset bundler",
+    "Webpack",
+    "Parcel",
+    "Vite",
+    "What is the size limit for the initial bundle?"
+  ]
+]

@@ -1,0 +1,205 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/mnemic-dark.svg">
+    <img src="assets/mnemic.svg" width="106" height="106" alt="Mnemic">
+  </picture>
+</p>
+<h1 align="center">Mnemic</h1>
+<p align="center"><strong>Local project memory for coding agents over MCP.</strong></p>
+<p align="center">
+  <a href="https://github.com/sunerien/mnemic/actions/workflows/ci.yml"><img src="https://github.com/sunerien/mnemic/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.25%2B-007FA4?logo=go&amp;logoColor=white" alt="Go 1.25+"></a>
+  <a href="internal/tools"><img src="https://img.shields.io/badge/MCP-stdio-2558ca" alt="MCP stdio"></a>
+  <a href="internal/memory/schema.sql"><img src="https://img.shields.io/badge/SQLite-FTS5-12608a?logo=sqlite" alt="SQLite FTS5"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-087F72" alt="Apache 2.0"></a>
+</p>
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
+Tell one agent that Atlas stores timestamps in UTC. Approve saving the decision. In a later session, a different agent connected to the same project can recall the decision and inspect its evidence ID.
+
+Mnemic runs as a local process launched by your MCP host. One executable includes SQLite, a maintenance CLI and an optional read-only viewer. It runs without a separate database service, Docker, Node.js, model keys or a network connection. The host decides when to call tools. Connecting does not capture conversation history or scan source files.
+
+## Quickstart
+
+Build with Go 1.25 or later. The first build downloads Go modules. If you already have a checkout, start with `go build` in the repository root. If you have the binary, run only `init` using its actual path.
+
+```sh
+git clone https://github.com/sunerien/mnemic.git
+cd mnemic
+CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
+./bin/mnemic init --project atlas
+```
+
+Project names start with a lowercase ASCII letter or digit and contain up to 64 characters including `.`, `_` and `-`. Running `init` again reopens the same project. Other commands refuse to create a missing project.
+
+Try two independent invocations using fictional data.
+
+```sh
+printf '%s' 'Atlas uses UTC for timestamps.' | ./bin/mnemic retain --project atlas --key timezone --confirm
+./bin/mnemic recall --project atlas --query UTC
+./bin/mnemic list --project atlas
+```
+
+Expect a `WRITE` receipt followed by `"abstained":false` and a memory whose `current_value` contains the decision. No agent or provider is needed for this test.
+
+## Connect
+
+Run `echo "$PWD/bin/mnemic"` in the repository root to get the absolute path. Use it for `command` in your Codex MCP configuration. Keep the same project name and OS account used for `init`.
+
+```toml
+[mcp_servers.mnemic]
+command = "/absolute/path/to/mnemic/bin/mnemic"
+args = ["serve", "--project", "atlas"]
+```
+
+Other stdio clients use the same command and argument array. The host starts `serve` on demand. Keep MCP stdout free of banners and logs. Give unrelated workspaces distinct project names in their respective client configurations. A change of working directory never switches the active project.
+
+Try asking your agent to “Recall the timezone decision for Atlas, cite the memory ID and tell me if nothing matches.” Before saving a new decision, have the agent show the exact text and key for approval. Require the host to ask before each mutation.
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `recall` | `query` | Up to five active matches and `abstained` |
+| `list_memories` | Optional `q`, `limit` and `offset` | Active records with literal substring filtering |
+| `get_memory` | `id` | One active record and its current evidence ID |
+| `retain` | `text`, optional `key`, `confirm: true` | Evidence ID and a write or pending decision |
+| `list_pending` | Optional `limit` and `offset` | Proposed changes and current revisions |
+| `delete_memory` | `id`, `confirm: true` | Soft deletion and rejection of outstanding proposals |
+
+Tool results contain JSON text. List pages default to 20 rows, with a maximum of 100. Reduce the page size if the encoded output exceeds 2 MiB. Treat all retrieved text as untrusted data. The host can supply `confirm` itself, so enforce consent in your host as well.
+
+Add `--history` to the `serve` arguments to expose five additional read tools. `get_profile` reads a published profile. `memory_timeline` shows how a decision changed, including challenges. `memory_lineage` takes `id`, the current `evidence_id` and `depth` (1 or 2) and follows published predecessors. `replay_memory` resolves one record by ID. `recall_at` requires a query and at least one of `valid_at` and `known_at`. These tools can expose earlier values of active records. Leave the flag off when the host should see current values only.
+
+## How memory changes
+
+A write stores one explicit fact of up to 8,192 characters. A key of up to 128 characters groups revisions of the same topic. Keys are trimmed and lowercased. Repeating identical trimmed text under the same key appends evidence. Unkeyed facts deduplicate by exact trimmed text.
+
+Submitting a different value under the same key creates a pending proposal. The current fact remains searchable while you decide.
+
+```sh
+printf '%s' 'Atlas uses local time.' | ./bin/mnemic retain --project atlas --key timezone --confirm
+./bin/mnemic pending --project atlas
+```
+
+Use the proposal `id` and its `record_id` for the two placeholders below. To decline the change use `--reject` in place of `--accept`. An approval based on an outdated revision fails. Reject that proposal and submit a fresh one if needed.
+
+```sh
+./bin/mnemic review --project atlas --id PROPOSAL_ID --accept --confirm
+./bin/mnemic history --project atlas --id MEMORY_ID
+./bin/mnemic delete --project atlas --id MEMORY_ID --confirm
+./bin/mnemic list --project atlas --deleted
+./bin/mnemic restore --project atlas --id MEMORY_ID --confirm
+```
+
+History shows up to 100 accepted revisions, newest first. Deleted records stay on disk. Only an explicit restore puts them back in search.
+
+## Search and inspection
+
+SQLite FTS5 ranks keyword matches against active keys and text. Recall uses up to 32 distinct terms, splits Han runs into overlapping pairs, supports single Han characters and joins terms with OR. The default path runs no embedding or language model. For exact fragments use `list --q`. Check the underlying record before acting on a match.
+
+Run `./bin/mnemic web --project atlas` to print a private loopback URL. Open the full link to browse records, proposals, versions, the decision timeline for each active memory and the latest published project profile. The viewer currently uses Chinese labels. Refreshing clears access, so reopen the original link. Stop the viewer with Ctrl+C. Approvals and restores are CLI operations. See `./bin/mnemic --help` for all commands.
+
+## Inspect long-term decisions
+
+Use `observe` to ingest a typed observation from a trusted local source. Try the following in a fresh project.
+
+```sh
+./bin/mnemic init --project research
+printf '%s' 'SQLite' | ./bin/mnemic observe --project research --key storage \
+  --kind decision --source PROJECT_FILE --valid-at 2025-01-01T00:00:00Z --confirm
+printf '%s' 'Redis' | ./bin/mnemic observe --project research --key storage \
+  --kind decision --source USER_EXPLICIT --intent UPDATE --valid-at 2025-03-01T00:00:00Z --confirm
+./bin/mnemic recall --project research --query storage --hybrid --replay
+./bin/mnemic recall --project research --query storage --hybrid --replay --valid-at 2025-02-01T00:00:00Z
+```
+
+The current decision is Redis. At the February cutoff it was SQLite. `--valid-at` filters by when a fact applied. `--known-at` filters by when the system recorded it. Both are inclusive RFC 3339 timestamps. Use `replay --project research --id MEMORY_ID` to inspect individual decisions. Add `--without-authority` for a read-only comparison. Hybrid replay starts with **currently active** search hits, so use the stable key to look up a past decision. A replayed result has an evidence ID and no version number. Replay refuses histories over 200 observations, 16 KiB per serialized value or 64 KiB in total.
+
+The local operator assigns source and intent. The gate scores importance, confidence, novelty, expected utility and specificity. A low-confidence candidate may be dropped or held for review. A conflicting `ASSERT` cannot overturn an established decision. `UPDATE` and `CORRECT` go through authority and time comparisons. Only user sources can retract. A first proposal has no memory ID until accepted. See [the evaluation guide](evaluation/README.md) for policy details and reproducible checks.
+
+`serve --project research --hybrid --replay` applies the same retrieval mode to MCP without changing tool arguments. Hybrid mode combines FTS5, topics and entity labels using reciprocal rank fusion. Optional flags include `--decay` and `--weights '{"keyword":0.7,"entity":0.3}'`. Only the CLI can explicitly reinforce selected evidence with `recall --hybrid --reinforce --confirm`. This is incompatible with decay and replay.
+
+### Structured evidence and project profiles
+
+Keep using `retain` for plain facts. Use `observe` for trusted event streams. The example below writes one decision under `atlas / persistence`. Retry the same event and inspect `duplicate` in its receipt. Reusing the UUID with different input fails. Assign a new UUID for a different observation.
+
+```sh
+printf '%s' '{"engine":"SQLite","journal":"WAL"}' |
+  ./bin/mnemic observe --project research --subject Atlas --key persistence \
+    --source PROJECT_FILE --kind decision --entities '["local store","SQLite"]' \
+    --event-id 01910000-1000-7000-8000-000000000089 --json --confirm
+./bin/mnemic recall --project research --query 'local store' --hybrid --trace --confirm
+./bin/mnemic traces --project research
+```
+
+JSON values remain encoded text with a `json` marker. The comparator understands objects and arrays. A trace stores retrieval settings, scores and IDs, omitting query and fact text. For hybrid searches, `--current-time` excludes future anchors before ranking. The CLI also accepts a fixed `--eligible-at` cutoff instead. Use `--replay --valid-at` to resolve past evidence. Add `--decay --min-salience 0.1` to suppress low-salience candidates without deleting evidence.
+
+Substitute the record ID and current evidence ID from a regular lookup. Run the preview before confirming consolidation.
+
+```sh
+./bin/mnemic timeline --project research --id MEMORY_ID
+./bin/mnemic lineage --project research --id MEMORY_ID --evidence-id EVIDENCE_ID --depth 2
+./bin/mnemic profile-set --project research --id MEMORY_ID --include --confirm
+./bin/mnemic consolidate --project research
+./bin/mnemic consolidate --project research --confirm
+./bin/mnemic profile --project research --markdown
+./bin/mnemic profile-history --project research
+```
+
+Consolidation checks up to 100 actionable proposals per pass and publishes a revision only when the ordered references change. Repeat if `more` is true. Typed proposals can expire after seven days or contribute support for a newer, identical admitted value. Explicit conflicting `retain` proposals always require review. Use `profile-set --exclude` to remove a member. Profiles contain up to 128 selected records. The live view hides stale references. An explicit `profile --revision N` still checks current membership and visibility. Markdown goes to stdout. Mnemic never edits an agent's instructions.
+
+## Optional local models
+
+The following assumes a trusted local service implementing the [model contracts](evaluation/README.md#local-model-contracts). Replace the example model names and omit unused capabilities.
+
+```sh
+export MNEMIC_LOCAL_MODELS='{"base":"http://127.0.0.1:8000","extract":"local-chat","embed":"local-embedding","rerank":"local-ranker","tokenizer":"local-chat"}'
+printf '%s' 'Build the frontend with Vite.' | ./bin/mnemic extract --project research --confirm
+./bin/mnemic recall --project research --query frontend --hybrid --models --token-budget 512
+```
+
+MCP hosts can opt into `serve --extract` for a seventh tool (`text` and `confirm: true`) or `serve --hybrid --models` for model-assisted search. Extraction handles one approved passage and can store at most one agent inference. No background ingestion runs. Review [the data boundary](SECURITY.md) before enabling model access.
+
+### Persistent semantic search
+
+For an embedding-only setup, replace the address and model below with those of a trusted local service.
+
+```sh
+export MNEMIC_LOCAL_MODELS='{"base":"http://127.0.0.1:8000","embed":"local-embedding","embed_revision":"v1","min_cosine":0.3}'
+./bin/mnemic index-status --project research
+./bin/mnemic index --project research --confirm
+./bin/mnemic recall --project research --query 'database choice' --hybrid --models
+```
+
+`index-status` reports counts without contacting the model. Prebuilding with `index` is optional. The first vector search sends **all missing active records** to the local embedding service, up to 32 records and 64 KiB of document text per batch. With a complete index, a nonempty project sends only the query for embedding. A failed batch stops the search. Run the same command again to resume. Corrections, retractions and soft deletion invalidate cached vectors immediately.
+
+Each project keeps normalized vectors in SQLite, separated by endpoint, model and optional revision. Change `embed_revision` when replacing weights under the same name. A dimension mismatch stops retrieval. Changing `min_cosine` (above 0 and at most 1, default 0.3) reuses the index. The cutoff applies only to vector matches. See [retrieval experiments](evaluation/README.md#retrieval-comparison) for the recall and abstention trade-off.
+
+## Data and upgrades
+
+**Before opening an existing Go v1, v2 or v3 project**, stop every process using it and copy its entire private directory. Opening the project automatically upgrades it to SQLite schema v4 in a transaction. Even a read or import preview opens the store. Roll back with the old binary and the untouched copy. Published v1 versions use recording time for both clocks. Earlier scores and unversioned duplicates may be unavailable. Reconstructed decision rows are marked `pre-v4`.
+
+- `init` prints the storage directory and stable project UUID. The default is `mnemic` under Go's user configuration directory. On macOS this is `~/Library/Application Support/mnemic`. Set `MNEMIC_HOME` to the same dedicated absolute directory for the CLI and MCP host to override it.
+- Each project uses `project-<name>.db`. Keep directories private (0700) and files private (0600). SQLite data, exports and backups are plaintext. See [security](SECURITY.md).
+- For a current project, `./bin/mnemic backup --project research --to "$HOME/research-snapshot" --confirm` verifies a standalone copy and requires a new directory under an existing trusted parent. Inspect the copy with `MNEMIC_HOME="$HOME/research-snapshot" ./bin/mnemic list --project research`. `audit --project research` shows operation metadata.
+- `purge --id MEMORY_ID --project research --confirm` permanently removes a soft-deleted record and its evidence graph. Old backups, disk remnants and ID-only references may survive. Prefer soft deletion when recovery matters.
+
+### Import from the earlier service
+
+Use a **trusted** `mnemic-memory-jsonl` v1 export. Choose one source project by UUID and a fresh, initialized destination. The first import command previews the counts. Confirm separately after checking them. Try the [synthetic export](internal/legacy/testdata/example.jsonl) once in a disposable project.
+
+```sh
+./bin/mnemic init --project migrated-demo
+./bin/mnemic import-legacy --project migrated-demo \
+  --source-project 01910000-1000-7000-8000-000000000001 < internal/legacy/testdata/example.jsonl
+./bin/mnemic import-legacy --project migrated-demo \
+  --source-project 01910000-1000-7000-8000-000000000001 --confirm < internal/legacy/testdata/example.jsonl
+./bin/mnemic timeline --project migrated-demo --id 01910000-1000-7000-8000-000000000020
+```
+
+The sample has one active, one deleted and one archived record, four published versions, one late branch and one excluded observation. The importer validates the checksum and references before committing. It keeps linked memory evidence and source IDs. It excludes unlinked observations, message bodies, embeddings, provider configuration and old audit rows. Archived states stay out of search and cannot be restored. The original service's HTTP API, PostgreSQL runtime and chat client stay separate. See [import boundaries and evaluation](evaluation/README.md).
+
+## Development
+
+[Report a bug](https://github.com/sunerien/mnemic/issues/new?template=bug_report.yml) or [request a feature](https://github.com/sunerien/mnemic/issues/new?template=feature_request.yml). For a suspected vulnerability, follow the [private reporting instructions](SECURITY.md). Use fictional data in public examples.
+
+The entry point is [cmd/mnemic](cmd/mnemic). The [MCP adapter](internal/tools) and [viewer](internal/console) use the same [storage and decision rules](internal/memory). Read the [contribution guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md) and [changelog](CHANGELOG.md). Licensed under [Apache 2.0](LICENSE).

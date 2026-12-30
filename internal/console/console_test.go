@@ -1,0 +1,177 @@
+package console
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sunerien/mnemic/internal/memory"
+)
+
+func TestLocalConsole(t *testing.T) {
+	db, err := memory.Open(filepath.Join(t.TempDir(), "private"), "demo", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a, err := db.Retain(t.Context(), "<script>demo()</script>", "db", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Retain(t.Context(), "candidate", "db", true); err != nil {
+		t.Fatal(err)
+	}
+	h := handler(db, "127.0.0.1:4321", "private-key")
+	for _, tc := range []struct {
+		path   string
+		status int
+		part   string
+	}{
+		{"/", 200, "Mnemic"}, {"/app.js", 200, "textContent"}, {"/style.css", 200, "color"},
+		{"/api/active", 200, `\u003cscript`}, {"/api/active?q=none", 200, "[]"},
+		{"/api/deleted", 200, "[]"}, {"/api/pending", 200, "candidate"},
+		{"/api/history?id=" + a.Decisions[0].BeliefID, 200, "revision"},
+		{"/api/active?offset=-1", 400, ""}, {"/api/history?id=x", 400, ""},
+		{"/api/active?offset=0&offset=0", 400, ""}, {"/api/active?project=foo", 400, ""},
+		{"/.env", 404, ""},
+	} {
+		req := httptest.NewRequest("GET", "http://127.0.0.1:4321"+tc.path, nil)
+		req.Header.Set("Authorization", "Bearer private-key")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.part) || strings.Contains(w.Body.String(), "private-key") || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") == "" {
+			t.Error(tc.path, w.Code)
+		}
+	}
+	for _, tc := range []struct{ method, host, auth string }{
+		{"GET", "attacker.com", "Bearer private-key"}, {"GET", "127.0.0.1:4321", ""}, {"GET", "127.0.0.1:4321", "Bearer wrong"}, {"POST", "127.0.0.1:4321", "Bearer private-key"},
+	} {
+		req := httptest.NewRequest(tc.method, "http://"+tc.host+"/api/active", nil)
+		req.Header.Set("Authorization", tc.auth)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code < 400 || strings.Contains(w.Body.String(), "demo") {
+			t.Fatal("access allowed", tc)
+		}
+	}
+}
+
+func TestConsoleEvidenceAndProfile(t *testing.T) {
+	ctx := t.Context()
+	db, err := memory.Open(filepath.Join(t.TempDir(), "private"), "demo", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a, err := db.Retain(ctx, "SQLite", "storage", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a.Decisions[0].BeliefID
+	timeline := "/api/timeline?id=" + id
+	const profile = "/api/profile"
+	h := handler(db, "127.0.0.1:4321", "private-key")
+	get := func(path string, auth bool, status int, want string) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "http://127.0.0.1:4321"+path, nil)
+		if auth {
+			req.Header.Set("Authorization", "Bearer private-key")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != status || !strings.Contains(w.Body.String(), want) || (want != "SQLite" && strings.Contains(w.Body.String(), "SQLite")) || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	get(profile, true, 200, "null")
+	if err = db.SetProfile(ctx, id, true, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Consolidate(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{timeline, profile} {
+		get(path, false, 403, "")
+		get(path, true, 200, "SQLite")
+	}
+	get(timeline+"&offset=1", true, 200, "[]")
+	for _, path := range []string{"/api/timeline", timeline + "&id=" + id, timeline + "&offset=-1", timeline + "&q=storage", timeline + "&project=second", profile + "?offset=0", profile + "?revision=1", profile + "?q=test", profile + "?project=other"} {
+		get(path, true, 400, "")
+	}
+	if _, err = db.SetDeleted(ctx, id, true, true); err != nil {
+		t.Fatal(err)
+	}
+	get(timeline, true, 404, "")
+	get(profile, true, 200, `"unavailable":1`)
+}
+
+// Exercise the actual listener so a change to the printed URL or bind address
+// cannot silently make the browser unusable or expose it beyond loopback.
+func TestPrivateViewerProcess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, err := memory.Open(filepath.Join(t.TempDir(), "private"), "demo", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Retain(ctx, "offline", "scope", true); err != nil {
+		t.Fatal(err)
+	}
+	reader, out := io.Pipe()
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, db, out)
+		out.Close()
+	}()
+	stop := context.AfterFunc(ctx, func() { reader.Close() })
+	defer stop()
+	line, err := bufio.NewReader(reader).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := url.Parse(strings.TrimSpace(line))
+	if err != nil || link.Scheme != "http" || link.Hostname() != "127.0.0.1" || link.Port() == "" || link.Path != "/" || link.RawQuery != "" || link.Fragment == "" {
+		t.Fatal("expected a private loopback link with the token only in its fragment")
+	}
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 3 * time.Second}
+	defer client.CloseIdleConnections()
+	for _, tc := range []struct {
+		auth   bool
+		status int
+	}{{false, 403}, {true, 200}} {
+		req, err := http.NewRequestWithContext(ctx, "GET", link.JoinPath("api", "active").String(), nil)
+		if err != nil {
+			t.Fatal("could not construct a viewer request")
+		}
+		if tc.auth {
+			req.Header.Set("Authorization", "Bearer "+link.Fragment)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal("viewer unreachable")
+		}
+		b, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != tc.status || strings.Contains(string(b), "offline") != tc.auth || strings.Contains(string(b), link.Fragment) {
+			t.Fatalf("unexpected viewer response with auth=%v, status=%d", tc.auth, res.StatusCode)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener stayed open after shutdown")
+	}
+}

@@ -1,0 +1,189 @@
+"use strict";
+const $ = (selector) => document.querySelector(selector);
+const key = location.hash.slice(1);
+history.replaceState(null, "", "/");
+let view = "active", offset = 0, query = "", serial = 0;
+
+function add(parent, tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+
+async function read(path) {
+  const res = await fetch("/api/" + path, {headers: {Authorization: "Bearer " + key}});
+  if (!res.ok) throw new Error();
+  $("#project").textContent = res.headers.get("X-Project");
+  return res.json();
+}
+
+const sources = {
+  USER_EXPLICIT: "用户陈述", USER_CORRECTION: "用户修正", PROJECT_FILE: "项目文件",
+  TOOL_OBSERVATION: "工具观察", DOCUMENT: "文档", WEB_CONTENT: "网页", AGENT_INFERENCE: "模型推断"
+};
+const actions = {
+  create: "新建", extend: "补充内容", supersede: "替换旧值", strengthen: "再次佐证",
+  weaken: "降低置信度", retract: "撤回", ignore: "未采纳"
+};
+const reasons = {
+  equivalent: "内容相同", contained: "补充细节", authority: "来源优先级",
+  late_evidence: "迟到证据", temporal: "按生效时间", legacy: "旧版导入"
+};
+const sections = {stack: "技术栈", progress: "进展", issues: "待解决问题", other: "其他"};
+const date = (v) => new Date(v).toLocaleString("zh-CN", {hour12:false});
+const percent = (v) => v == null ? "未知" : Math.round(v * 100) + "%";
+
+function decision(list, event) {
+  const li = add(list, "li", "");
+  const label = [actions[event.action] || event.action, reasons[event.reason]];
+  if (event.revision) label.push("v" + event.revision);
+  add(li, "h3", label.filter(Boolean).join(" · "));
+  const source = sources[event.source] || event.source;
+  const meta = [source];
+  if (event.reviewed) meta.push("已人工审核");
+  if (event.proposal && event.proposal.source !== event.source) {
+    meta.push("原始来源 " + sources[event.proposal.source]);
+  }
+  if (event.origin) meta.push("旧版导入");
+  meta.push("置信度 " + percent(event.confidence_before) + " → " + percent(event.confidence_after));
+  add(li, "small", meta.join(" · "));
+  add(li, "p", event.value);
+  const times = add(li, "div", "");
+  times.className = "times";
+  for (const [label, start] of [["生效", event.valid_at], ["记录", event.recorded_at]]) {
+    add(times, "time", label + " " + date(start)).dateTime = start;
+  }
+  add(li, "code", "证据 " + event.evidence_id);
+}
+
+function timeline(el, id) {
+  const details = add(el, "details", "");
+  add(details, "summary", "决策轨迹");
+  const list = add(details, "ol", "");
+  const state = add(details, "small", "");
+  state.setAttribute("role", "status");
+  const more = add(details, "button", "加载更早记录");
+  more.hidden = true;
+  async function earlier() {
+    more.disabled = true;
+    state.textContent = "正在读取…";
+    try {
+      const rows = await read("timeline?" + new URLSearchParams({id, offset: list.childElementCount}));
+      for (const row of rows.slice(0, 20)) decision(list, row);
+      state.textContent = "";
+      more.hidden = rows.length <= 20;
+    } catch {
+      list.replaceChildren();
+      state.textContent = "轨迹已不可用，请重新查询这条记忆。";
+      more.hidden = true;
+    } finally { more.disabled = false; }
+  }
+  details.addEventListener("toggle", () => {
+    if (details.open && !list.childElementCount && !more.disabled) earlier();
+  });
+  more.onclick = earlier;
+}
+
+function profile(snapshot) {
+  const status = $("#status");
+  if (!snapshot) {
+    status.textContent = "尚未发布项目画像。可在终端用 profile-set 选择记忆，再用 consolidate 发布。";
+    return;
+  }
+  status.textContent = "画像 v" + snapshot.revision + " · " + date(snapshot.compiled_at)
+    + " · 可见 " + snapshot.items.length + " 条"
+    + (snapshot.unavailable ? "，另有 " + snapshot.unavailable + " 条已变更或不可用" : "");
+  for (const [section, title] of Object.entries(sections)) {
+    const items = snapshot.items.filter((item) => item.section === section);
+    if (!items.length) continue;
+    const group = add($("section"), "article", "");
+    add(group, "h2", title);
+    for (const item of items) {
+      add(group, "h3", item.key || "未分类");
+      add(group, "p", item.value);
+      add(group, "code", "证据 " + item.evidence_id);
+    }
+  }
+}
+
+function card(item) {
+  const el = add($("section"), "article", "");
+  const pending = view === "pending";
+  add(el, "h2", item.key || "未分类");
+  if (pending) {
+    if (item.current_revision) {
+      add(el, "small", "当前版本 v" + item.current_revision);
+      add(el, "p", item.current_value);
+    }
+    const label = item.current_revision ? "建议修改" : "建议新建";
+    const meta = [item.base_revision === item.current_revision ? label : "提案已过期"];
+    if (item.proposal) meta.push(sources[item.proposal.source], "置信度 " + percent(item.proposal.score.confidence));
+    add(el, "small", meta.join(" · "));
+    add(el, "p", item.candidate);
+    add(el, "code", "提案 " + item.id);
+    return;
+  }
+  add(el, "p", item.current_value);
+  add(el, "code", item.id);
+  if (view === "active") timeline(el, item.id);
+  const details = add(el, "details", "");
+  add(details, "summary", "版本记录 · v" + item.revision + " · " + item.evidence_count + " 条证据");
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.querySelector("div")) return;
+    const box = add(details, "div", "正在读取…");
+    box.className = "versions";
+    try {
+      const rows = await read("history?id=" + encodeURIComponent(item.id));
+      box.replaceChildren();
+      for (const row of rows) {
+        add(box, "small", "v" + row.revision + " · " + date(row.recorded_at));
+        add(box, "p", row.value);
+        add(box, "code", "证据 " + row.evidence_id);
+      }
+    } catch { box.textContent = "无法加载版本记录"; }
+  });
+}
+
+async function load() {
+  const request = ++serial;
+  $("section").replaceChildren();
+  $("footer").hidden = true;
+  $("form").hidden = view === "pending" || view === "profile";
+  const status = $("#status");
+  status.textContent = "正在读取…";
+  const params = new URLSearchParams({offset});
+  if (query) params.set("q", query);
+  try {
+    const rows = await read(view === "profile" ? view : view + "?" + params);
+    if (request !== serial) return;
+    if (view === "profile") return profile(rows);
+    status.textContent = rows.length ? (view === "pending" ? "在终端中使用 review 命令处理提案。" : "") : (view === "pending" ? "暂无待审核提案" : "暂无匹配的记忆");
+    rows.slice(0, 20).forEach(card);
+    $("footer").hidden = !offset && rows.length <= 20;
+    $("footer span").textContent = "第 " + (offset / 20 + 1) + " 页";
+    $("#prev").disabled = !offset;
+    $("#next").disabled = rows.length <= 20;
+  } catch {
+    if (request === serial) status.textContent = "读取失败，请重新打开终端中打印的完整链接。";
+  }
+}
+$("form").onsubmit = (event) => {
+  event.preventDefault();
+  query = $("input").value.trim();
+  offset = 0;
+  load();
+};
+for (const button of document.querySelectorAll("nav button")) {
+  button.onclick = () => {
+    $('[aria-pressed="true"]').setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-pressed", "true");
+    view = button.dataset.view;
+    query = $("input").value = "";
+    offset = 0;
+    load();
+  };
+}
+$("#prev").onclick = () => { offset -= 20; load(); };
+$("#next").onclick = () => { offset += 20; load(); };
+load();

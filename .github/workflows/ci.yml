@@ -1,0 +1,40 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go mod verify
+      - run: go mod tidy -diff
+      - run: test -z "$(gofmt -l cmd internal evaluation)"
+      - run: go vet ./...
+      - run: go run ./evaluation/benchmark --smoke > /dev/null
+      - run: go test -race ./...
+      - run: CGO_ENABLED=0 go test ./...
+      - run: CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
+      - name: Check persistence between invocations
+        run: |
+          export MNEMIC_HOME="$RUNNER_TEMP/mnemic"
+          bin/mnemic init --project example
+          printf '%s' 'Use UTC' | bin/mnemic retain --project example --confirm
+          bin/mnemic recall --project example --query UTC | grep -q '"abstained":false'
+      - name: Verify a legacy preview and import across processes
+        run: |
+          export MNEMIC_HOME="$RUNNER_TEMP/mnemic-import"
+          fixture=internal/legacy/testdata/example.jsonl
+          source_id=01910000-1000-7000-8000-000000000001
+          bin/mnemic init --project migrated-demo
+          bin/mnemic import-legacy --project migrated-demo --source-project "$source_id" < "$fixture" | grep -q '"committed":false'
+          bin/mnemic list --project migrated-demo | grep -qx '\[\]'
+          bin/mnemic import-legacy --project migrated-demo --source-project "$source_id" --confirm < "$fixture" | grep -q '"committed":true'
+          bin/mnemic timeline --project migrated-demo --id 01910000-1000-7000-8000-000000000020 | grep -q '"reason":"late_evidence"'

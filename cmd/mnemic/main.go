@@ -1,0 +1,321 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sunerien/mnemic/internal/console"
+	"github.com/sunerien/mnemic/internal/legacy"
+	"github.com/sunerien/mnemic/internal/memory"
+	"github.com/sunerien/mnemic/internal/provider"
+	"github.com/sunerien/mnemic/internal/tools"
+)
+
+const help = `Mnemic | local project memory
+Usage: mnemic <command> --project <name> [options]
+
+  init       Create or reopen a project
+  serve      Run an MCP server on stdio
+  web        Print a private URL for the local read-only viewer
+  retain     [--key topic] --confirm   Read a single fact from stdin
+  observe    --key topic --source SOURCE [--kind fact] [--intent ASSERT]
+             [--subject name] [--entities JSON] [--event-id UUID] [--json]
+             [--valid-at RFC3339] [--confidence 1] [--importance 0.5] --confirm
+  extract    --confirm   Extract one fact from stdin using a configured local model
+  import-legacy --source-project UUID [--confirm]  Preview or apply one JSONL export from stdin
+  backup     --to NEW_ABSOLUTE_DIRECTORY --confirm   Snapshot the current SQLite project
+  audit      [--limit 20] [--offset 0]  Inspect local operation metadata
+  index      --confirm   Embed missing active memories with the configured local model
+  index-status           Count indexed and missing memories without calling the model
+  replay     --id memory-id [--valid-at RFC3339] [--known-at RFC3339] [--without-authority]
+  recall     --query words [--hybrid] [--reinforce --confirm]
+
+  Hybrid options for serve and recall: --current-time --decay --replay --models [--token-budget N]
+  With --decay: --half-lives 90,30,7 (days) and --min-salience 0..1
+  Optional --weights JSON for hybrid ranking (keyword, entity and vector).
+  For hybrid recall: --eligible-at RFC3339 or --current-time. Write scores with --trace --confirm.
+  traces     [--limit 20] [--offset 0]  Read saved retrieval metadata
+  For replayed recall: --valid-at RFC3339 --known-at RFC3339 --without-authority
+  Optional serve tools: --extract and --history. Model operations require MNEMIC_LOCAL_MODELS.
+  list       [--q substring] [--deleted] [--limit 20] [--offset 0]
+  get        --id memory-id
+  history    --id memory-id
+  lineage    --id memory-id --evidence-id current-evidence [--depth 1|2]
+  timeline   --id memory-id [--limit 20] [--offset 0]   Inspect decisions and confidence
+  profile-set --id memory-id (--include | --exclude) --confirm
+  consolidate [--confirm]  Review pending evidence and compile the profile (preview by default)
+  profile    [--revision N] [--markdown]
+  profile-history [--limit 20] [--offset 0]
+  pending    [--limit 20] [--offset 0]
+  review     --id proposal-id (--accept | --reject) --confirm
+  delete     --id memory-id --confirm
+  restore    --id memory-id --confirm
+  purge      --id memory-id --confirm   Permanently remove a soft-deleted record
+
+The project name starts with a lowercase letter or digit, followed by
+up to 63 lowercase letters, digits, dots, underscores or hyphens.
+MNEMIC_HOME overrides the private mnemic directory in your user config folder.
+`
+
+func main() { os.Exit(mainCode(os.Args[1:])) }
+
+func mainCode(args []string) int {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return exitCode(args, run(ctx, args, os.Stdin, os.Stdout), os.Stderr)
+}
+
+func exitCode(args []string, err error, stderr io.Writer) int {
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			if len(args) > 0 && (args[0] == "serve" || args[0] == "web") {
+				return 0
+			}
+			fmt.Fprintln(stderr, "mnemic: interrupted, check the project before retrying")
+			return 130
+		}
+		msg := "operation failed"
+		for _, known := range []error{memory.ErrInvalid, memory.ErrConfirm, memory.ErrConflict, memory.ErrDeleted, memory.ErrNotFound, memory.ErrSecret, memory.ErrUnsafe, memory.ErrUninitialized, memory.ErrReplayLimit, memory.ErrPoolLimit, legacy.ErrArchive, provider.ErrModel} {
+			if errors.Is(err, known) {
+				msg = known.Error()
+				break
+			}
+		}
+		fmt.Fprintln(stderr, "mnemic:", msg, "(see mnemic --help)")
+		return 1
+	}
+	return 0
+}
+
+func home() (string, error) {
+	if path, set := os.LookupEnv("MNEMIC_HOME"); set {
+		return path, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "mnemic"), nil
+}
+
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		_, err := io.WriteString(out, help)
+		return err
+	}
+	cmd := args[0]
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var opts researchFlags
+	opts.register(fs, cmd)
+	var project, id, key, query, sourceProject, destination string
+	var confirm, accept, reject, markdown bool
+	var revision, depth int
+	var evidence string
+	f := memory.Filter{Limit: 20}
+	fs.StringVar(&project, "project", "", "project name")
+	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
+	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
+	switch cmd {
+	case "init", "serve", "web", "index-status":
+	case "backup":
+		write()
+		fs.StringVar(&destination, "to", "", "new private directory")
+	case "import-legacy":
+		write()
+		fs.StringVar(&sourceProject, "source-project", "", "project UUID in the export")
+	case "profile-set":
+		withID()
+		write()
+		fs.BoolVar(&accept, "include", false, "include in the profile")
+		fs.BoolVar(&reject, "exclude", false, "remove from profile")
+	case "profile":
+		fs.BoolVar(&markdown, "markdown", false, "write Markdown to stdout")
+		fs.IntVar(&revision, "revision", 0, "specific revision (0 for live view)")
+	case "observe", "extract", "index", "consolidate":
+		write()
+	case "retain":
+		write()
+		fs.StringVar(&key, "key", "", "topic")
+	case "lineage":
+		withID()
+		fs.StringVar(&evidence, "evidence-id", "", "pinned current evidence")
+		fs.IntVar(&depth, "depth", 1, "predecessor depth")
+	case "get", "history", "replay":
+		withID()
+	case "delete", "restore", "purge":
+		withID()
+		write()
+	case "review":
+		withID()
+		write()
+		fs.BoolVar(&accept, "accept", false, "accept")
+		fs.BoolVar(&reject, "reject", false, "reject")
+	case "recall":
+		write()
+		fs.StringVar(&query, "query", "", "search keywords")
+	case "list", "pending", "timeline", "profile-history", "traces", "audit":
+		if cmd == "timeline" {
+			withID()
+		}
+		fs.IntVar(&f.Limit, "limit", 20, "page size")
+		fs.IntVar(&f.Offset, "offset", 0, "records to skip")
+		if cmd == "list" {
+			fs.StringVar(&f.Q, "q", "", "literal substring")
+			fs.BoolVar(&f.Deleted, "deleted", false, "show deleted")
+		}
+	default:
+		return memory.ErrInvalid
+	}
+	// Reject repeated flags, especially competing project names or confirmations.
+	fs.VisitAll(func(f *flag.Flag) { f.Value = &single{Value: f.Value} })
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || project == "" || (cmd == "review" || cmd == "profile-set") && accept == reject {
+		return memory.ErrInvalid
+	}
+	if err := opts.bind(fs, cmd, confirm); err != nil {
+		return err
+	}
+	path, err := home()
+	if err != nil {
+		return err
+	}
+	db, err := memory.Open(path, project, cmd == "init")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var result any
+	if in != nil && ctx.Done() != nil {
+		input := &commandInput{ctx: ctx, source: in}
+		defer input.close()
+		in = input
+	}
+	switch cmd {
+	case "init":
+		result = map[string]string{"project": db.Name, "project_id": db.ID, "directory": path}
+	case "serve":
+		var extractor *provider.Client
+		if opts.extract {
+			extractor = opts.client
+		}
+		return tools.WithOptions(db, tools.Options{Search: opts.search, Extractor: extractor, History: opts.history}).Run(ctx, &mcp.StdioTransport{})
+	case "backup":
+		result, err = db.Backup(ctx, destination, confirm)
+	case "audit":
+		result, err = db.Audit(ctx, f)
+	case "import-legacy":
+		if in == nil {
+			return memory.ErrInvalid
+		}
+		result, err = db.Import(ctx, in, sourceProject, confirm)
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+	case "index":
+		result, err = db.Index(ctx, opts.client, confirm)
+	case "index-status":
+		result, err = db.IndexStatus(ctx, opts.client)
+	case "web":
+		return console.Serve(ctx, db, out)
+	case "observe", "extract", "retain":
+		if !confirm {
+			if cmd == "extract" {
+				return db.Deny(ctx, "extract")
+			}
+			return db.Deny(ctx, "retain")
+		}
+		if in == nil {
+			return memory.ErrInvalid
+		}
+		data, readErr := io.ReadAll(io.LimitReader(in, 32769))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if readErr != nil || len(data) > 32768 {
+			return memory.ErrInvalid
+		}
+		switch cmd {
+		case "observe":
+			opts.candidate.Value = string(data)
+			result, err = db.Observe(ctx, opts.candidate, opts.source, true)
+		case "extract":
+			result, err = db.Extract(ctx, opts.client, string(data), true)
+		default:
+			result, err = db.Retain(ctx, string(data), key, true)
+		}
+	case "recall":
+		result, err = db.Search(ctx, query, opts.search)
+	case "replay":
+		result, err = db.Replay(ctx, id, opts.window)
+	case "list":
+		result, err = db.List(ctx, f)
+	case "profile-set":
+		err = db.SetProfile(ctx, id, accept, confirm)
+		result = map[string]any{"id": id, "included": accept}
+	case "profile":
+		p, err := db.Profile(ctx, revision)
+		if err != nil {
+			return err
+		}
+		if markdown {
+			_, err = io.WriteString(out, p.Markdown())
+			return err
+		}
+		result = p
+	case "traces":
+		result, err = db.Traces(ctx, f)
+	case "profile-history":
+		result, err = db.ProfileHistory(ctx, f)
+	case "consolidate":
+		result, err = db.Consolidate(ctx, confirm)
+	case "pending":
+		result, err = db.Pending(ctx, f)
+	case "get":
+		result, err = db.Get(ctx, id)
+	case "timeline":
+		result, err = db.Timeline(ctx, id, f)
+	case "lineage":
+		result, err = db.Lineage(ctx, id, evidence, depth)
+	case "history":
+		result, err = db.History(ctx, id)
+	case "review":
+		err = db.Review(ctx, id, accept, confirm)
+		result = map[string]any{"pending_id": id, "accepted": accept}
+	case "purge":
+		err = db.Purge(ctx, id, confirm)
+		result = map[string]string{"id": id, "status": "purged"}
+	case "delete", "restore":
+		result, err = db.SetDeleted(ctx, id, cmd == "delete", confirm)
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(result)
+}
+
+type single struct {
+	flag.Value
+	seen bool
+}
+
+func (v *single) IsBoolFlag() bool {
+	b, ok := v.Value.(interface{ IsBoolFlag() bool })
+	return ok && b.IsBoolFlag()
+}
+
+func (v *single) Set(value string) error {
+	if v.seen {
+		return memory.ErrInvalid
+	}
+	v.seen = true
+	return v.Value.Set(value)
+}

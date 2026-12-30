@@ -1,0 +1,65 @@
+name: Bug report
+description: Report a reproducible problem with Mnemic.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. For suspected vulnerabilities, follow the [security policy](https://github.com/sunerien/mnemic/security/policy) instead.
+        Use synthetic data. Remove tokens, private messages, file contents and identifying details from examples.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Where did the problem occur?
+      options:
+        - MCP server or client integration
+        - SQLite storage
+        - Memory engine
+        - Web console
+        - CLI
+        - Setup or deployment
+        - Documentation
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Version or commit
+      description: Use git rev-parse --short HEAD for a source checkout. Enter unknown if unavailable.
+      placeholder: "Commit SHA"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS, setup method and relevant runtime or database versions. Omit credentials and connection strings.
+      placeholder: "macOS arm64, built from source, Go 1.25"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a minimal example. For memory problems, include the order of tool calls, confirmations and review decisions.
+      placeholder: |
+        1. Create a test project.
+        2. Record a fictional decision.
+        3. Start another conversation and ask about the decision.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include a sanitized error code or short excerpt if helpful. Never paste a full debug trace or an environment file.
+    validations:
+      required: true

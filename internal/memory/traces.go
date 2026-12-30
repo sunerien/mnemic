@@ -1,0 +1,117 @@
+package memory
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sunerien/mnemic/internal/retrieval"
+)
+
+// Stored instants are UTC RFC3339Nano. Remove the final Z before comparing so
+// an exact second sorts before the same second plus one nanosecond. SQLite's
+// built-in datetime functions would round submillisecond boundaries.
+func cutoff(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return strings.TrimSuffix(t.UTC().Format(time.RFC3339Nano), "Z")
+}
+
+const eligible = ` AND (?='' OR EXISTS (SELECT 1 FROM observations clock
+ WHERE clock.evidence_id=m.evidence_id AND clock.record_id=m.id AND rtrim(clock.valid_at,'Z')<=?)) `
+
+type RetrievalSettings struct {
+	Weights     map[string]float64   `json:"weights,omitempty"`
+	Vector      bool                 `json:"vector"`
+	Rerank      bool                 `json:"rerank"`
+	Replay      bool                 `json:"replay"`
+	Authority   bool                 `json:"authority"`
+	Reinforce   bool                 `json:"reinforce"`
+	Decay       bool                 `json:"decay"`
+	MinSalience float64              `json:"min_salience,omitempty"`
+	HalfLives   *retrieval.HalfLives `json:"half_lives,omitempty"`
+	Budget      *int                 `json:"budget,omitempty"`
+	EligibleAt  *time.Time           `json:"eligible_at,omitempty"`
+	ValidAt     *time.Time           `json:"valid_at,omitempty"`
+	KnownAt     *time.Time           `json:"known_at,omitempty"`
+}
+
+type Hit struct {
+	retrieval.Match
+	Anchor     string `json:"anchor_evidence_id"`
+	EvidenceID string `json:"evidence_id"`
+}
+
+type Trace struct {
+	ID         string            `json:"id"`
+	At         string            `json:"at"`
+	Settings   RetrievalSettings `json:"settings"`
+	Candidates int               `json:"candidates"`
+	Abstained  bool              `json:"abstained"`
+	Hits       []Hit             `json:"hits"`
+	Tokens     *int              `json:"token_count,omitempty"`
+}
+
+func point(v time.Time) *time.Time {
+	if v.IsZero() {
+		return nil
+	}
+	return &v
+}
+
+func writeTrace(tx *sql.Tx, o SearchOptions, count int, anchors map[string]string, r *SearchResult) error {
+	s := RetrievalSettings{
+		Weights: o.Weights, Vector: o.Models.HasEmbedding() && (o.Weights == nil || o.Weights["vector"] > 0),
+		Rerank: o.Models.HasRanking(), Replay: o.Replay, Authority: !o.Window.WithoutAuthority, Reinforce: o.Reinforce,
+		Decay: o.Decay, MinSalience: o.MinSalience, Budget: o.Budget, EligibleAt: point(o.EligibleAt),
+		ValidAt: point(o.Window.ValidAt), KnownAt: point(o.Window.KnownAt),
+	}
+	if o.Decay {
+		v := o.HalfLives
+		if !v.Valid() {
+			v = retrieval.HalfLives{Decision: 90, Preference: 30, Progress: 7}
+		}
+		s.HalfLives = &v
+	}
+	t := Trace{ID: uuid.NewString(), At: now(), Settings: s, Candidates: count, Abstained: r.Abstained, Hits: []Hit{}, Tokens: r.Tokens}
+	for i, m := range r.Memories {
+		t.Hits = append(t.Hits, Hit{Match: r.Ranking[i], Anchor: anchors[m.ID], EvidenceID: m.EvidenceID})
+	}
+	data, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO recall_trace(id,at,snapshot) VALUES(?,?,?)", t.ID, t.At, string(data)); err != nil {
+		return err
+	}
+	r.TraceID = t.ID
+	return nil
+}
+
+func (s *Store) Traces(ctx context.Context, f Filter) ([]Trace, error) {
+	if !f.valid() || f.Deleted || f.Q != "" {
+		return nil, ErrInvalid
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,at,snapshot FROM recall_trace ORDER BY seq DESC LIMIT ? OFFSET ?`, f.Limit, f.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	traces := []Trace{}
+	for rows.Next() {
+		var id, at, raw string
+		var t Trace
+		if err = rows.Scan(&id, &at, &raw); err != nil {
+			return nil, err
+		}
+		if !ValidID(id) || len(raw) > 64<<10 || json.Unmarshal([]byte(raw), &t) != nil || t.At != at || t.ID != id || len(t.Hits) > 5 || t.Abstained != (len(t.Hits) == 0) {
+			return nil, ErrUnsafe
+		}
+		traces = append(traces, t)
+	}
+	return traces, rows.Err()
+}

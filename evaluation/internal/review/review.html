@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-HASH'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>LongMemEval · 答案盲审</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f8fb;color:#1c2b44;font:16px/1.65 system-ui,sans-serif}
+main{max-width:1060px;padding:32px 22px;margin:auto}
+header,nav,footer,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{margin:0;font-size:25px}h2{font-size:19px}h3{margin:0;font-size:16px}
+#count{margin-left:auto;font-variant-numeric:tabular-nums}
+nav{margin:20px 0;gap:6px;max-height:146px;overflow:auto;padding:3px}
+section,article{background:white;padding:21px;border-radius:14px;border:1px solid #d8e0eb}
+p{margin:12px 0;color:#445979}
+#answer{color:#11685d;margin-bottom:0}
+article{display:flex;flex-direction:column}
+p[dir],h2{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+h2{margin:0 0 12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
+button{font:inherit;font-size:14px;cursor:pointer;color:inherit;border:1px solid #b4c6df;background:white;padding:8px 14px;border-radius:8px}
+button:hover:enabled{border-color:#214db4}button:disabled{opacity:.5;cursor:default}
+nav button{padding:3px 6px;min-width:30px}nav [aria-current=true]{outline:2px solid #2c57c5;outline-offset:1px}
+.row{margin-top:auto;padding-top:10px}.row button{flex:1}
+button[aria-pressed=true],.done{background:#d7f3eb;color:#08584d;border-color:#34967d}
+button.err[aria-pressed=true]{background:#fce7e7;color:#872525;border-color:#c57070}
+footer{margin-top:22px}#next{margin-left:auto}
+#export,#next{background:#234fc0;color:white;border-color:transparent}
+small{color:#556782}#status{color:#19489f}
+</style>
+</head>
+<body>
+<main>
+<header><h1>答案盲审</h1><span id="count"></span></header>
+<nav aria-label="选题"></nav>
+<section><h2 id="question" dir="auto"></h2><h3>参考答案</h3><p id="answer" dir="auto"></p></section>
+<p>对照题目和参考答案，分别判断 A、B。两份回答可以都对或都错。表述不同但意思一致可以判对，漏掉必要信息或含有实质矛盾应判错。拿不准可以先跳过。</p>
+<div class="grid">
+<article><h3>回答 A</h3><p id="a" dir="auto"></p><div class="row" role="group" aria-label="回答 A"><button>正确</button><button class="err">错误</button></div></article>
+<article><h3>回答 B</h3><p id="b" dir="auto"></p><div class="row" role="group" aria-label="回答 B"><button>正确</button><button class="err">错误</button></div></article>
+</div>
+<footer><button id="previous">上一题</button><button id="incomplete">跳到未完成题</button><button id="next">下一题</button></footer>
+<footer><button id="save">保存进度</button><button id="load">导入进度</button><input id="file" type="file" accept=".json" hidden><button id="export">导出结果</button></footer>
+<p id="status" role="status"></p>
+<small>离线填写。刷新和关闭页面前请保存进度。导出的文件包含题目、回答和判断，请妥善保管。</small>
+<noscript>请启用 JavaScript 以在本地显示题目。</noscript>
+</main>
+<template id="sheet">WORKSHEET</template>
+<script>SCRIPT</script>
+</body>
+</html>

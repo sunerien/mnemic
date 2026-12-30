@@ -1,0 +1,56 @@
+* { box-sizing: border-box }
+body { margin:0; color:#172744; background:#f5f8fe; font:16px/1.6 system-ui,sans-serif }
+header { background:white; border-bottom:1px solid #dbe4f2 }
+header div, main { margin:auto; width:min(880px,92%) }
+header div, nav, form, footer { display:flex; align-items:center; gap:12px }
+[hidden] { display:none }
+header div { height:72px; color:#2259ca }
+strong { font-size:20px }
+#project { color:#475d7c; font:14px monospace; overflow:hidden; text-overflow:ellipsis }
+header small { margin-left:auto; white-space:nowrap }
+main { padding:24px 0 60px }
+h1 { font-size:30px; letter-spacing:-.04em }
+nav { border-bottom:1px solid #d7e2f4; margin-bottom:24px; gap:4px }
+button, input { border-radius:9px; font:inherit; color:inherit; background:#fff; border:1px solid #c9d6ed; padding:8px 16px }
+button { cursor:pointer; font-weight:550 }
+button:hover { background:#e8efff }
+button:disabled { opacity:.55; cursor:default }
+nav button { background:transparent; color:#425a7b; border:0; border-bottom:3px solid transparent; border-radius:5px 5px 0 0 }
+[aria-pressed="true"] { color:#194ec9; border-color:#275fe6 }
+input { flex:1; min-width:0 }
+form button { background:#2159d2; color:#fff; padding-inline:25px; border-color:#2159d2 }
+form button:hover { background:#1845aa }
+article { padding:22px 24px; margin:16px 0; background:white; border-radius:14px; border:1px solid #dce5f2; overflow-wrap:anywhere; box-shadow:0 2px 5px #1e4a9606 }
+h2 { margin:0 0 12px; color:#194ebc; font-size:16px }
+p { white-space:pre-wrap; unicode-bidi:plaintext; margin:8px 0 14px }
+code, small, #status { font-size:13px; color:#506480 }
+code { display:block; margin-bottom:14px }
+summary { cursor:pointer; font-size:14px; color:#2055b6 }
+.versions { border-left:2px solid #c5d8ff; margin:16px 0 0 5px; padding-left:18px }
+#status { margin-top:20px }
+footer { justify-content:space-between }
+:focus-visible { outline:3px solid #2259ca; outline-offset:2px }
+h3 { font-size:15px; line-height:1.5; margin:0 }
+code + h3 { border-top:1px solid #e0e8f5; padding-top:16px }
+details + details { border-top:1px solid #e0e8f5; margin-top:10px; padding-top:10px }
+details button { font-size:14px; color:#194ebc }
+details ol { padding:0; margin:16px 0 0 6px; list-style:none }
+details li { border-left:2px solid #c5d8ff; padding:0 0 16px 20px; position:relative }
+details li:last-child { border-color:transparent }
+details li::before { content:""; position:absolute; left:-6px; top:6px; width:8px; height:8px; background:#fff; border:2px solid #386cda; border-radius:50% }
+details li:first-child::before { background:#386cda }
+details code, article > code:last-child { margin-bottom:0 }
+.times { display:flex; gap:2px 24px; flex-wrap:wrap; margin-bottom:4px; color:#506480; font-size:13px; font-variant-numeric:tabular-nums }
+.times time:first-child { color:#1f569f }
+@media (max-width:520px) {
+  header div { height:60px; gap:8px }
+  main { padding-top:12px }
+  h1 { font-size:24px }
+  nav { gap:0; justify-content:space-between; margin-bottom:16px }
+  nav button { font-size:14px; padding:10px 3px; flex:auto }
+  article { padding:16px }
+  form { gap:8px }
+  form button { padding-inline:16px }
+  code { font-size:12px }
+  details li { padding-left:14px }
+}
