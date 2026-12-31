@@ -343,21 +343,34 @@ codex mcp add mnemic -- "$PWD/bin/mnemic" serve --workspace
 3. 移动整个项目后，检查来源和 `.mnemic/config.json`，在新目录执行 `"$M" register --workspace --id UUID --confirm`。旧副本仍在时拒绝重复登记。要改用副本，先用 `"$M" forget --id UUID --confirm` 撤销旧登记，文件保持不变。切勿信任从陌生仓库取得的数据库。
 4. 回滚时停止进程，另存当前目录，撤销登记。使用迁移预览中的旧库名替换 `OLD_NAME`，通过 `"$M" list --project OLD_NAME` 访问原库，或用 `MNEMIC_HOME="/备份目录" "$M" list --project OLD_NAME` 打开备份。回滚不会合并迁移后的变更。
 
-### 可选的每次提问自动检索
+### 在 Codex 中按需提示项目决定
 
-需要在智能体调用工具前主动检索时，将下面的配置加入 `~/.codex/config.toml`。仅搭配工作区模式使用。把命令中的路径换成上面同一个可信可执行文件的绝对路径。
+要在一个受信工作区启用提示，把已有 MCP 服务的参数改成 `["serve", "--workspace", "--task-hints"]`，不要固定服务的工作目录。如果自定义了 `MNEMIC_HOME`，先导出该变量，在 MCP 服务配置里添加 `env_vars = ["MNEMIC_HOME"]`，再启动 Codex。
+
+将以下[钩子](https://developers.openai.com/codex/hooks/)加入项目私有的 `.codex/config.toml`，把示例路径替换为可信可执行文件的绝对路径。Mnemic 只需配置一个 `UserPromptSubmit` 处理器。重启 Codex，在 `/hooks` 中逐项核对后再信任。
 
 ```toml
-[[hooks.UserPromptSubmit]]
-[[hooks.UserPromptSubmit.hooks]]
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
 type = "command"
 command = '"/absolute/path/to/mnemic/bin/mnemic" codex-hook --workspace'
 timeout = 5
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "mcp_tool"
+server = "mnemic"
+tool = "task_hints"
+input = { session_id = "${session_id}", cwd = "${cwd}", prompt = "${prompt}" }
+timeout = 5
 ```
 
-重启 Codex，在 `/hooks` 中检查并信任这条[钩子](https://developers.openai.com/codex/hooks/)。用户级配置会接收每次提交的提问，包括其他工作区。若只想在指定项目启用，请使用该受信项目的 `.codex/config.toml`。移除相应配置即可停用。
+- **启动会话**　命令钩子检查工作区登记信息，返回固定指引，不读取对话文件。客户端不支持 `SessionStart` 时可省略这一段。MCP 连接就绪后，提问钩子可以独立工作。
+- **首次相关提问**　保存一条包含“数据库”的决定，再问“我们选了什么数据库？”客户端把提问、工作目录和会话 UUID 发给本机工具。工具核对目录与服务启动目录一致后，检索去除首尾空白后的前 1,000 个字符，最多使用 32 个不同词项。检索会过滤部分常见问句用词和单字，可能漏掉同义表达。完整 JSON 参数上限为 64 KiB。
+- **核实证据**　钩子最多提示三组当前生效的 `id` 和 `evidence_id`。智能体可以把两者一同传给 `get_memory`。记忆已失效或证据已变更时返回 `NOT_FOUND`。没有新匹配时返回 `{}`。每个服务进程只在内存中保留最近 128 组会话和证据 ID。证据更新、新会话、缓存淘汰或进程重启后可能再次提示。
+- **隐私与停用**　Mnemic 不保存提问。钩子不调用模型，也不会把记忆正文写入提示。客户端决定如何记录日志、是否获取正文以及哪些内容交给模型。移除这两段配置和 `--task-hints` 后重启即可停用，普通 MCP 接入无需钩子。
 
-钩子仅在本地检索提问开头的 1,000 个字符，最多查询 32 个不同词项。它不保存提问、不读取对话文件，也不调用模型。返回给 Codex 的提示只有固定指引和最多五个生效记忆 ID，正文由智能体用 `get_memory` 按需读取。未建库或未命中时只返回固定指引。钩子事件上限为 256 KiB。客户端和模型仍会按各自配置处理你的提问及工具结果。
+**仅支持命令钩子时**　可以在 `UserPromptSubmit` 中复用上方的启动命令，替换 MCP 处理器。这个无状态命令接受最多 256 KiB 的事件，每次返回固定指引和最多五个生效记忆 ID，不跨轮去重，也不校验证据版本。
 
 ### 固定使用一个项目
 
@@ -404,7 +417,7 @@ printf '%s' 'Build the frontend with Vite.' | ./bin/mnemic extract --project res
 ./bin/mnemic recall --project research --query frontend --hybrid --models --token-budget 512
 ```
 
-MCP 可使用 `serve --extract` 增加第七个工具，传入 `text` 和 `confirm: true`。使用 `serve --hybrid --models` 开启模型辅助检索。每次提取只处理一段批准的文本，最多写入一条智能体推断，不会后台读取聊天。启用模型前请阅读[数据边界](SECURITY.md)。
+MCP 可使用 `serve --extract` 增加额外的工具，传入 `text` 和 `confirm: true`。使用 `serve --hybrid --models` 开启模型辅助检索。每次提取只处理一段批准的文本，最多写入一条智能体推断，不会后台读取聊天。启用模型前请阅读[数据边界](SECURITY.md)。
 
 ### 持久化语义检索
 

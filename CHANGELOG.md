@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Task hints
+
+- Add opt-in Codex startup guidance and workspace-scoped `serve --task-hints`. Prompt matches carry current evidence IDs for verification with `get_memory`. Standard MCP tools and the command-only prompt hook keep their defaults.
+
 ### Project-local workspaces
 
 - Require explicit initialization or migration for workspace mode. Keep named stores unchanged.

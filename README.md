@@ -343,21 +343,34 @@ The project contains plaintext memory in `.mnemic/memory.db` and its UUID and op
 3. After moving the whole project, verify its provenance and `.mnemic/config.json`. Run `"$M" register --workspace --id UUID --confirm` in the new root. A second copy is rejected while the original exists. To switch to the copy, first run `"$M" forget --id UUID --confirm` to remove only the old registration. Never trust a database from an unfamiliar checkout.
 4. To roll back, stop the processes, save the current directory separately and forget the registration. Substitute the legacy name from the preview for `OLD_NAME`. Use `"$M" list --project OLD_NAME` to access the original or `MNEMIC_HOME="/path/to/backup" "$M" list --project OLD_NAME` to open the snapshot. Later edits are separate and do not merge back.
 
-### Optional lookup on each prompt
+### Optional task hints in Codex
 
-To search before the agent calls tools, add the following to `~/.codex/config.toml` in workspace mode only. Substitute the absolute path to the same trusted executable.
+For a single trusted workspace, add `--task-hints` to the existing server arguments so they read `["serve", "--workspace", "--task-hints"]`. Leave the server working directory unset. If you override `MNEMIC_HOME`, pass the same location to the server with `env_vars = ["MNEMIC_HOME"]` and export it before starting Codex.
+
+In the project's private `.codex/config.toml`, add these [hooks](https://developers.openai.com/codex/hooks/). Replace the example path with the trusted executable. Use only one `UserPromptSubmit` handler for Mnemic. Restart Codex and review both definitions in `/hooks` before trusting them.
 
 ```toml
-[[hooks.UserPromptSubmit]]
-[[hooks.UserPromptSubmit.hooks]]
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
 type = "command"
 command = '"/absolute/path/to/mnemic/bin/mnemic" codex-hook --workspace'
 timeout = 5
+
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "mcp_tool"
+server = "mnemic"
+tool = "task_hints"
+input = { session_id = "${session_id}", cwd = "${cwd}", prompt = "${prompt}" }
+timeout = 5
 ```
 
-Restart Codex and review and trust this [hook](https://developers.openai.com/codex/hooks/) in `/hooks`. A user-level hook receives every submitted prompt, including those from other workspaces. For a single trusted project, use its `.codex/config.toml` instead. Remove the hook block to disable it.
+- **Startup.** The command checks workspace registration and returns fixed guidance. It reads no transcript. If the host lacks `SessionStart`, omit that block. The prompt hook works independently once MCP is connected.
+- **First relevant prompt.** Ask “Which store did we choose?” after saving a decision containing `store`. The host sends the prompt, working directory and session UUID to the local tool. It checks the directory against the server's startup directory and searches the first 1,000 trimmed characters using up to 32 distinct terms. Common question words and single characters are filtered. Matches are lexical and can miss synonyms. The full JSON arguments must fit in 64 KiB.
+- **Verification.** The hook suggests up to three active `id` and `evidence_id` pairs. The agent can pass both to `get_memory`, which returns `NOT_FOUND` if the memory is no longer active or the evidence changed. No new match returns `{}`. Each server remembers only the last 128 session and evidence ID pairs in RAM. A new revision, session, eviction or server restart can make a hint appear again.
+- **Privacy and removal.** Mnemic never saves prompts, calls a model from the hook or puts stored text in hook output. The host controls logging, whether to fetch the text and what reaches its model. To disable, remove the two blocks and `--task-hints`, then restart. Ordinary MCP use needs neither hook.
 
-The hook searches locally using the first 1,000 characters of the trimmed prompt, up to 32 distinct terms. It never stores the prompt, reads transcripts or calls a model. Codex receives fixed guidance and up to five active IDs. The agent can read the corresponding text with `get_memory`. Missing stores and empty results yield guidance alone. Events are limited to 256 KiB. Your host and model still process prompts and tool results according to their own settings.
+**Command-only alternative.** For hosts without `mcp_tool`, reuse the startup command under `UserPromptSubmit` instead of the MCP handler. This stateless command accepts events up to 256 KiB. It returns fixed guidance and up to five active memory IDs on each submission without deduplication or evidence pinning.
 
 ### Bind to one named project
 
@@ -404,7 +417,7 @@ printf '%s' 'Build the frontend with Vite.' | ./bin/mnemic extract --project res
 ./bin/mnemic recall --project research --query frontend --hybrid --models --token-budget 512
 ```
 
-MCP hosts can opt into `serve --extract` for a seventh tool (`text` and `confirm: true`) or `serve --hybrid --models` for model-assisted search. Extraction handles one approved passage and can store at most one agent inference. No background ingestion runs. Review [the data boundary](SECURITY.md) before enabling model access.
+MCP hosts can opt into `serve --extract` for an additional tool (`text` and `confirm: true`) or `serve --hybrid --models` for model-assisted search. Extraction handles one approved passage and can store at most one agent inference. No background ingestion runs. Review [the data boundary](SECURITY.md) before enabling model access.
 
 ### Persistent semantic search
 
