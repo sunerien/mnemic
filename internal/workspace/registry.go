@@ -23,9 +23,10 @@ type Project struct {
 
 type binding struct {
 	Project
-	RootKey string `json:"root_key"`
-	DirKey  string `json:"dir_key"`
-	DBKey   string `json:"db_key"`
+	RootKey     string      `json:"root_key"`
+	DirKey      string      `json:"dir_key"`
+	DBKey       string      `json:"db_key"`
+	Permissions permissions `json:"permissions,omitzero"`
 }
 
 func inspect(path string, dir bool) (string, error) {
@@ -102,6 +103,20 @@ func Projects(home string) ([]Project, error) {
 // Serialize local enrollment and publish the registry with one rename.
 // Readers see either snapshot and never need write access.
 func update(home string, fn func([]binding) ([]binding, error)) error {
+	return withHomeLock(home, func() error {
+		rows, err := registry(home)
+		if err != nil {
+			return err
+		}
+		rows, err = fn(rows)
+		if err != nil {
+			return err
+		}
+		return writeSettings(home, "projects.json", rows)
+	})
+}
+
+func withHomeLock(home string, fn func() error) error {
 	if !filepath.IsAbs(home) {
 		return memory.ErrInvalid
 	}
@@ -119,15 +134,11 @@ func update(home string, fn func([]binding) ([]binding, error)) error {
 	if err = lock(dir); err != nil {
 		return err
 	}
-	rows, err := registry(home)
-	if err != nil {
-		return err
-	}
-	rows, err = fn(rows)
-	if err != nil {
-		return err
-	}
-	data, err := json.Marshal(rows)
+	return fn()
+}
+
+func writeSettings(home, name string, v any) error {
+	data, err := json.Marshal(v)
 	if err != nil || len(data) > registryLimit {
 		return memory.ErrInvalid
 	}
@@ -143,7 +154,7 @@ func update(home string, fn func([]binding) ([]binding, error)) error {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(home, "projects.json"))
+	return os.Rename(f.Name(), filepath.Join(home, name))
 }
 
 func Forget(home, id string) error {

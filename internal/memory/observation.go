@@ -14,6 +14,7 @@ import (
 )
 
 type Candidate struct {
+	reviewOnly bool // set exclusively by the locally authorized draft path
 	admission.Input
 	Subject  string    `json:"subject,omitempty"`
 	Entities []string  `json:"entities,omitempty"`
@@ -122,6 +123,9 @@ func (s *Store) ingest(tx *sql.Tx, c Candidate, source string, explicit bool) (R
 			d.Decision = "PENDING"
 		}
 	} else if s.controls.DisableGate {
+		if c.reviewOnly {
+			return empty, ErrConflict
+		}
 		if err := admission.Validate(c.Input); err != nil {
 			return empty, ErrInvalid
 		}
@@ -132,6 +136,12 @@ func (s *Store) ingest(tx *sql.Tx, c Candidate, source string, explicit bool) (R
 		}
 		d.Gate = &score
 		d.Decision = score.Action
+		if c.reviewOnly {
+			if d.Decision != "PENDING" {
+				return empty, ErrConflict
+			}
+			score.ReviewOnly = true
+		}
 		// Substring containment also matches negations. An inferred or lower
 		// authority extension must not silently replace a confirmed fact.
 		if !fresh && d.Decision == "WRITE" && relation.Action == "extend" {

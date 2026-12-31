@@ -33,7 +33,7 @@ type SuggestionAnchor struct {
 // Accept a small, explicit grammar. Do not summarize a conversation, infer
 // intent from arbitrary prose, or treat containment as evidence of agreement.
 var (
-	tentative         = regexp.MustCompile(`(?i)\b(who|what|which|where|when|why|how|can|could|does|did|is it|are we|may|might|maybe|perhaps|probably|possibly|plan|planning|planned|will|would|should|consider|considering|propose|tentative|temporar\w*|currently|today|yesterday|tomorrow|for a test|exit code|for now|if|try|trying|test output|failed|error|or|and|unless)\b|可能|打算|考虑|计划|暂时|临时|也许|是否|什么|怎么|为何|哪里|哪个|吗|建议|试试|或者|如果|日志|报错`)
+	tentative         = regexp.MustCompile(`(?i)\b(who|what|which|where|when|why|how|can|could|does|did|is it|are we|may|might|maybe|perhaps|probably|possibly|plan|planning|planned|will|would|should|consider|considering|propose|tentative|temporar\w*|currently|today|yesterday|tomorrow|for a test|exit code|for now|if|try|trying|test output|failed|error|or|and|unless|vs|versus|then|either|but)\b|可能|打算|考虑|计划|暂时|临时|也许|是否|什么|怎么|为何|哪里|哪个|吗|建议|试试|或者|如果|日志|报错`)
 	sensitiveDecision = regexp.MustCompile(`(?i)\b(password|passphrase|passwd|pwd|secret|credential|credentials|token|bearer|api[-_ ]?key|private[-_ ]?key)\b|密钥|令牌|密码|[[:alnum:]_/-]{40,}`)
 	decisionForms     = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)^we (?:switched|moved|migrated) (.+?) (?:from .+? )?to .+$`),
@@ -83,6 +83,17 @@ func suggestionCandidate(text, key, event string) (Candidate, error) {
 // Suggest leaves no draft, evidence, receipt or audit row behind. The client
 // carries the comparison token; it never substitutes for per-write approval.
 func (s *Store) Suggest(ctx context.Context, text, key, event string) (Suggestion, error) {
+	return s.suggest(ctx, text, key, event, "")
+}
+
+func (s *Store) PreviewDraft(ctx context.Context, text, key, event, epoch string) (Suggestion, error) {
+	if !ValidID(epoch) {
+		return Suggestion{}, ErrInvalid
+	}
+	return s.suggest(ctx, text, key, event, epoch)
+}
+
+func (s *Store) suggest(ctx context.Context, text, key, event, epoch string) (Suggestion, error) {
 	c, err := suggestionCandidate(text, key, event)
 	if err != nil {
 		return Suggestion{}, err
@@ -95,16 +106,26 @@ func (s *Store) Suggest(ctx context.Context, text, key, event string) (Suggestio
 	}
 	var out Suggestion
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
-		p, _, err := s.preview(tx, c)
+		p, _, err := s.preview(tx, &c, epoch)
 		out = p
 		return err
 	})
 	return out, err
 }
 
-func (s *Store) preview(tx *sql.Tx, c Candidate) (Suggestion, *Receipt, error) {
-	const source = "USER_EXPLICIT"
-	hash, saved, err := s.eventReceipt(tx, c, source, true)
+func (s *Store) preview(tx *sql.Tx, c *Candidate, epoch string) (Suggestion, *Receipt, error) {
+	source := "USER_EXPLICIT"
+	if epoch != "" {
+		if proposedKey(c.Value) != c.Key {
+			return Suggestion{}, nil, ErrInvalid
+		}
+		// Assign conservative trust and never accept the caller's intent or scores.
+		// Keep the confidence below the consolidation threshold on older readers too.
+		source = "AGENT_INFERENCE"
+		c.reviewOnly = true
+		c.Kind, c.Importance, c.Confidence = "decision", .5, .3
+	}
+	hash, saved, err := s.eventReceipt(tx, *c, source, !c.reviewOnly)
 	if err != nil {
 		return Suggestion{}, nil, err
 	}
@@ -131,7 +152,21 @@ func (s *Store) preview(tx *sql.Tx, c Candidate) (Suggestion, *Receipt, error) {
 		p.Action = "conflict"
 		p.Current = &current
 	}
-	payload, err := json.Marshal([]any{s.ID, hash, p.Action, current})
+	fields := []any{s.ID, hash, p.Action, current}
+	if c.reviewOnly {
+		var exists bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM proposals WHERE topic=? AND body=?
+ UNION ALL SELECT 1 FROM pending p JOIN evidence e ON p.id=e.id JOIN records r ON r.id=p.record_id
+ WHERE p.state='pending' AND r.topic=? AND e.body=? AND r.revision=p.base_revision)`, c.Key, c.Value, c.Key, c.Value).Scan(&exists)
+		if err != nil {
+			return Suggestion{}, nil, err
+		}
+		if exists {
+			return Suggestion{Action: "duplicate", EventID: c.EventID}, nil, nil
+		}
+		fields = append(fields, epoch)
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return Suggestion{}, nil, err
 	}
@@ -144,6 +179,18 @@ func (s *Store) ApplySuggestion(ctx context.Context, p Suggestion, confirm bool)
 	if !confirm {
 		return Receipt{}, s.Deny(ctx, "retain")
 	}
+	return s.applyPreview(ctx, p, "")
+}
+
+// QueueDraft is only called while the operator's draft grant is locked.
+func (s *Store) QueueDraft(ctx context.Context, p Suggestion, epoch string) (Receipt, error) {
+	if !ValidID(epoch) {
+		return Receipt{}, ErrInvalid
+	}
+	return s.applyPreview(ctx, p, epoch)
+}
+
+func (s *Store) applyPreview(ctx context.Context, p Suggestion, epoch string) (Receipt, error) {
 	if p.EventID == "" || len(p.PreviewID) != 64 || p.Key == "" {
 		return Receipt{}, ErrInvalid
 	}
@@ -153,7 +200,7 @@ func (s *Store) ApplySuggestion(ctx context.Context, p Suggestion, confirm bool)
 	}
 	var out Receipt
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
-		live, saved, err := s.preview(tx, c)
+		live, saved, err := s.preview(tx, &c, epoch)
 		if err != nil {
 			return err
 		}
@@ -161,10 +208,10 @@ func (s *Store) ApplySuggestion(ctx context.Context, p Suggestion, confirm bool)
 			out = *saved
 			return nil
 		}
-		if live.PreviewID != p.PreviewID {
+		if live.PreviewID != p.PreviewID || c.reviewOnly && live.Action == "corroborate" {
 			return ErrConflict
 		}
-		out, err = s.deliver(tx, c, live.Source, true)
+		out, err = s.deliver(tx, c, live.Source, !c.reviewOnly)
 		return err
 	})
 	if err != nil {

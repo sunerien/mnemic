@@ -83,7 +83,7 @@ func sweep(tx *sql.Tx, at time.Time, out *Consolidation) error {
 		}
 		a.expired = at.After(received.Add(proposalTTL))
 		if !a.expired {
-			if !same || a.Intent == "" || a.record == "" {
+			if a.Score.ReviewOnly || !same || a.Intent == "" || a.record == "" {
 				continue
 			}
 			witness, err := time.Parse(time.RFC3339Nano, recorded)
