@@ -36,6 +36,8 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
   codex-hook --workspace   Check a Codex SessionStart or UserPromptSubmit event on stdin
   web --manage --root /absolute/workspace [--root ...] --confirm [--open]
              Manage only these folders for 15 minutes. Keep the URL private.
+             [--backup-to NEW_DIR] [--import-from FILE --source-project UUID]
+             Use absolute paths outside the workspaces. Confirm each transfer in the console.
   web --all [--open]    Browse all locally registered workspaces
   web        [--open]   Print a private viewer URL and optionally open it in a browser
   capture    Show this project's effective capture mode. Change with --mode MODE --confirm
@@ -138,7 +140,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var project, id, key, query, sourceProject, destination, display, mode string
 	var confirm, accept, reject, markdown, openBrowser, workspace, all, taskHints bool
 	var roots []string
-	var manage bool
+	var manage, hasTransfer bool
+	var transfer ws.TransferOptions
 	var revision, depth int
 	var evidence string
 	f := memory.Filter{Limit: 20}
@@ -161,6 +164,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		write()
 	case "web":
 		write()
+		fs.StringVar(&transfer.BackupTo, "backup-to", "", "new backup directory")
+		fs.StringVar(&transfer.ImportFrom, "import-from", "", "private v1 JSONL file")
+		fs.StringVar(&transfer.SourceID, "source-project", "", "project UUID within the export")
 		fs.BoolVar(&manage, "manage", false, "authorize local management")
 		fs.Func("root", "approved absolute workspace directory", func(s string) error { roots = append(roots, s); return nil })
 		fs.BoolVar(&all, "all", false, "show registered projects")
@@ -224,30 +230,36 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return memory.ErrInvalid
 	}
 	selectors := 0
-	invalidMode := false
+	emptyOption := false
 	fs.Visit(func(f *flag.Flag) {
+		if cmd == "web" && (f.Name == "import-from" || f.Name == "backup-to" || f.Name == "source-project") {
+			hasTransfer = true
+			if f.Value.String() == "" {
+				emptyOption = true
+			}
+		}
 		if f.Name == "mode" && mode == "" {
-			invalidMode = true
+			emptyOption = true
 		}
 		if f.Name == "workspace" || f.Name == "project" {
 			selectors++
 		}
 	})
-	if invalidMode {
+	if emptyOption {
 		return memory.ErrInvalid
 	}
 	path, err := home()
 	if err != nil {
 		return err
 	}
-	if cmd == "web" && (manage || len(roots) > 0 || confirm) {
+	if cmd == "web" && (manage || len(roots) > 0 || confirm || hasTransfer) {
 		if !manage || len(roots) == 0 || selectors != 0 || all {
 			return memory.ErrInvalid
 		}
 		if !confirm {
 			return memory.ErrConfirm
 		}
-		return console.ServeManagement(ctx, path, roots, out, openBrowser)
+		return console.ServeManagement(ctx, path, roots, transfer, out, openBrowser)
 	}
 	if all {
 		if selectors != 0 {

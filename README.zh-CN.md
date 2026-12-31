@@ -361,6 +361,31 @@ codex mcp add mnemic -- "$PWD/bin/mnemic" serve --workspace
 
 如果原版本已变更、首次提案对应的主题已有记录，或带评分的提案已超过七天清理期限，控制台不允许采纳。发生冲突时请重新核对。终端沿用原有人工审核规则，直到执行整理移除已过期项。未评分的直接冲突不会自动过期。查看链接只能对照内容。
 
+**工作区备份与旧版导入**
+
+按需在终端授权以下任一操作。请使用绝对路径，父目录应可信，且位于已授权工作区和 Mnemic 配置目录之外。备份目录必须尚未创建。导入前准备一份私有文件（0600、单一硬链接、最多 16 MiB），将 `SOURCE_UUID` 替换为源项目 ID。
+
+```sh
+"$M" web --manage --root "$(pwd -P)" --confirm --open --backup-to "$HOME/atlas-snapshot"
+# 在全新的空目标工作区执行
+"$M" web --manage --root "$(pwd -P)" --confirm --open \
+  --import-from "$HOME/legacy.jsonl" --source-project SOURCE_UUID
+```
+
+- 点击「备份项目」，核对工作区 ID 和目标目录。快照包含确认时的历史版本、待审核提案和已删除记录。完成后核对校验回执并妥善保管明文副本。
+- 对旧版服务导出的 JSONL v1 文件，点击「预览旧版导入」，核对源项目、导出 ID、目标和各项数量。取消不会写入。文件变动、校验失败、主题冲突或目标已有数据时无法导入。更换文件需要重启管理会话。
+- **恢复演练**只在独立副本上进行。将 `STORE` 替换为回执文件名中 `project-` 和 `.db` 之间的部分。备份前选取一条记录，记下原记忆 ID、版本历史与待审核列表。执行下列命令，对照证据 ID、历史版本和提案 ID。保留原工作区和备份。
+
+```sh
+REHEARSAL=$(mktemp -d)
+cp "$HOME/atlas-snapshot/project-STORE.db" "$REHEARSAL/"
+MNEMIC_HOME="$REHEARSAL" "$M" list --project STORE
+MNEMIC_HOME="$REHEARSAL" "$M" history --project STORE --id MEMORY_ID
+MNEMIC_HOME="$REHEARSAL" "$M" pending --project STORE
+```
+
+不要将 SQLite 副本覆盖到正在使用的数据库。传输中断后先检查目标状态再重试。
+
 **迁移、移动和恢复**
 
 1. 停止使用该项目的进程。在旧工作区的原路径执行 `"$M" migrate --workspace`，核实预览中的路径、旧库名和 UUID。用实际 UUID 替换下文的 `UUID`。

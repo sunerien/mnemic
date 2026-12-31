@@ -25,12 +25,14 @@ type management struct {
 	grants          []workspace.Grant
 	selected        int
 	pending         *proposal
+	transfers       workspace.Transfers
 }
 
 type proposal struct {
-	ticket string
-	until  time.Time
-	apply  func(context.Context) (workspace.Grant, error)
+	receipt *transferReceipt
+	ticket  string
+	until   time.Time
+	apply   func(context.Context) (workspace.Grant, error)
 }
 
 func newManagement(home string, roots []string, now func() time.Time) (*management, error) {
@@ -51,12 +53,13 @@ func (m *management) live() bool {
 		return true
 	}
 	m.grants = nil
+	m.transfers = workspace.Transfers{}
 	m.pending = nil
 	m.selected = -1
 	return false
 }
 
-func (m *management) index(w http.ResponseWriter) {
+func (m *management) index(w http.ResponseWriter, receipt *transferReceipt) {
 	type entry struct {
 		workspace.Choice
 		Slot string `json:"slot"`
@@ -68,7 +71,8 @@ func (m *management) index(w http.ResponseWriter) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"projects": items, "management": map[string]any{
+	json.NewEncoder(w).Encode(map[string]any{"projects": items, "transfer": receipt, "management": map[string]any{
+		"backup": m.transfers.CanBackup(), "import": m.transfers.CanImport(),
 		"csrf": m.csrf, "selection": m.selection, "selected": strconv.Itoa(m.selected), "remaining_ms": m.until.Sub(m.now()).Milliseconds(),
 	}})
 }
@@ -142,6 +146,7 @@ func (m *management) write(w http.ResponseWriter, r *http.Request, view string) 
 		w.WriteHeader(403)
 		return
 	}
+	var receipt *transferReceipt
 	switch view {
 	case "manage/revoke":
 		if len(f) != 0 {
@@ -189,6 +194,7 @@ func (m *management) write(w http.ResponseWriter, r *http.Request, view string) 
 			w.WriteHeader(409)
 			return
 		}
+		receipt = p.receipt
 		m.grants[m.selected] = next
 		if next.Choice().Path == "" {
 			m.selected = -1
@@ -199,11 +205,14 @@ func (m *management) write(w http.ResponseWriter, r *http.Request, view string) 
 	}
 	m.pending = nil
 	m.selection = rand.Text()
-	m.index(w)
+	m.index(w, receipt)
 }
 
 func (m *management) preview(w http.ResponseWriter, r *http.Request, f fields, g workspace.Grant) {
 	switch f["action"] {
+	case "backup", "import":
+		m.previewTransfer(w, r, f, g)
+		return
 	case "edit", "delete", "restore", "pin", "unpin", "accept", "reject":
 		m.previewMemory(w, r, f, g)
 		return

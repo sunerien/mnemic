@@ -24,7 +24,7 @@ import (
 	"github.com/sunerien/mnemic/internal/workspace"
 )
 
-//go:embed index.html app.js manage.js changes.js review.js style.css
+//go:embed index.html app.js manage.js changes.js review.js transfers.js style.css
 var assets embed.FS
 
 func Serve(ctx context.Context, db *memory.Store, out io.Writer, openBrowser bool) error {
@@ -38,9 +38,12 @@ func ServeProjects(ctx context.Context, home string, out io.Writer, openBrowser 
 	return serve(ctx, nil, home, out, openBrowser, nil)
 }
 
-func ServeManagement(ctx context.Context, home string, roots []string, out io.Writer, openBrowser bool) error {
+func ServeManagement(ctx context.Context, home string, roots []string, transfer workspace.TransferOptions, out io.Writer, openBrowser bool) error {
 	m, err := newManagement(home, roots, time.Now)
 	if err != nil {
+		return err
+	}
+	if err = m.authorizeTransfers(transfer); err != nil {
 		return err
 	}
 	return serve(ctx, nil, home, out, openBrowser, m)
@@ -54,6 +57,9 @@ func serve(ctx context.Context, db *memory.Store, home string, out io.Writer, op
 	defer l.Close()
 	host, key := l.Addr().String(), rand.Text()
 	server := &http.Server{Handler: consoleHandler(db, home, host, key, m), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	if m != nil && (m.transfers.CanBackup() || m.transfers.CanImport()) {
+		server.WriteTimeout = 70 * time.Second
+	}
 	link := fmt.Sprintf("http://%s/#%s", host, key)
 	if _, err = fmt.Fprintln(out, link); err != nil {
 		return err
@@ -114,7 +120,7 @@ func consoleHandler(single *memory.Store, home, host, key string, m *management)
 		if file == "" {
 			file = "index.html"
 		}
-		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "changes.js": "text/javascript", "review.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
+		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "changes.js": "text/javascript", "review.js": "text/javascript", "transfers.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
 			data, err := assets.ReadFile(file)
 			if err != nil {
 				w.WriteHeader(500)
@@ -152,7 +158,7 @@ func consoleHandler(single *memory.Store, home, host, key string, m *management)
 			}
 			h.Set("Content-Type", "application/json")
 			if m != nil {
-				m.index(w)
+				m.index(w, nil)
 				return
 			}
 			if single != nil {
