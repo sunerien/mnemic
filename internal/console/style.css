@@ -10,7 +10,7 @@ strong { font-size:20px }
 header small { margin-left:auto; white-space:nowrap }
 main { padding:24px 0 60px }
 h1 { font-size:30px; letter-spacing:-.04em }
-nav { border-bottom:1px solid #d7e2f4; margin-bottom:24px; gap:4px }
+nav { flex-wrap:wrap; border-bottom:1px solid #d7e2f4; margin-bottom:24px; gap:4px }
 button, input { border-radius:9px; font:inherit; color:inherit; background:#fff; border:1px solid #c9d6ed; padding:8px 16px }
 button { cursor:pointer; font-weight:550 }
 button:hover { background:#e8efff }
@@ -132,4 +132,18 @@ dialog:has(.review-pair) { width:min(92%,780px) }
 @media (max-width:920px) {
   .review-pair { grid-template-columns:minmax(0,1fr) }
   .review-pair > div { padding:12px }
+}
+.inspector { padding:18px 20px; font-size:14px }
+.inspector small { display:block; margin:6px 0 }
+.inspector p { margin:4px 0 }
+.indicators { display:grid; gap:12px; grid-template-columns:repeat(5,minmax(0,1fr)); margin:0 0 12px }
+.indicators dt { color:#506480; font-size:13px }
+.indicators dd { font-size:23px; font-weight:600; margin:0; font-variant-numeric:tabular-nums }
+.match-score { float:right; color:#1d53bf; font-size:14px; font-variant-numeric:tabular-nums; margin-left:8px }
+.breakdown { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 12px }
+.breakdown span { font-size:13px; border-radius:6px; padding:4px 8px; color:#1b4c9f; background:#edf4ff; font-variant-numeric:tabular-nums }
+@media (max-width:620px) {
+  .indicators { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .indicators dd { font-size:19px }
+  nav button { font-size:14px; padding:9px 4px }
 }

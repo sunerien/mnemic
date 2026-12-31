@@ -96,7 +96,7 @@ func (s *Store) Traces(ctx context.Context, f Filter) ([]Trace, error) {
 	if !f.valid() || f.Deleted || f.Q != "" {
 		return nil, ErrInvalid
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,at,snapshot FROM recall_trace ORDER BY seq DESC LIMIT ? OFFSET ?`, f.Limit, f.Offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,at,CASE WHEN length(CAST(snapshot AS BLOB))<=65536 THEN snapshot ELSE '' END FROM recall_trace ORDER BY seq DESC LIMIT ? OFFSET ?`, f.Limit, f.Offset)
 	if err != nil {
 		return nil, err
 	}
