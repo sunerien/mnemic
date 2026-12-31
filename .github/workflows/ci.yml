@@ -16,7 +16,7 @@ jobs:
           go-version-file: go.mod
       - run: go mod verify
       - run: go mod tidy -diff
-      - run: test -z "$(gofmt -l cmd internal evaluation)"
+      - run: test -z "$(gofmt -l cmd internal evaluation scripts/prlabels)"
       - run: go vet ./...
       - run: go run ./evaluation/benchmark --smoke > /dev/null
       - run: go test -race ./...
