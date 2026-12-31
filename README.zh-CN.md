@@ -5,7 +5,7 @@
   </picture>
 </p>
 <h1 align="center">Mnemic</h1>
-<p align="center"><strong>通过 MCP 为编程智能体提供本地项目记忆。</strong></p>
+<p align="center"><strong>本地优先的 AI 智能体长期记忆引擎。</strong></p>
 <p align="center">
   <a href="https://github.com/sunerien/mnemic/actions/workflows/ci.yml"><img src="https://github.com/sunerien/mnemic/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.25%2B-007FA4?logo=go&amp;logoColor=white" alt="Go 1.25+"></a>
@@ -15,13 +15,19 @@
 </p>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-今天你让一个智能体记住「Atlas 的时间戳统一使用 UTC」。下次换一个智能体，只要连接到同一个项目，就能查到这条决定及其证据 ID。
+[快速开始](#快速开始) · [回看决策](#回看决策) · [评测结果](#评测结果) · [接入 Codex](#接入-codex) · [本机模型](#可选的本机模型) · [数据与升级](#数据与升级)
 
-Mnemic 由 MCP 客户端在本地启动。一个可执行文件包含 SQLite、维护命令和可选的只读查看页。运行时无需独立数据库服务、Docker、Node.js、模型密钥或网络连接。由客户端决定何时调用工具，连接本身不会导入聊天记录或扫描源码。
+**Atlas 的会话存在哪里？** 一月用的是 SQLite，三月迁到了 Redis。四月，智能体又翻到一份仍写着 SQLite 的部署指南。今天开发新功能该用哪个？如果要排查二月的故障呢？
+
+Mnemic 让智能体在新会话里继续使用项目已有的决定。它保留每次变更的证据，遇到冲突时会比较来源和生效时间。查当前方案能得到 **Redis**，回到二月能查到 **SQLite**，还可以追溯四月那份指南为什么没能推翻迁移决定。
+
+一个 Go 可执行文件就能运行，每个项目的记忆保存在独立的本地 SQLite 文件中。构建完成后，下面的示例可离线运行，无需模型、API Key 或数据库服务。智能体通过 MCP 访问同一份记忆，连接时不会自动导入对话或扫描代码。
 
 ## 快速开始
 
 构建需要 Go 1.25 或更高版本，首次构建会下载 Go 依赖。已有源码时，在仓库根目录从 `go build` 那一行开始。已有可执行文件时，只需用它的实际路径执行 `init`。
+
+示例会把虚构数据写入本地**明文**数据库，请用新项目试跑。如果已有 `atlas`，请在下文统一换一个项目名。打开旧版数据库前，先看[数据与升级](#数据与升级)。
 
 ```sh
 git clone https://github.com/sunerien/mnemic.git
@@ -32,7 +38,84 @@ CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
 
 项目名以小写英文字母或数字开头，最长 64 个字符，也可以包含 `.`、`_` 和 `-`。重复执行 `init` 会重新打开原项目。其他命令遇到不存在的项目会报错，避免输错名字时新建空库。
 
-用下面的示例验证数据能在不同进程间保留。
+### 记住一条决定
+
+用固定的 `storage` 键表示会话存储方案，从标准输入传入具体值。第二条命令会在新进程中重新打开项目。
+
+```sh
+printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
+  --kind decision --source PROJECT_FILE --valid-at 2025-01-10T00:00:00Z --confirm
+./bin/mnemic recall --project atlas --query storage
+```
+
+写入回执里应有 `"route":"create"`，检索结果里应有 `"current_value":"SQLite"`。记下检索结果中第一条记忆的 `id`，稍后用它查看时间线。
+
+### 更新决定，再录入一条冲突证据
+
+二月，另一份项目文件佐证了原方案。三月，维护者明确改用 Redis。四月，再录入那份部署指南的说法。下面每条记录的来源和更新意图都由操作者指定。
+
+```sh
+printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
+  --kind decision --source PROJECT_FILE --valid-at 2025-02-15T00:00:00Z --confirm
+printf '%s' 'Redis' | ./bin/mnemic observe --project atlas --key storage \
+  --kind decision --source USER_EXPLICIT --intent UPDATE --valid-at 2025-03-20T00:00:00Z --confirm
+printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
+  --kind decision --source DOCUMENT --intent UPDATE --valid-at 2025-04-01T00:00:00Z --confirm
+```
+
+| 生效日期 | 证据 | 回执中的 `route` | 写入后的值 |
+| --- | --- | --- | --- |
+| 1 月 10 日 | 项目文件指定 SQLite | `create` | SQLite |
+| 2 月 15 日 | 另一份文件佐证原方案 | `strengthen` | SQLite |
+| 3 月 20 日 | 维护者明确改用 Redis | `supersede` | Redis |
+| 4 月 1 日 | 部署指南仍写着 SQLite | `weaken` | Redis |
+
+## 回看决策
+
+对同一个主题查两次，第一次使用全部可用证据，第二次把生效时间限定到二月。
+
+```sh
+./bin/mnemic recall --project atlas --query storage --hybrid --replay
+./bin/mnemic recall --project atlas --query storage --hybrid --replay \
+  --valid-at 2025-02-28T00:00:00Z
+```
+
+对比两次返回的 `memories[0]`。记忆的 `id` 相同，`current_value` 分别为 **Redis** 和 **SQLite**，各自的 `evidence_id` 指向支撑该答案的证据。回放不会改写当前决定。
+
+想知道为什么更新的文档没有胜出，可以把下面的 `MEMORY_ID` 换成检索结果中的 `id`。
+
+```sh
+./bin/mnemic timeline --project atlas --id MEMORY_ID
+./bin/mnemic replay --project atlas --id MEMORY_ID --without-authority
+```
+
+四月的记录显示 `weaken`，原因为 `authority`。维护者的明确更新比普通文档优先。第二条命令临时关闭来源优先级做只读对照，这时四月的记录因生效时间更晚而胜出，`selected.value` 变成 SQLite。
+
+**补录历史时，要区分两个时间。** `--valid-at` 查某个时间点已经生效的事实，`--known-at` 查系统到那时已经收到的证据。如果今天才录入上面的记录，把记录时间截止到 2025 年 2 月就一条也查不到。两个参数都使用 RFC 3339 时间，包含边界时刻。
+
+混合检索先匹配**当前生效**的记忆，再回放历史。旧值可能已经搜不到，建议用稳定的 `storage` 键查询。回放结果带证据 ID，不带版本号。每组最多回放 200 条观察，序列化后单条最多 16 KiB，总计最多 64 KiB，超限会报错。
+
+## 记忆如何演变
+
+智能体请求记住一句话时，用 `retain`。在本地录入有明确来源、意图和生效时间的证据时，用 `observe`。两条路径处理冲突的方式不同。
+
+```mermaid
+flowchart LR
+    A[retain] -->|内容冲突| B[人工审核]
+    A -->|新增或重复佐证| D[项目记忆]
+    B -->|接受| D
+    C[observe] --> G[准入判断]
+    G -->|通过| R[结合已有证据消解冲突]
+    R --> D
+    D --> H[检索当前值]
+    D --> T[查看时间线和回放]
+```
+
+来源和意图由本地操作者指定。准入策略计算重要度、可信度、新颖性、未来效用和具体程度。低可信度的候选可能被跳过或进入待审核列表。普通提及 `ASSERT` 不会推翻冲突的现有决定，`UPDATE` 和 `CORRECT` 经过权威及时间比较，只有用户来源可以撤回。首次提案在获批前没有记忆 ID。详见[评测说明](evaluation/README.md)。
+
+### 审核智能体提出的变更
+
+`retain` 每次写入一条明确的事实，最长 8192 个字符。`key` 最长 128 个字符，用来标识同一个主题，系统会去掉首尾空白并转为小写。同一主题下重复提交相同的正文会追加证据。没有主题时，按去除首尾空白后的完整正文去重。
 
 ```sh
 printf '%s' 'Atlas uses UTC for timestamps.' | ./bin/mnemic retain --project atlas --key timezone --confirm
@@ -41,37 +124,6 @@ printf '%s' 'Atlas uses UTC for timestamps.' | ./bin/mnemic retain --project atl
 ```
 
 首次写入应返回 `WRITE`，随后检索结果包含 `"abstained":false`，并在 `current_value` 中显示保存的决定。这个测试不需要智能体或模型服务。
-
-## 接入 Codex
-
-在仓库根目录执行 `echo "$PWD/bin/mnemic"`，把输出的绝对路径填到 Codex MCP 配置的 `command` 中。使用初始化时的项目名和系统账户。
-
-```toml
-[mcp_servers.mnemic]
-command = "/absolute/path/to/mnemic/bin/mnemic"
-args = ["serve", "--project", "atlas"]
-```
-
-其他支持 stdio 的客户端也可以使用相同的命令与参数。客户端按需启动 `serve`，标准输出专供 MCP 协议使用。不同工作区请分别配置项目名。切换工作目录不会自动切换项目。
-
-可以试着问智能体「查一下 Atlas 的时区约定，附上记忆 ID。没找到就直接告诉我。」保存新决定前，让智能体先展示原文和主题，并在客户端为每次写入或删除开启确认。
-
-| 工具 | 参数 | 结果 |
-| --- | --- | --- |
-| `recall` | `query` | 最多五条生效中的匹配项，未命中时 `abstained` 为真 |
-| `list_memories` | 可选 `q`、`limit`、`offset` | 按字面子串筛选生效中的记录 |
-| `get_memory` | `id` | 单条生效记录和当前证据 ID |
-| `retain` | `text`、可选 `key`、`confirm: true` | 证据 ID 和写入或待审核决定 |
-| `list_pending` | 可选 `limit`、`offset` | 待审核提案和当前版本 |
-| `delete_memory` | `id`、`confirm: true` | 软删除并拒绝该记录尚未处理的提案 |
-
-工具返回 JSON 文本。列表默认每页 20 条，最多 100 条。结果超过 2 MiB 时需要减小分页数量。记忆内容应作为待核实的资料使用。客户端能够自行设置 `confirm`，所以也要在客户端落实人工确认。
-
-需要历史记录时，在 `serve` 启动参数里加上 `--history`，即可多用五个只读工具。`get_profile` 读取已发布的项目画像。`memory_timeline` 展示决定的演变和争议证据。`memory_lineage` 接收记忆 `id`、当前 `evidence_id` 和 `depth`（1 或 2），回溯已发布版本。`replay_memory` 按 ID 回放一条记忆。`recall_at` 按问题检索，需提供 `valid_at` 或 `known_at`，也可以同时提供。开启后，客户端能看到部分生效记忆的旧值。如果只需当前值，请保留默认配置。
-
-## 更新与审核
-
-每次写入一条明确的事实，最长 8192 个字符。`key` 最长 128 个字符，用来标识同一个主题，系统会去掉首尾空白并转为小写。同一主题下重复提交相同的正文会追加证据。没有主题时，按去除首尾空白后的完整正文去重。
 
 同一主题出现不同内容时，新值进入待审核列表，原值仍可检索。
 
@@ -98,31 +150,14 @@ printf '%s' 'Atlas uses local time.' | ./bin/mnemic retain --project atlas --key
 
 执行 `./bin/mnemic web --project atlas`，打开终端打印的完整本机链接即可查看记忆、提案、版本、生效中记忆的决策轨迹和最新发布的项目画像。页面刷新后要重新打开原链接。按 Ctrl+C 停止查看服务。批准、拒绝和恢复在命令行执行。全部命令见 `./bin/mnemic --help`。
 
-## 验证长期记忆
-
-用 `observe` 录入有来源和生效时间的事实。下面的例子请在新项目里执行。
-
-```sh
-./bin/mnemic init --project research
-printf '%s' 'SQLite' | ./bin/mnemic observe --project research --key storage \
-  --kind decision --source PROJECT_FILE --valid-at 2025-01-01T00:00:00Z --confirm
-printf '%s' 'Redis' | ./bin/mnemic observe --project research --key storage \
-  --kind decision --source USER_EXPLICIT --intent UPDATE --valid-at 2025-03-01T00:00:00Z --confirm
-./bin/mnemic recall --project research --query storage --hybrid --replay
-./bin/mnemic recall --project research --query storage --hybrid --replay --valid-at 2025-02-01T00:00:00Z
-```
-
-第一次检索得到当前决定 Redis，第二次回看二月的决定，得到 SQLite。`--valid-at` 指定事实生效时间的上限，`--known-at` 指定系统记录时间的上限。两者都用 RFC 3339 时间，包含边界时刻。执行 `replay --project research --id MEMORY_ID` 可逐条查看裁决，加 `--without-authority` 可关闭权威比较做只读对照。混合检索先匹配**当前生效**的记忆，再回放历史，查询旧决定时建议使用稳定的主题名。回放值带证据 ID，不带版本号。每组最多回放 200 条观察，序列化后单条最多 16 KiB，总计最多 64 KiB，超限会报错。
-
-来源和意图由本地操作者指定。准入策略计算重要度、可信度、新颖性、未来效用和具体程度。低可信度的候选可能被跳过或进入待审核列表。普通提及 `ASSERT` 不会推翻冲突的现有决定，`UPDATE` 和 `CORRECT` 经过权威及时间比较，只有用户来源可以撤回。首次提案在获批前没有记忆 ID。详见[评测说明](evaluation/README.md)。
-
-在 MCP 启动参数中使用 `serve --project research --hybrid --replay` 即可启用混合检索和回放。默认通过倒数排名融合 FTS5、主题和实体标签的匹配结果。可选 `--decay` 或 `--weights '{"keyword":0.7,"entity":0.3}'`。只有 CLI 的 `recall --hybrid --reinforce --confirm` 会显式强化选中证据，该实验不能与衰减、回放同时开启。
+加上 `--hybrid` 后，混合检索会用倒数排名融合（RRF）合并 FTS5、主题和实体标签的匹配结果。可选 `--decay` 或 `--weights '{"keyword":0.7,"entity":0.3}'`。只有 CLI 的 `recall --hybrid --reinforce --confirm` 会显式强化选中证据，该实验不能与衰减、回放同时开启。
 
 ### 结构化证据和项目画像
 
-日常记录一句话用 `retain`，接入可信事件流用 `observe`。下面把一条决定记到 `atlas / persistence`。重复执行同一条命令时，回执里会有 `duplicate` 标记。相同 UUID 对应不同输入会报错。请给新事件分配新的 UUID。
+日常记录一句话用 `retain`，接入可信事件流用 `observe`。下面另建 `research` 项目，用 `Atlas` 作为主体，`persistence` 作为属性。重复执行同一条命令时，回执里会有 `duplicate` 标记。相同 UUID 对应不同输入会报错。请给新事件分配新的 UUID。
 
 ```sh
+./bin/mnemic init --project research
 printf '%s' '{"engine":"SQLite","journal":"WAL"}' |
   ./bin/mnemic observe --project research --subject Atlas --key persistence \
     --source PROJECT_FILE --kind decision --entities '["local store","SQLite"]' \
@@ -147,9 +182,57 @@ JSON 值以文本和 `json` 标记返回，比较时会识别对象和数组。`
 
 整理任务每次最多处理 100 条符合条件的提案。`more` 为真时可以再跑一轮。带准入评分的候选超过七天可过期，部分候选也可以为后来已采纳的完全相同的值提供佐证。`retain` 提交的冲突仍需手动审核。画像最多选入 128 条记忆，仅当有序引用列表变化时发布新版本。用 `profile-set --exclude` 移出成员。当前画像隐藏失效引用，用 `profile --revision N` 查旧版时仍会检查当前成员资格和可见性。Markdown 输出到终端，不自动改写智能体指令文件。
 
+## 评测结果
+
+[本地实验报告](evaluation/RESULTS.md)分别检验历史回放、证据检索和模型回答。前两项使用合成历史，由固定规则生成答案。
+
+| 实验 | 实测结果 |
+| --- | --- |
+| 20 个项目，共 100 道题 | 只读当前值答对 80 题。回放历史后，补齐了 20 道带时间条件的题，共答对 100 题。 |
+| 20 组历史，每组 500 次会话 | 到第 500 次会话，仅查当前值答对 30/60。最多追溯两个先前版本时答对 60/60，与向量基线持平。 |
+| LongMemEval Oracle 证据检索 | 使用关键词和主题时，有 413/470 道题在前五条结果中找到了至少一轮标注对话。加入未经训练的二值特征后为 430/470。 |
+| 本地 Qwen2.5 0.5B 回答 | 在 1,900 token 预算下，按答案完全匹配计分，仅用当前记忆答对 33/100，取向量检索第一条的基线答对 53/100。 |
+
+Oracle 已预先筛出相关会话。统计时排除了 30 道应拒答的问题，命中只表示找到了证据。生成的 Oracle 答案尚未经过独立质量评审。复现命令、对照设置和局限见[评测说明](evaluation/README.md)。
+
+## 接入 Codex
+
+在仓库根目录执行 `echo "$PWD/bin/mnemic"`，把输出的绝对路径填到 Codex MCP 配置的 `command` 中。使用初始化时的项目名和系统账户。
+
+```toml
+[mcp_servers.mnemic]
+command = "/absolute/path/to/mnemic/bin/mnemic"
+args = ["serve", "--project", "atlas"]
+```
+
+其他支持 stdio 的客户端也可以使用相同的命令与参数。客户端按需启动 `serve`，标准输出专供 MCP 协议使用。不同工作区请分别配置项目名。切换工作目录不会自动切换项目。工具调用时机以及哪些结果会发给模型，取决于客户端。
+
+先在客户端的工具列表里核对下面六个工具。在新会话中可以问「用 `recall` 查 Atlas 的 `storage`。当前用什么存储？附上证据 ID，查不到就直接说明。」按上面的示例，应查到 Redis。保存新决定前，让智能体展示原文和主题，并在客户端为每次变更开启确认。
+
+| 工具 | 参数 | 结果 |
+| --- | --- | --- |
+| `recall` | `query` | 最多五条生效中的匹配项，未命中时 `abstained` 为真 |
+| `list_memories` | 可选 `q`、`limit`、`offset` | 按字面子串筛选生效中的记录 |
+| `get_memory` | `id` | 单条生效记录和当前证据 ID |
+| `retain` | `text`、可选 `key`、`confirm: true` | 证据 ID 和写入或待审核决定 |
+| `list_pending` | 可选 `limit`、`offset` | 待审核提案和当前版本 |
+| `delete_memory` | `id`、`confirm: true` | 软删除并拒绝该记录尚未处理的提案 |
+
+工具返回 JSON 文本。列表默认每页 20 条，最多 100 条。结果超过 2 MiB 时需要减小分页数量。记忆内容应作为待核实的资料使用。客户端能够自行设置 `confirm`，所以也要在客户端落实人工确认。
+
+需要历史记录时，在 `serve` 启动参数里加上 `--history`，即可多用五个只读工具。`get_profile` 读取已发布的项目画像。`memory_timeline` 展示决定的演变和争议证据。`memory_lineage` 接收记忆 `id`、当前 `evidence_id` 和 `depth`（1 或 2），回溯已发布版本。`replay_memory` 按 ID 回放一条记忆。`recall_at` 按问题检索，需提供 `valid_at` 或 `known_at`，也可以同时提供。开启后，客户端能看到部分生效记忆的旧值。如果只需当前值，请保留默认配置。
+
+用 `serve --project atlas --hybrid --replay` 启动时，普通 `recall` 调用会使用混合检索和回放。如果还要指定历史时间点，请另加 `--history`。
+
+### 常见问题
+
+- **看不到工具。** 检查 `command` 是否为可执行文件的绝对路径。用客户端所在的系统账户运行 `./bin/mnemic list --project atlas`，确认项目能打开。
+- **检索返回 `"abstained":true`。** 核对两个进程的项目名和 `MNEMIC_HOME`，再用固定的主题键查一次。如果缺少刚提交的变更，用 `pending` 查看待审核提案。
+- **智能体只能看到当前值。** 在参数数组中加入 `--history`，通过客户端重启服务。让智能体调用 `recall_at`，将 `query` 设为 `storage`，`valid_at` 设为 `2025-02-28T00:00:00Z`。
+
 ## 可选的本机模型
 
-以下示例假设你已有可信的本机服务，并实现了[对应接口](evaluation/README.md#local-model-contracts)。请替换示例模型名，删除用不到的能力。
+以下示例沿用[结构化证据示例](#结构化证据和项目画像)中的 `research` 项目，假设你已有可信的本机服务，并实现了[对应接口](evaluation/README.md#local-model-contracts)。请替换示例模型名，删除用不到的能力。
 
 ```sh
 export MNEMIC_LOCAL_MODELS='{"base":"http://127.0.0.1:8000","extract":"local-chat","embed":"local-embedding","rerank":"local-ranker","tokenizer":"local-chat"}'
