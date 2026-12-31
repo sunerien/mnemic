@@ -138,7 +138,11 @@ func (s *Store) eventReceipt(tx *sql.Tx, c Candidate, source string, explicit bo
 	if retired {
 		return nil, nil, ErrConflict
 	}
-	data, err := json.Marshal([]any{c, source, explicit})
+	identity := []any{c, source, explicit}
+	if c.reviewOnly {
+		identity = append(identity, "review-only")
+	}
+	data, err := json.Marshal(identity)
 	if err != nil {
 		return nil, nil, ErrInvalid
 	}

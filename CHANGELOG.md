@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Capture controls
+
+- Add project-specific manual, confirmed and draft modes. The default remains explicit confirmation. The opt-in draft queue revalidates local permission and requires separate review before publication.
+
 ### Decision previews
 
 - Add read-only MCP `suggest_memory` and optional guarded `retain` arguments. Conflict previews cite the current evidence. Confirmed submissions use the existing local review flow and survive retries.

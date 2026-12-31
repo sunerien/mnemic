@@ -384,7 +384,7 @@ args = ["serve", "--project", "atlas"]
 
 其他支持 stdio 的客户端也可以使用相同的命令与参数。客户端按需启动 `serve`，标准输出专供 MCP 协议使用。不同工作区请分别配置项目名。切换工作目录不会自动切换项目。工具调用时机以及哪些结果会发给模型，取决于客户端。
 
-先在客户端的工具列表里核对下面七个工具。在新会话中可以问「用 `recall` 查 Atlas 的 `storage`。当前用什么存储？附上证据 ID，查不到就直接说明。」按上面的示例，应查到 Redis。保存新决定前，让智能体展示原文和主题，并在客户端为每次变更开启确认。
+默认采集模式下，客户端会列出下面七个工具。在新会话中可以问「用 `recall` 查 Atlas 的 `storage`。当前用什么存储？附上证据 ID，查不到就直接说明。」按上面的示例，应查到 Redis。保存新决定前，让智能体展示原文和主题，并在客户端为每次变更开启确认。
 
 | 工具 | 参数 | 结果 |
 | --- | --- | --- |
@@ -398,12 +398,33 @@ args = ["serve", "--project", "atlas"]
 
 工具返回 JSON 文本。列表默认每页 20 条，最多 100 条。结果超过 2 MiB 时需要减小分页数量。记忆内容应作为待核实的资料使用。客户端能够自行设置 `confirm`，所以也要在客户端落实人工确认。
 
+#### 选择采集模式
+
+先查看当前项目的设置。命名项目可把 `--workspace` 换成 `--project atlas`。
+
+```sh
+./bin/mnemic capture --workspace
+./bin/mnemic capture --workspace --mode drafts --confirm
+./bin/mnemic pending --workspace
+./bin/mnemic capture --workspace --mode manual --confirm
+```
+
+| 模式 | MCP 客户端的行为 |
+| --- | --- |
+| `manual` | 不提供主动建议，手动提出并确认每次写入。 |
+| `confirm`（默认） | 先预览陈述，逐条确认后写入。 |
+| `drafts` | 客户端预览一条符合规则的用户陈述后，可把原文、主题、事件 ID 和预览 ID 交给 `queue_suggestion`。只有本地审核通过后才生效。 |
+
+命令行和 MCP 会话说明会显示当前模式。切换后请重新连接。提交建议前，服务会重新核实授权。切回 `manual` 或 `confirm` 后，旧会话也无法继续添加草稿。已有草稿仍可在本地用 `review --id … --accept --confirm` 审核，也可改用 `--reject` 拒绝。整理操作可以让超过七天的草稿过期，不会自动发布。
+
+草稿需要在 macOS 或 Linux 本机明确授权，并由客户端按说明调用。服务不监听对话。请将 `MNEMIC_HOME` 放在代码仓库之外。重新注册工作区后采集模式恢复为 `confirm`。命名项目的设置保存在用户私有目录，并绑定数据库身份。详见[采集安全决策](SECURITY.md#capture-decision)。
+
 #### 先预览一条决定
 
 向 `suggest_memory` 提供一条已确定的陈述，最多 512 个字符。例如「会话存储改用 Redis。」会建议主题「会话存储」。已有其他主题名时可直接传入 `key`。本地规则只识别部分中英文句式。问题、计划、日志、疑似凭据和无法识别的内容应跳过。预览不写入数据库，也不调用模型。
 
 - `new` 表示新建，`corroborate` 为相同原文增加独立证据。`conflict` 会列出当前值、版本和证据 ID，确认后进入本地审核。
-- 展示完整主题和原文。获得确认后调用 `retain`，传入这两项、返回的 `event_id`、`preview_id` 和 `confirm: true`。重试时复用事件 UUID，重启后也一样。`duplicate` 表示同一事件已经提交，`skip` 表示没有建议。
+- 在逐条确认模式中展示完整主题和原文。获得确认后调用 `retain`，传入这两项、返回的 `event_id`、`preview_id` 和 `confirm: true`。重试时复用事件 UUID，重启后也一样。`duplicate` 表示同一事件已经提交，`skip` 表示没有建议。
 - 版本变化后需要重新预览和确认。已删除的主题需先显式恢复。预览 ID 只用于核对状态，MCP 客户端仍须落实人工确认。
 
 需要历史记录时，在 `serve` 启动参数里加上 `--history`，即可多用五个只读工具。`get_profile` 读取已发布的项目画像。`memory_timeline` 展示决定的演变和争议证据。`memory_lineage` 接收记忆 `id`、当前 `evidence_id` 和 `depth`（1 或 2），回溯已发布版本。`replay_memory` 按 ID 回放一条记忆。`recall_at` 按问题检索，需提供 `valid_at` 或 `known_at`，也可以同时提供。开启后，客户端能看到部分生效记忆的旧值。如果只需当前值，请保留默认配置。

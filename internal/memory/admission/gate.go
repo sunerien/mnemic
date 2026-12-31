@@ -28,6 +28,7 @@ type Input struct {
 }
 
 type Score struct {
+	ReviewOnly    bool    `json:"review_only,omitempty"`
 	Action        string  `json:"action"`
 	Importance    float64 `json:"importance"`
 	Novelty       float64 `json:"novelty"`
@@ -84,7 +85,7 @@ func Evaluate(in Input, exists bool) (Score, error) {
 		return Score{}, err
 	}
 	utility := utilities[in.Kind]
-	s := Score{"WRITE", in.Importance, 1, utility, specificity(in), in.Confidence}
+	s := Score{Action: "WRITE", Importance: in.Importance, Novelty: 1, FutureUtility: utility, Specificity: specificity(in), Confidence: in.Confidence}
 	if exists {
 		s.Novelty = .5
 	}

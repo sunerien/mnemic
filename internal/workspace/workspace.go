@@ -143,6 +143,7 @@ func inspectProject(root string) (binding, error) {
 }
 
 func (b binding) open(readOnly bool) (*memory.Store, error) {
+	b.Permissions = permissions{} // settings belong to local enrollment, never the checkout
 	current, err := inspectProject(b.Path)
 	if err != nil || current != b {
 		return nil, memory.ErrUnsafe

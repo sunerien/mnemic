@@ -36,6 +36,9 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
   codex-hook --workspace   Check a Codex SessionStart or UserPromptSubmit event on stdin
   web --all [--open]    Browse all locally registered workspaces
   web        [--open]   Print a private viewer URL and optionally open it in a browser
+  capture    Show this project's effective capture mode. Change with --mode MODE --confirm
+             manual: direct requests only. confirm (default): preview before approval.
+             drafts: allow queueing for local review only. Reconnect after changing modes.
   retain     [--key topic] --confirm   Read a single fact from stdin
   observe    --key topic --source SOURCE [--kind fact] [--intent ASSERT]
              [--subject name] [--entities JSON] [--event-id UUID] [--json]
@@ -130,7 +133,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	fs.SetOutput(io.Discard)
 	var opts researchFlags
 	opts.register(fs, cmd)
-	var project, id, key, query, sourceProject, destination, display string
+	var project, id, key, query, sourceProject, destination, display, mode string
 	var confirm, accept, reject, markdown, openBrowser, workspace, all, taskHints bool
 	var revision, depth int
 	var evidence string
@@ -140,6 +143,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
 	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
 	switch cmd {
+	case "capture":
+		write()
+		fs.StringVar(&mode, "mode", "", "manual, confirm, or drafts")
 	case "serve":
 		fs.BoolVar(&taskHints, "task-hints", false, "enable the read-only Codex task hint tool")
 	case "index-status", "codex-hook", "projects":
@@ -207,11 +213,18 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return memory.ErrInvalid
 	}
 	selectors := 0
+	invalidMode := false
 	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "mode" && mode == "" {
+			invalidMode = true
+		}
 		if f.Name == "workspace" || f.Name == "project" {
 			selectors++
 		}
 	})
+	if invalidMode {
+		return memory.ErrInvalid
+	}
 	path, err := home()
 	if err != nil {
 		return err
@@ -257,6 +270,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return err
 	}
 	defer db.Close()
+	var access ws.Access
+	if cmd == "capture" || cmd == "serve" {
+		root := ""
+		if workspace {
+			root = project
+		}
+		access, err = ws.LocalAccess(path, root, db)
+		if err != nil {
+			return err
+		}
+	}
 	var result any
 	if in != nil && ctx.Done() != nil {
 		input := &commandInput{ctx: ctx, source: in}
@@ -266,12 +290,19 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	switch cmd {
 	case "init":
 		result = map[string]string{"project": db.Name, "project_id": db.ID, "directory": path}
+	case "capture":
+		if mode != "" {
+			access, err = access.SetCapture(mode, confirm)
+		} else if confirm {
+			return memory.ErrInvalid
+		}
+		result = map[string]string{"project_id": db.ID, "mode": access.Mode()}
 	case "serve":
 		var extractor *provider.Client
 		if opts.extract {
 			extractor = opts.client
 		}
-		options := tools.Options{Search: opts.search, Extractor: extractor, History: opts.history}
+		options := tools.Options{Access: access, Search: opts.search, Extractor: extractor, History: opts.history}
 		if taskHints {
 			options.HintCWD, err = os.Getwd()
 			if err != nil {

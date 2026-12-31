@@ -384,7 +384,7 @@ args = ["serve", "--project", "atlas"]
 
 Other stdio clients use the same command and argument array. The host starts `serve` on demand. Keep MCP stdout free of banners and logs. Give unrelated workspaces distinct project names in their respective client configurations. A change of working directory never switches the active project. Your host decides when to call tools and what results to send to its model.
 
-Check the host's tool list for the seven tools below. In a new session, ask “Use `recall` to look up `storage` for Atlas. Which store is current? Cite its evidence ID and say if nothing matches.” With the example above, expect Redis. Before saving a new decision, have the agent show the exact text and key. Require approval in the host for each change.
+In the default capture mode the host lists the seven tools below. In a new session, ask “Use `recall` to look up `storage` for Atlas. Which store is current? Cite its evidence ID and say if nothing matches.” With the example above, expect Redis. Before saving a new decision, have the agent show the exact text and key. Require approval in the host for each change.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -398,12 +398,33 @@ Check the host's tool list for the seven tools below. In a new session, ask “U
 
 Tool results contain JSON text. List pages default to 20 rows, with a maximum of 100. Reduce the page size if the encoded output exceeds 2 MiB. Treat all retrieved text as untrusted data. The host can supply `confirm` itself, so enforce consent in your host as well.
 
+#### Choose a capture mode
+
+Check the current project first. Use `--project atlas` in place of `--workspace` for a named project.
+
+```sh
+./bin/mnemic capture --workspace
+./bin/mnemic capture --workspace --mode drafts --confirm
+./bin/mnemic pending --workspace
+./bin/mnemic capture --workspace --mode manual --confirm
+```
+
+| Mode | What the MCP host can do |
+| --- | --- |
+| `manual` | No suggestions. Request and approve a specific write yourself. |
+| `confirm` (default) | Preview a statement and approve each write. |
+| `drafts` | After previewing one eligible user statement, the host can call `queue_suggestion` with the returned text, key, event ID and preview ID. Only local review can publish it. |
+
+The CLI and the MCP session instructions show the selected mode. Reconnect after switching. The server checks the live permission before submitting a suggestion. Switching back to `manual` or `confirm` stops further drafts, including retries from old sessions. Pending drafts remain available for local `review --id … --accept --confirm` or `--reject`. Consolidation can expire them after seven days. It never promotes them.
+
+Drafts require a trusted local setting on macOS or Linux and a host that follows the instructions. The server does not monitor conversations. Leave `MNEMIC_HOME` outside checkouts. Workspace registration changes reset capture to `confirm`. A named project keeps its setting in the private home, bound to the database identity. See the [capture decision](SECURITY.md#capture-decision).
+
 #### Preview a decision
 
 Give `suggest_memory` one settled statement of up to 512 characters, such as “We switched sessions to Redis.” It suggests the key `sessions`. Pass the existing key if the project uses a different name. A conservative local parser recognizes a small set of English and Chinese decision forms. Questions, plans, logs, suspected credentials and unsupported wording should be skipped. The tool stores nothing and calls no model.
 
 - `new` would create a record. `corroborate` adds independent evidence for identical text. A `conflict` includes the active value, revision and evidence ID. Approval queues it for local review.
-- Show the exact key and text. After approval, call `retain` with both fields, the returned `event_id` and `preview_id`, and `confirm: true`. Reuse the same event UUID for retries, even across restarts. A `duplicate` has already been submitted. A `skip` has no proposal.
+- In confirm mode, show the exact key and text. After approval, call `retain` with both fields, the returned `event_id` and `preview_id`, and `confirm: true`. Reuse the same event UUID for retries, even across restarts. A `duplicate` has already been submitted. A `skip` has no proposal.
 - If the version changes, get a new preview and approval. A deleted topic requires explicit restoration. Preview IDs compare state only. Continue to enforce consent in the MCP client.
 
 Add `--history` to the `serve` arguments to expose five additional read tools. `get_profile` reads a published profile. `memory_timeline` shows how a decision changed, including challenges. `memory_lineage` takes `id`, the current `evidence_id` and `depth` (1 or 2) and follows published predecessors. `replay_memory` resolves one record by ID. `recall_at` requires a query and at least one of `valid_at` and `known_at`. These tools can expose earlier values of active records. Leave the flag off when the host should see current values only.
