@@ -441,6 +441,22 @@ MNEMIC_HOME="$REHEARSAL" "$M" pending --project STORE
 3. 移动整个项目后，检查来源和 `.mnemic/config.json`，在新目录执行 `"$M" register --workspace --id UUID --confirm`。旧副本仍在时拒绝重复登记。要改用副本，先用 `"$M" forget --id UUID --confirm` 撤销旧登记，文件保持不变。切勿信任从陌生仓库取得的数据库。
 4. 回滚时停止进程，另存当前目录，撤销登记。使用迁移预览中的旧库名替换 `OLD_NAME`，通过 `"$M" list --project OLD_NAME` 访问原库，或用 `MNEMIC_HOME="/备份目录" "$M" list --project OLD_NAME` 打开备份。回滚不会合并迁移后的变更。
 
+### 在指定工作区复用个人偏好
+
+个人偏好默认关闭。例如，你平时喜欢深色界面，但某个项目要求浅色。在已初始化的工作区，先保存个人默认值，再单独授权当前工作区使用**全部现有和将来新增的偏好**。其他受信工作区只需重复授权步骤。授权后重新连接 MCP。
+
+```sh
+printf '%s\n' 'Use a dark palette' | "$M" preference-set --key palette --confirm
+"$M" preferences --personal
+"$M" preferences --workspace --enable --confirm
+"$M" recall --workspace --query palette
+"$M" preferences --workspace
+```
+
+查询词命中偏好主题时，`preferences.items` 最多返回五条。主题去除首尾空格、转为小写后，若项目中有同名的生效决定，则优先采用项目决定（`project_override`）。即使预算容不下该决定，也不会退回个人值。没有同名决定时才返回个人默认值（`personal_fallback`）。顶层 `memories` 和 `abstained` 仍只描述项目。启用离线上下文策略后，`preferences.context` 只使用剩余估算额度。模型辅助检索、历史查询、钩子、轨迹、项目导出和备份均不包含个人偏好。
+
+用 `preferences --personal` 查到当前 ID，再用 `preference-set --key palette --id OLD_ID --confirm` 从标准输入修改值。每次更正都会返回新 ID。`preference-delete --id CURRENT_ID --confirm` 会从个人库全局删除这一项，`preferences --workspace --disable --confirm` 只撤销当前工作区的授权。下一次召回会重新核验权限。个人库是仓库外 Mnemic 私有目录下的明文 `personal.db`，最多保存 128 条单行偏好，主题最多 128 个字符，值最多 512 个字符。只保存你愿意让接入端看到的信息。
+
 ### 在 Codex 中按需提示项目决定
 
 要在一个受信工作区启用提示，把已有 MCP 服务的参数改成 `["serve", "--workspace", "--task-hints"]`，不要固定服务的工作目录。如果自定义了 `MNEMIC_HOME`，先导出该变量，在 MCP 服务配置里添加 `env_vars = ["MNEMIC_HOME"]`，再启动 Codex。

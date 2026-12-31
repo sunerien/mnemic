@@ -441,6 +441,22 @@ Never copy SQLite files over a live database. After an interrupted transfer, ins
 3. After moving the whole project, verify its provenance and `.mnemic/config.json`. Run `"$M" register --workspace --id UUID --confirm` in the new root. A second copy is rejected while the original exists. To switch to the copy, first run `"$M" forget --id UUID --confirm` to remove only the old registration. Never trust a database from an unfamiliar checkout.
 4. To roll back, stop the processes, save the current directory separately and forget the registration. Substitute the legacy name from the preview for `OLD_NAME`. Use `"$M" list --project OLD_NAME` to access the original or `MNEMIC_HOME="/path/to/backup" "$M" list --project OLD_NAME` to open the snapshot. Later edits are separate and do not merge back.
 
+### Share a preference with selected workspaces
+
+Personal recall starts off. For example, you might want dark colors everywhere except in a project with a required light palette. From an initialized workspace, first save a personal default, then explicitly allow this workspace to use **all** current and future personal defaults. Repeat only the enable step in other trusted workspaces. Reconnect MCP after enabling.
+
+```sh
+printf '%s\n' 'Use a dark palette' | "$M" preference-set --key palette --confirm
+"$M" preferences --personal
+"$M" preferences --workspace --enable --confirm
+"$M" recall --workspace --query palette
+"$M" preferences --workspace
+```
+
+A matching word in the topic can return up to five entries in `preferences.items`. An active project decision with the same trimmed, lowercase key wins (`project_override`), even if the project value missed the budget. Otherwise `personal_fallback` supplies the default. Top-level `memories` and `abstained` still describe the project. With an offline context policy, `preferences.context` uses only the remaining estimate. Personal defaults stay out of model-assisted search, historical queries, hooks, traces, project exports and backups.
+
+Use the ID from `preferences --personal` to change a value with `preference-set --key palette --id OLD_ID --confirm` and stdin. Each correction returns a new ID. Run `preference-delete --id CURRENT_ID --confirm` to delete it everywhere, or `preferences --workspace --disable --confirm` to revoke just this workspace. The next recall checks consent again. The personal store is a private plaintext `personal.db` in Mnemic home outside checkouts. It holds up to 128 single-line defaults (128 characters per key, 512 per value). Only share information you trust the connected host to receive.
+
 ### Optional task hints in Codex
 
 For a single trusted workspace, add `--task-hints` to the existing server arguments so they read `["serve", "--workspace", "--task-hints"]`. Leave the server working directory unset. If you override `MNEMIC_HOME`, pass the same location to the server with `env_vars = ["MNEMIC_HOME"]` and export it before starting Codex.

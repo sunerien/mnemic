@@ -40,6 +40,10 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
              Use absolute paths outside the workspaces. Confirm each transfer in the console.
   web --all [--open]    Browse all locally registered workspaces
   web        [--open]   Print a private viewer URL and optionally open it in a browser
+  preferences --personal   Inspect all personal preferences locally
+  preference-set --key topic [--id OLD_ID] --confirm   Read one preference from stdin
+  preference-delete --id UUID --confirm   Delete one personal preference
+  preferences --workspace [--enable|--disable --confirm]   Inspect or change personal recall
   capture    Show this project's effective capture mode. Change with --mode MODE --confirm
              manual: direct requests only. confirm (default): preview before approval.
              drafts: allow queueing for local review only. Reconnect after changing modes.
@@ -148,6 +152,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var project, id, key, query, sourceProject, destination, display, mode string
 	var confirm, accept, reject, markdown, openBrowser, workspace, all, taskHints bool
 	var roots []string
+	var personal, enable, disable bool
 	var manage, hasTransfer, resetRetention bool
 	var days string
 	var transfer ws.TransferOptions
@@ -160,6 +165,17 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
 	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
 	switch cmd {
+	case "preferences":
+		write()
+		fs.BoolVar(&personal, "personal", false, "inspect the private store")
+		fs.BoolVar(&enable, "enable", false, "allow matching preferences in this workspace")
+		fs.BoolVar(&disable, "disable", false, "revoke this workspace's access")
+	case "preference-set", "preference-delete":
+		write()
+		withID()
+		if cmd == "preference-set" {
+			fs.StringVar(&key, "key", "", "preference topic")
+		}
 	case "retention":
 		write()
 		fs.StringVar(&days, "days", "", "half-lives in days")
@@ -264,6 +280,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 				emptyOption = true
 			}
 		}
+		if f.Name == "personal" && !personal || f.Name == "enable" && !enable || f.Name == "disable" && !disable || cmd == "preference-set" && f.Name == "id" && id == "" {
+			emptyOption = true
+		}
 		if (f.Name == "mode" && mode == "") || (f.Name == "days" && days == "") || (f.Name == "reset" && !resetRetention) {
 			emptyOption = true
 		}
@@ -277,6 +296,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	path, err := home()
 	if err != nil {
 		return err
+	}
+	if personal || cmd == "preference-set" || cmd == "preference-delete" {
+		if selectors != 0 || enable || disable {
+			return memory.ErrInvalid
+		}
+		return personalCommand(ctx, in, out, cmd, path, key, id, confirm)
+	}
+	if cmd == "preferences" && (!workspace || enable && disable || !enable && !disable && confirm) {
+		return memory.ErrInvalid
 	}
 	if cmd == "web" && (manage || len(roots) > 0 || confirm || hasTransfer) {
 		if !manage || len(roots) == 0 || selectors != 0 || all {
@@ -329,7 +357,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	defer db.Close()
 	var access ws.Access
-	if cmd == "capture" || cmd == "serve" {
+	if cmd == "capture" || cmd == "serve" || cmd == "preferences" || cmd == "recall" && workspace {
 		root := ""
 		if workspace {
 			root = project
@@ -350,6 +378,13 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		result = map[string]string{"project": db.Name, "project_id": db.ID, "directory": path}
 	case "retention":
 		result, err = retention(ctx, db, days, resetRetention, confirm)
+	case "preferences":
+		if enable || disable {
+			_, err = access.SetPreferences(ctx, enable, confirm)
+			result = map[string]any{"project_id": db.ID, "enabled": enable}
+		} else {
+			result, err = access.Preferences(ctx)
+		}
 	case "capture":
 		if mode != "" {
 			access, err = access.SetCapture(mode, confirm)
@@ -415,7 +450,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			result, err = db.Retain(ctx, string(data), key, true)
 		}
 	case "recall":
-		result, err = db.Search(ctx, query, opts.search)
+		result, err = access.Search(ctx, db, query, opts.search)
 	case "replay":
 		result, err = db.Replay(ctx, id, opts.window)
 	case "list":
