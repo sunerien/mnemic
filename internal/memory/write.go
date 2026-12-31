@@ -27,7 +27,11 @@ func (s *Store) Retain(ctx context.Context, text, key string, confirm bool) (Rec
 	if !confirm {
 		return Receipt{}, s.Deny(ctx, "retain")
 	}
-	return s.save(ctx, Candidate{Key: key, Intent: "ASSERT", Input: admission.Input{Value: text, Kind: "fact", Importance: 1, Confidence: 1}}, "USER_EXPLICIT", true)
+	return s.save(ctx, explicitFact(text, key), "USER_EXPLICIT", true)
+}
+
+func explicitFact(text, key string) Candidate {
+	return Candidate{Key: key, Intent: "ASSERT", Input: admission.Input{Value: text, Kind: "fact", Importance: 1, Confidence: 1}}
 }
 
 func publish(tx *sql.Tx, id, eid string, rev int) error {

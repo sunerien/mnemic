@@ -109,34 +109,12 @@ func (s *Store) deliver(tx *sql.Tx, c Candidate, source string, explicit bool) (
 	if c.EventID == "" {
 		return s.ingest(tx, c, source, explicit)
 	}
-	var retired bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM retired_event_ids WHERE event_id=?)", c.EventID).Scan(&retired); err != nil {
-		return Receipt{}, err
-	}
-	if retired {
-		return Receipt{}, ErrConflict
-	}
-	data, err := json.Marshal([]any{c, source, explicit})
+	hash, saved, err := s.eventReceipt(tx, c, source, explicit)
 	if err != nil {
-		return Receipt{}, ErrInvalid
-	}
-	hash := sha256.Sum256(data)
-	var fingerprint []byte
-	var raw string
-	err = tx.QueryRow("SELECT fingerprint,receipt FROM event_receipts WHERE event_id=?", c.EventID).Scan(&fingerprint, &raw)
-	if err == nil {
-		if !bytes.Equal(fingerprint, hash[:]) {
-			return Receipt{}, ErrConflict
-		}
-		var saved Receipt
-		if json.Unmarshal([]byte(raw), &saved) != nil || saved.ProjectID != s.ID || len(saved.Decisions) != 1 {
-			return Receipt{}, ErrUnsafe
-		}
-		saved.Decisions[0].Duplicate = true
-		return saved, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
 		return Receipt{}, err
+	}
+	if saved != nil {
+		return *saved, nil
 	}
 	r, err := s.ingest(tx, c, source, explicit)
 	if err != nil {
@@ -146,6 +124,41 @@ func (s *Store) deliver(tx *sql.Tx, c Candidate, source string, explicit bool) (
 	if err != nil {
 		return Receipt{}, err
 	}
-	_, err = tx.Exec("INSERT INTO event_receipts VALUES(?,?,?)", c.EventID, hash[:], string(b))
+	_, err = tx.Exec("INSERT INTO event_receipts VALUES(?,?,?)", c.EventID, hash, string(b))
 	return r, err
+}
+
+// eventReceipt is read-only. Preview and delivery must agree on which input
+// a client event identifies, even after restart or permanent erasure.
+func (s *Store) eventReceipt(tx *sql.Tx, c Candidate, source string, explicit bool) ([]byte, *Receipt, error) {
+	var retired bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM retired_event_ids WHERE event_id=?)", c.EventID).Scan(&retired); err != nil {
+		return nil, nil, err
+	}
+	if retired {
+		return nil, nil, ErrConflict
+	}
+	data, err := json.Marshal([]any{c, source, explicit})
+	if err != nil {
+		return nil, nil, ErrInvalid
+	}
+	hash := sha256.Sum256(data)
+	var fingerprint []byte
+	var raw string
+	err = tx.QueryRow("SELECT fingerprint,receipt FROM event_receipts WHERE event_id=?", c.EventID).Scan(&fingerprint, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return hash[:], nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if !bytes.Equal(fingerprint, hash[:]) {
+		return nil, nil, ErrConflict
+	}
+	var saved Receipt
+	if json.Unmarshal([]byte(raw), &saved) != nil || saved.ProjectID != s.ID || len(saved.Decisions) != 1 {
+		return nil, nil, ErrUnsafe
+	}
+	saved.Decisions[0].Duplicate = true
+	return hash[:], &saved, nil
 }

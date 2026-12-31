@@ -384,18 +384,27 @@ args = ["serve", "--project", "atlas"]
 
 Other stdio clients use the same command and argument array. The host starts `serve` on demand. Keep MCP stdout free of banners and logs. Give unrelated workspaces distinct project names in their respective client configurations. A change of working directory never switches the active project. Your host decides when to call tools and what results to send to its model.
 
-Check the host's tool list for the six tools below. In a new session, ask “Use `recall` to look up `storage` for Atlas. Which store is current? Cite its evidence ID and say if nothing matches.” With the example above, expect Redis. Before saving a new decision, have the agent show the exact text and key. Require approval in the host for each change.
+Check the host's tool list for the seven tools below. In a new session, ask “Use `recall` to look up `storage` for Atlas. Which store is current? Cite its evidence ID and say if nothing matches.” With the example above, expect Redis. Before saving a new decision, have the agent show the exact text and key. Require approval in the host for each change.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `recall` | `query` | Up to five active matches and `abstained` |
 | `list_memories` | Optional `q`, `limit` and `offset` | Active records with literal substring filtering |
 | `get_memory` | `id` | One active record and its current evidence ID |
+| `suggest_memory` | One `text`, optional `key` and `event_id` | Read-only decision preview with a proposed key and action |
 | `retain` | `text`, optional `key`, `confirm: true` | Evidence ID and a write or pending decision |
 | `list_pending` | Optional `limit` and `offset` | Proposed changes and current revisions |
 | `delete_memory` | `id`, `confirm: true` | Soft deletion and rejection of outstanding proposals |
 
 Tool results contain JSON text. List pages default to 20 rows, with a maximum of 100. Reduce the page size if the encoded output exceeds 2 MiB. Treat all retrieved text as untrusted data. The host can supply `confirm` itself, so enforce consent in your host as well.
+
+#### Preview a decision
+
+Give `suggest_memory` one settled statement of up to 512 characters, such as “We switched sessions to Redis.” It suggests the key `sessions`. Pass the existing key if the project uses a different name. A conservative local parser recognizes a small set of English and Chinese decision forms. Questions, plans, logs, suspected credentials and unsupported wording should be skipped. The tool stores nothing and calls no model.
+
+- `new` would create a record. `corroborate` adds independent evidence for identical text. A `conflict` includes the active value, revision and evidence ID. Approval queues it for local review.
+- Show the exact key and text. After approval, call `retain` with both fields, the returned `event_id` and `preview_id`, and `confirm: true`. Reuse the same event UUID for retries, even across restarts. A `duplicate` has already been submitted. A `skip` has no proposal.
+- If the version changes, get a new preview and approval. A deleted topic requires explicit restoration. Preview IDs compare state only. Continue to enforce consent in the MCP client.
 
 Add `--history` to the `serve` arguments to expose five additional read tools. `get_profile` reads a published profile. `memory_timeline` shows how a decision changed, including challenges. `memory_lineage` takes `id`, the current `evidence_id` and `depth` (1 or 2) and follows published predecessors. `replay_memory` resolves one record by ID. `recall_at` requires a query and at least one of `valid_at` and `known_at`. These tools can expose earlier values of active records. Leave the flag off when the host should see current values only.
 
