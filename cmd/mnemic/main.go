@@ -32,8 +32,8 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
   migrate --workspace [--id UUID --confirm]   Preview or copy legacy memory
 
   init       Create or reopen a project
-  serve      Run an MCP server on stdio
-  codex-hook --workspace   Check a Codex UserPromptSubmit event on stdin
+  serve      Run an MCP server on stdio. Optional --task-hints requires --workspace
+  codex-hook --workspace   Check a Codex SessionStart or UserPromptSubmit event on stdin
   web --all [--open]    Browse all locally registered workspaces
   web        [--open]   Print a private viewer URL and optionally open it in a browser
   retain     [--key topic] --confirm   Read a single fact from stdin
@@ -131,7 +131,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var opts researchFlags
 	opts.register(fs, cmd)
 	var project, id, key, query, sourceProject, destination, display string
-	var confirm, accept, reject, markdown, openBrowser, workspace, all bool
+	var confirm, accept, reject, markdown, openBrowser, workspace, all, taskHints bool
 	var revision, depth int
 	var evidence string
 	f := memory.Filter{Limit: 20}
@@ -140,7 +140,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
 	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
 	switch cmd {
-	case "serve", "index-status", "codex-hook", "projects":
+	case "serve":
+		fs.BoolVar(&taskHints, "task-hints", false, "enable the read-only Codex task hint tool")
+	case "index-status", "codex-hook", "projects":
 	case "init":
 		write()
 		fs.StringVar(&display, "name", "", "workspace display name")
@@ -226,7 +228,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		}
 		return manageWorkspace(ctx, out, cmd, path, "", id, "", confirm)
 	}
-	workspaceOnly := cmd == "codex-hook" || cmd == "register" || cmd == "migrate" || (cmd == "init" && fs.NFlag() != 1)
+	workspaceOnly := taskHints || cmd == "codex-hook" || cmd == "register" || cmd == "migrate" || (cmd == "init" && fs.NFlag() != 1)
 	if selectors != 1 || (!workspace && (project == "" || workspaceOnly)) {
 		return memory.ErrInvalid
 	}
@@ -269,7 +271,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		if opts.extract {
 			extractor = opts.client
 		}
-		return tools.WithOptions(db, tools.Options{Search: opts.search, Extractor: extractor, History: opts.history}).Run(ctx, &mcp.StdioTransport{})
+		options := tools.Options{Search: opts.search, Extractor: extractor, History: opts.history}
+		if taskHints {
+			options.HintCWD, err = os.Getwd()
+			if err != nil {
+				return err
+			}
+		}
+		return tools.WithOptions(db, options).Run(ctx, &mcp.StdioTransport{})
 	case "backup":
 		result, err = db.Backup(ctx, destination, confirm)
 	case "audit":

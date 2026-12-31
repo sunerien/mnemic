@@ -245,6 +245,12 @@ func (s *Store) keyword(ctx context.Context, query string, limit int, cut string
 	if len(words) == 0 {
 		return Result{true, []Memory{}}, nil
 	}
+	items, err := s.records(ctx, `JOIN search ON search.record_id=r.id
+ WHERE r.status='active' AND search MATCH ? `+strings.ReplaceAll(eligible, "m.", "r.")+` ORDER BY rank,r.id LIMIT ?`, keywordExpression(words), cut, cut, limit)
+	return Result{len(items) == 0, items}, err
+}
+
+func keywordExpression(words []string) string {
 	expr := make([]string, 0, 32)
 	seen := map[string]bool{}
 	for _, w := range words {
@@ -257,7 +263,5 @@ func (s *Store) keyword(ctx context.Context, query string, limit int, cut string
 			break
 		}
 	}
-	items, err := s.records(ctx, `JOIN search ON search.record_id=r.id
- WHERE r.status='active' AND search MATCH ? `+strings.ReplaceAll(eligible, "m.", "r.")+` ORDER BY rank,r.id LIMIT ?`, strings.Join(expr, " OR "), cut, cut, limit)
-	return Result{len(items) == 0, items}, err
+	return strings.Join(expr, " OR ")
 }
