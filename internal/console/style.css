@@ -89,7 +89,7 @@ aside code { margin-top:0; overflow-wrap:anywhere }
 #workspace input { width:100%; margin-top:8px }
 #workspace code { margin:3px 0 0 }
 #workspace p { font-size:14px; margin:4px 0 0 }
-#notice { padding:10px 16px; border-left:3px solid #2159d2; background:#e6efff; color:#174ca9; font-size:14px }
+#notice { overflow-wrap:anywhere; padding:10px 16px; border-left:3px solid #2159d2; background:#e6efff; color:#174ca9; font-size:14px }
 #notice.error { background:#fff2ee; color:#902d19; border-color:#be422d }
 dialog { width:min(92%,520px); color:inherit; border:1px solid #dce5f2; border-radius:18px; padding:26px; box-shadow:0 16px 70px #14274730; overflow-wrap:anywhere }
 dialog::backdrop { background:#10234566 }
@@ -111,7 +111,7 @@ dialog dd { margin:0; white-space:pre-wrap; unicode-bidi:plaintext }
   #access { font-size:12px }
 }
 
-.actions { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px }
+.actions:not([hidden]) { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px }
 .actions button, #notice button { padding:6px 12px; font-size:14px }
 .actions .remove { margin-left:auto; color:#963e31 }
 #notice button { margin-left:12px; color:inherit }

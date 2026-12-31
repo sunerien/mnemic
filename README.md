@@ -361,6 +361,31 @@ Open **待审核** to compare the current decision with each proposal. Evidence 
 
 The console refuses acceptance after a version change, when a first proposal acquires a competing record or when a scored proposal passes its seven-day consolidation deadline. Review again after a conflict. The CLI retains its existing manual decision rules until consolidation removes expired items. Unscored direct conflicts do not age out. Viewer links allow comparison only.
 
+**Back up a workspace or import a legacy export**
+
+Grant either option from the terminal. Choose absolute paths under trusted directories outside the authorized workspaces and Mnemic home. A backup destination must be new. For import, prepare a private, single-link file (0600, at most 16 MiB) and replace `SOURCE_UUID` with its source project ID.
+
+```sh
+"$M" web --manage --root "$(pwd -P)" --confirm --open --backup-to "$HOME/atlas-snapshot"
+# In a fresh, empty target workspace
+"$M" web --manage --root "$(pwd -P)" --confirm --open \
+  --import-from "$HOME/legacy.jsonl" --source-project SOURCE_UUID
+```
+
+- Choose **备份项目**. Check the workspace ID and destination. The snapshot includes the history, pending proposals and deleted records at confirmation time. Check the verification receipt and keep the plaintext copy private.
+- Choose **预览旧版导入** for [v1 JSONL](#import-from-the-earlier-service). Check the source, export ID, destination and counts. Cancel without writing or approve the same bytes. A changed file, invalid export, conflicting topic or occupied target blocks the import. Restart the session to authorize a different file.
+- **Rehearse recovery** on a separate copy. Replace `STORE` with the filename between `project-` and `.db` on the receipt. Choose a record and save its original ID, history and pending list before taking the backup. Compare the evidence IDs, versions and proposal IDs with these results. Keep the original workspace and backup intact.
+
+```sh
+REHEARSAL=$(mktemp -d)
+cp "$HOME/atlas-snapshot/project-STORE.db" "$REHEARSAL/"
+MNEMIC_HOME="$REHEARSAL" "$M" list --project STORE
+MNEMIC_HOME="$REHEARSAL" "$M" history --project STORE --id MEMORY_ID
+MNEMIC_HOME="$REHEARSAL" "$M" pending --project STORE
+```
+
+Never copy SQLite files over a live database. After an interrupted transfer, inspect the destination before retrying.
+
 **Migration, moves and recovery**
 
 1. Stop all processes using the project. From the original directory, run `"$M" migrate --workspace` and verify the legacy name, path and UUID in the preview. Replace `UUID` below with the actual ID.

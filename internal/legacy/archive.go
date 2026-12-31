@@ -21,9 +21,10 @@ var ErrArchive = errors.New("invalid or unsupported memory export")
 var tables = []string{"projects", "conversations", "messages", "observations", "beliefs", "belief_versions", "memory_embeddings", "audit_log"}
 
 const (
-	maxRows  = 10000
-	maxLine  = 1 << 20
-	maxBytes = 16 << 20
+	maxRows = 10000
+	maxLine = 1 << 20
+	// MaxBytes bounds both the approved file read and decoder.
+	MaxBytes = 16 << 20
 )
 
 type fields map[string]json.RawMessage
@@ -96,8 +97,8 @@ func Decode(r io.Reader, project string) (Projection, error) {
 	if !identifier(project) || r == nil {
 		return Projection{}, ErrArchive
 	}
-	b, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
-	if err != nil || len(b) > maxBytes || len(b) == 0 || b[len(b)-1] != '\n' || !utf8.Valid(b) || bytes.IndexByte(b, '\r') >= 0 {
+	b, err := io.ReadAll(io.LimitReader(r, MaxBytes+1))
+	if err != nil || len(b) > MaxBytes || len(b) == 0 || b[len(b)-1] != '\n' || !utf8.Valid(b) || bytes.IndexByte(b, '\r') >= 0 {
 		return Projection{}, ErrArchive
 	}
 	n := bytes.Count(b, []byte{'\n'})
