@@ -1,0 +1,39 @@
+name: Label contributor pull requests
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  classify:
+    if: >-
+      github.repository == 'sunerien/mnemic' &&
+      github.event.pull_request.user.type == 'User' &&
+      github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-labels-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # On pull_request_target this SHA belongs to the trusted base repository.
+      # Never check out the PR head or execute contributor code in this job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/prlabels/
+      - name: Add missing labels from PR metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GO111MODULE: "off"
+          GOTOOLCHAIN: local
+        run: go run scripts/prlabels/main.go
