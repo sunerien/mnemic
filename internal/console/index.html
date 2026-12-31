@@ -5,10 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mnemic · 本地记忆</title>
 <link rel="stylesheet" href="/style.css">
+<script src="/manage.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
-<header><div><svg viewBox="0 0 128 128" width="32" height="32" aria-hidden="true"><path fill="currentColor" d="M8 32C28 24 50 29 64 44C78 29 100 24 120 32V112H96V54Q85 54 76 66V112H52V66Q43 54 32 54V112H8Z"/></svg><strong>Mnemic</strong><span id="project"></span><small>本地只读</small></div></header>
+<header><div><svg viewBox="0 0 128 128" width="32" height="32" aria-hidden="true"><path fill="currentColor" d="M8 32C28 24 50 29 64 44C78 29 100 24 120 32V112H96V54Q85 54 76 66V112H52V66Q43 54 32 54V112H8Z"/></svg><strong>Mnemic</strong><span id="project"></span><small id="access">本地只读</small><button id="end-session" hidden>结束管理</button></div></header>
 <div id="layout">
 <aside aria-label="项目列表" hidden>
   <h2>本机项目</h2>
@@ -19,6 +20,8 @@
 <main>
 <h1>项目记忆</h1>
 <p id="directory" hidden></p>
+<div id="workspace" hidden></div>
+<p id="notice" role="status" hidden></p>
 <nav aria-label="记忆视图"><button data-view="active" aria-pressed="true">生效中</button><button data-view="pending" aria-pressed="false">待审核</button><button data-view="deleted" aria-pressed="false">已删除</button><button data-view="profile" aria-pressed="false">项目画像</button></nav>
 <form><input type="search" maxlength="200" aria-label="搜索记忆" placeholder="搜索主题或正文"><button type="submit">搜索</button></form>
 <p id="status" role="status"></p>
@@ -26,5 +29,12 @@
 <footer hidden><button id="prev">上一页</button><span></span><button id="next">下一页</button></footer>
 </main>
 </div>
+<dialog id="confirmation" aria-labelledby="dialog-heading">
+  <h2 id="dialog-heading"></h2>
+  <dl></dl>
+  <div id="details"></div>
+  <p id="impact"></p>
+  <div class="buttons"><button id="cancel" autofocus>取消</button><button class="primary" id="confirm">确认</button></div>
+</dialog>
 </body>
 </html>

@@ -96,7 +96,7 @@ printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
 flowchart TB
     mcp["智能体 · MCP stdio<br/>internal/tools"] --> bind
     cli["终端 · CLI<br/>cmd/mnemic"] --> bind
-    web["只读 Web 查看器<br/>internal/console"] --> bind
+    web["Web 查看器 · 可单独授权管理<br/>internal/console"] --> bind
     hook["Codex 提问钩子<br/>只读提示与记忆 ID"] --->|--workspace| ws
     bind["项目选择"]
     bind --> named["--project atlas<br/>按名称定位"]
@@ -334,7 +334,19 @@ codex mcp add mnemic -- "$PWD/bin/mnemic" serve --workspace
 
 工作区模式支持 macOS 和 Linux。CLI、MCP 和提示钩子都使用最近的 Git 根目录，嵌套仓库和工作树各自独立。非 Git 目录沿用最近的已初始化祖先，否则以当前目录为根。MCP 启动后固定绑定一个项目，切换项目请重新连接。MCP 和钩子不会自动创建或信任数据库。
 
-项目内的 `.mnemic/memory.db` 保存明文记忆，`config.json` 保存 UUID 和可选显示名。目录内的 `.gitignore` 防止普通 Git 操作误提交。不要强制添加这些文件。运行 `git clean -fdx` 或删除工作树前请另外备份。本机的 `projects.json` 位于用户配置目录下的 `mnemic` 或 `MNEMIC_HOME` 内，只登记项目标识、名称、路径和文件身份，勿将它放入仓库。
+项目内的 `.mnemic/memory.db` 保存明文记忆，`config.json` 保存 UUID 和可选显示名。目录内的 `.gitignore` 防止普通 Git 操作误提交。不要强制添加这些文件。运行 `git clean -fdx` 或删除工作树前请另外备份。本机的 `projects.json` 位于用户配置目录下的 `mnemic` 或 `MNEMIC_HOME` 内，登记项目标识、名称、路径、文件身份和捕获设置，勿将它放入仓库。
+
+**在浏览器管理项目**
+
+原来的查看链接保持只读。在要管理的项目根目录另开一个授权会话。
+
+```sh
+"$M" web --manage --root "$(pwd -P)" --confirm --open
+```
+
+重复传入 `--root` 最多可授权 32 个可信目录，不会自动授权所有子目录。选中项目后，核对全路径和名称，再确认创建、登记、更新位置或移除登记。新项目在创建时生成 ID，已有项目请比对 UUID。更新位置要求原路径已不存在，且目录和数据库的文件身份保持不变。遇到副本、ID 冲突或权限异常时，请先在本机核实。目录丢失时可传入登记时的原绝对路径，移除登记会撤销捕获权限并保留项目文件。
+
+不要分享链接。管理会话有效期 15 分钟，多个标签页共用一次选择。单次确认在一分钟后或切换项目时失效。点击「结束管理」撤销授权，或按 Ctrl+C 停止服务。若未收到响应，先运行 `"$M" projects` 检查结果。详见[授权和恢复说明](SECURITY.md#local-management)。
 
 **迁移、移动和恢复**
 

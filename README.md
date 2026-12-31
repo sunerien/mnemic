@@ -96,7 +96,7 @@ One Go binary provides four entry points. Each entry point resolves the project 
 flowchart TB
     mcp["Agent · MCP over stdio<br/>internal/tools"] --> bind
     cli["Terminal · CLI<br/>cmd/mnemic"] --> bind
-    web["Read-only web viewer<br/>internal/console"] --> bind
+    web["Web viewer · opt-in management<br/>internal/console"] --> bind
     hook["Codex prompt hook<br/>Read-only hints"] --->|--workspace| ws
     bind["Project selection"]
     bind --> named["--project atlas<br/>Look up by name"]
@@ -334,7 +334,19 @@ Restart Codex and start a new session in your project. Mnemic asks the agent to 
 
 Workspace mode supports macOS and Linux. The CLI, MCP server and prompt hook use the nearest Git root, including nested repositories and worktrees. Outside Git they reuse the nearest initialized ancestor or start at the working directory. A running MCP server stays bound to one project. Reconnect when switching repositories. Neither MCP nor the hook silently creates or trusts a store.
 
-The project contains plaintext memory in `.mnemic/memory.db` and its UUID and optional name in `.mnemic/config.json`. An internal `.gitignore` prevents ordinary staging. Never force-add these files. Back up separately before running `git clean -fdx` or removing a worktree. The private `projects.json` in the user configuration directory under `mnemic` or in `MNEMIC_HOME` records only identity, name, path and filesystem identifiers. Keep it outside checkouts.
+The project contains plaintext memory in `.mnemic/memory.db` and its UUID and optional name in `.mnemic/config.json`. An internal `.gitignore` prevents ordinary staging. Never force-add these files. Back up separately before running `git clean -fdx` or removing a worktree. The private `projects.json` in the user configuration directory under `mnemic` or in `MNEMIC_HOME` records identity, name, path, filesystem identifiers and capture settings. Keep it outside checkouts.
+
+**Manage workspaces in the browser**
+
+Viewer links stay read-only. From the exact project root, start a separate management session.
+
+```sh
+"$M" web --manage --root "$(pwd -P)" --confirm --open
+```
+
+Repeat `--root` for up to 32 trusted directories. This grants no access to arbitrary descendants. Select a directory, check its full path and name, then confirm creation, registration, a move or removal. Creation assigns a new ID. For an existing database compare its UUID. A move must preserve the directory and database identities and leave the old path absent. Copies, conflicting IDs or unsafe permissions require local investigation. Provide the old absolute path of a missing registration to forget it. Forgetting keeps the files and revokes local capture permission.
+
+Keep the link private. One session lasts 15 minutes, shared by its tabs. Each confirmation expires after one minute or when you switch projects. Use the end button to revoke access or Ctrl+C to stop the process. After a lost response, check `"$M" projects` before trying again. See [access and recovery](SECURITY.md#local-management).
 
 **Migration, moves and recovery**
 

@@ -1,6 +1,6 @@
 # Working on Mnemic
 
-Mnemic provides local, persistent project memory through MCP. A single Go executable runs offline. The CLI and read-only web viewer are optional interfaces to the same storage.
+Mnemic provides local, persistent project memory through MCP. A single Go executable runs offline. The CLI and local Web console are optional interfaces to the same storage.
 
 ## Before changing code
 
@@ -21,7 +21,7 @@ Mnemic provides local, persistent project memory through MCP. A single Go execut
 | `internal/profile` | Section classification and safe Markdown rendering |
 | `internal/provider` | Explicit loopback inference adapters, no storage access |
 | `evaluation` | Frozen policy comparisons, disposable experiments, local predictions and independent review |
-| `internal/console` | Read-only loopback viewer and embedded assets |
+| `internal/console` | Loopback viewer, separately authorized management sessions and embedded assets |
 
 Keep transport code out of the memory package. Put SQL and transaction boundaries in the memory package. Avoid catch-all helper packages. Preserve the ability to build with `CGO_ENABLED=0`. Avoid new runtimes, mandatory network services and background processes.
 
@@ -33,7 +33,7 @@ Keep transport code out of the memory package. Put SQL and transaction boundarie
 - Recheck status and base revision inside the write transaction. Commit record, evidence, search and audit changes together. Reject unsupported schema versions and mismatched project metadata.
 - Keep trusted source and intent assignment, profile publication, irreversible purge and archive import local to the operator. Preserve original provenance. Exercise preview, rollback and re-open on synthetic data before using any new storage format.
 - Keep vector caches tied to active evidence, project and model revision. Never persist query embeddings. Inference runs outside database locks. Recheck current evidence before committing each batch.
-- Keep viewer access on loopback with process-scoped authorization. Never embed actual credentials, database contents or local paths in distributed assets.
+- Keep viewer access on loopback with process-scoped authorization. Never upgrade viewer links to management. Approve exact roots in the CLI and bind changes to the current selection and one-use confirmation. Verify identity under the registry lock. Never embed actual credentials, database contents or local paths in distributed assets.
 
 ## Implementation and verification
 
