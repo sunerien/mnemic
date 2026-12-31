@@ -33,13 +33,13 @@ const diagnostics = (() => {
     add(details, "summary", "统计范围与排序规则");
     add(details, "small", "数量为当前项目状态。冲突按已有生效记忆的待审核提案数计算。主库空间含空闲页，不含日志和备份。");
     add(details, "small", "只检索当前生效版本。旧版本可从决策轨迹核对。未审核、已删除或撤回的内容不参与排名。");
-    add(details, "small", "关键词取前 128 条，实体或主题取前 200 条。每路贡献为 1 ÷ (60 + 名次)，相加后取前 5 条。同分按记忆 ID 排序。");
+    add(details, "small", "关键词取前 128 条，实体或主题取前 200 条。每路贡献为 1 ÷ (60 + 名次)，相加后按需试算衰减，取前 5 条。同分按记忆 ID 排序。");
   }
 
   function match(m, score, number, sample) {
     const el = add($("section"), "article", "");
     el.className = "ranked";
-    add(el, "b", "RRF " + score.score.toFixed(6)).className = "match-score";
+    add(el, "b", (score.retention ? "衰减后 " : "RRF ") + score.score.toFixed(6)).className = "match-score";
     add(el, "h2", number + " · " + (m.key || "未分类"));
     add(el, "p", m.current_value);
     const signals = add(el, "div", "");
@@ -49,14 +49,19 @@ const diagnostics = (() => {
       add(signals, "span", component ? `${label} #${component.rank} · +${component.contribution.toFixed(6)}`
         : label + " 未入选");
     }
+    if (score.retention) {
+      const d = score.retention;
+      const rule = d.pinned ? "置顶免衰减" : d.half_life_days ? "半衰期 " + d.half_life_days + " 天" : "不按时间衰减";
+      add(el, "small", `${retention.kind(d.kind)} · ${rule} · 已过 ${d.age_days.toFixed(1)} 天 · 原分 ${d.score_before_decay.toFixed(6)}`);
+    }
     add(el, "small", sample ? `本条证据出现在 ${sample.hits[m.evidence_id]} / ${sample.requests} 次已记录召回中`
       : "本条证据的召回频率未知");
     add(el, "code", "证据 " + m.evidence_id);
     timeline(el, m.id);
   }
 
-  function render(info) {
-    $("#status").textContent = "只读分析 · 关键词与实体融合 · 不保存查询，不强化记忆。向量、精排和衰减未启用。";
+  function render(info, preview) {
+    $("#status").textContent = "只读分析 · 不保存查询，不强化记忆。向量和精排未启用。" + (preview ? "本次试算衰减。" : "衰减未启用。");
     overview(info);
     const r = info.result;
     if (!r) return;

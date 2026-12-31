@@ -236,9 +236,24 @@ Hybrid mode (`--hybrid`) combines FTS5, topics and entity labels using reciproca
 
 ### Inspect a local recall
 
-Open **召回分析** in a viewer or management session. Enter a query to run the same offline ranking as `recall --hybrid`. Each result shows its current evidence ID, keyword and entity contributions and a link to the decision timeline. The inspector explains empty results and the top-five cutoff. It runs without models, decay, replay, reinforcement or trace writes. Switching projects clears the query and results.
+Open **召回分析** in a viewer or management session. Enter a query to run the same offline ranking as `recall --hybrid`. Each result shows its current evidence ID, keyword and entity contributions and a link to the decision timeline. The inspector explains empty results and the top-five cutoff. Decay starts off. Switch on the simulation to see the age, half-life and effect on each score. The inspector runs without models, replay, reinforcement or trace writes. Switching projects clears the query and results.
 
 The counters show visible active and deleted records and the current review queue. A conflict is a pending proposal against an active record, so multiple proposals can count for one topic. Storage is allocated SQLite pages including free pages, excluding journals and backups. Recall frequency uses up to the 100 most recently recorded requests in this project, including abstentions. A result counts only when the returned record and evidence IDs both match. The displayed interval runs from the first sample to the last. Missing or unreadable samples show as unavailable. Untraced traffic is outside this measure.
+
+### Let progress notes age faster than constraints
+
+Use `observe --kind constraint` for an engineering requirement. By default its salience halves in 365 days. Decisions and experiences take 90 days, preferences 30 and progress notes 7. Ordinary facts and older untyped records keep their baseline. Mnemic leaves historical evidence intact.
+
+```sh
+./bin/mnemic retention --project research
+./bin/mnemic retention --project research --days 180,60,14,3 --confirm
+./bin/mnemic recall --project research --query 'local store' --hybrid --decay
+./bin/mnemic retention --project research --reset --confirm
+```
+
+**衰减策略** shows saved and default settings. A management session can preview and confirm changes. Use whole days from 1 to 36,500 with constraint ≥ decision > preference > progress. Saving sets the policy for subsequent requests in that project. It takes effect only with `--hybrid --decay` on `recall` or `serve`. A temporary `--half-lives 90,30,7` overrides the last three values under the same ordering rule.
+
+The clock starts at creation or the latest recorded confirmation. A profile pin keeps a matching record at full salience. It cannot bring back a deleted or retracted record. The optional `--min-salience` floor drops scores strictly below it. A confirmed trace records the policy revision and periods, the count below the floor, and ranking inputs for returned hits. Resetting the periods leaves pins and evidence untouched. Import any legacy archive into a fresh project before changing settings.
 
 ### How hybrid recall selects evidence
 
@@ -358,7 +373,7 @@ Keep the link private. One session lasts 15 minutes, shared by its tabs. Each co
 
 With a management link, open an active record and choose **修正**. Compare the current and proposed values before confirming. A correction publishes new user evidence and keeps prior versions. JSON fields still require valid JSON. The structured key stays the same. Entity tags remain attached to the original evidence. If another tab edits the memory or changes its status, reload and review the new state before retrying.
 
-- **置顶到画像** selects the record for the project profile, like `profile-set --include`. Run `"$M" consolidate --workspace --confirm` to publish changed selections. **取消置顶** immediately hides the reference. Membership never changes ranking, evidence authority or visibility rules.
+- **置顶到画像** selects the record for the project profile, like `profile-set --include`. Run `"$M" consolidate --workspace --confirm` to publish changed selections. **取消置顶** immediately hides the reference. A pin bypasses optional decay. Evidence authority and visibility stay the same.
 - **删除记忆** removes the record from recall, preserves history and rejects outstanding proposals. Review the affected count. **已删除 → 恢复记忆** requires separate confirmation. Restore keeps prior membership but does not recover proposals or cached vectors. Archived legacy rows remain unavailable for restoration. Permanent erasure is outside the console.
 
 **Review one proposal at a time**
@@ -522,7 +537,7 @@ Each project keeps normalized vectors in SQLite, separated by endpoint, model an
 
 ## Data and upgrades
 
-**Before opening an existing Go v1, v2 or v3 project**, stop every process using it and copy its entire private directory. Opening the project automatically upgrades it to SQLite schema v4 in a transaction. Even a read or import preview opens the store. Roll back with the old binary and the untouched copy. Published v1 versions use recording time for both clocks. Earlier scores and unversioned duplicates may be unavailable. Reconstructed decision rows are marked `pre-v4`.
+**Before opening a Go project with schema v1 through v4**, stop every process using it and copy its entire private directory. A writable open upgrades the database to schema v5 in a transaction. This includes CLI reads that open a writable store. A read-only workspace viewer can still open v4 with default half-lives. Roll back with the old binary and the untouched copy. Published v1 versions use recording time for both clocks. Earlier scores and unversioned duplicates may be unavailable. Reconstructed decision rows are marked `pre-v4`.
 
 - `init --project NAME` prints the storage directory and stable project UUID. The default is `mnemic` under Go's user configuration directory. On macOS this is `~/Library/Application Support/mnemic`. Set `MNEMIC_HOME` to the same dedicated absolute directory for the CLI and MCP host to override it.
 - Each named project uses `project-<name>.db`. Keep directories private (0700) and files private (0600). SQLite data, exports and backups are plaintext. See [security](SECURITY.md).

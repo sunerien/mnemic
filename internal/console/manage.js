@@ -10,6 +10,7 @@ const manage = (() => {
     ...changes.labels,
     ...review.labels,
     ...transfers.labels,
+    ...retention.labels,
     create: ["创建项目", "在这个目录下新建 .mnemic 并登记到本机。"],
     register: ["登记项目", "仅登记你信任的本地数据库。请核对目录和项目 ID。"],
     locate: ["更新位置", "用新位置替换原来的登记。需要重新设置捕获权限。"],
@@ -26,6 +27,8 @@ const manage = (() => {
 
   function clear() {
     serial++;
+    $("#simulate").hidden = true;
+    $("#simulate input").checked = false;
     scope = query = "";
     $('form input').value = "";
     $("section").replaceChildren();
@@ -73,7 +76,7 @@ const manage = (() => {
   function lock(value) {
     busy = value;
     for (const el of document.querySelectorAll("#projects button, #workspace button, dialog button, .actions button")) el.disabled = value;
-    for (const el of document.querySelectorAll("nav, form, footer")) el.inert = value;
+    for (const el of document.querySelectorAll("nav, form, footer, .policy-fields, #simulate")) el.inert = value;
   }
 
   async function select(slot) {
@@ -121,7 +124,8 @@ const manage = (() => {
       const [title, effect] = labels[info.action];
       ticket = info.ticket;
       pendingAction = {action: info.action, id: data.id};
-      if (review.handles(info.action)) review.compare($("#details"), info.details);
+      if (retention.handles(info.action)) retention.compare(info.details);
+      else if (review.handles(info.action)) review.compare($("#details"), info.details);
       else if (transfers.handles(info.action)) transfers.describe(info);
       else if (info.details) changes.describe(info.details, info.action);
       $("#dialog-heading").textContent = "确认" + title;
@@ -141,7 +145,10 @@ const manage = (() => {
       $("#confirmation").showModal();
     } catch (e) {
       if (!session) return;
-      if (transfers.handles(data.action)) {
+      if (retention.handles(data.action)) {
+        if (e.message === "400") notice("请检查半衰期的范围和顺序。", true);
+        else conflict("策略可能已变更，请重新加载核对。");
+      } else if (transfers.handles(data.action)) {
         notice(transfers.failure(data.action, e.message), true);
       } else if (review.handles(data.action) && e.message === "409") {
         await reviewConflict();
@@ -167,7 +174,7 @@ const manage = (() => {
     try {
       const index = await post("confirm", data);
       if (index) {
-        if (id) {
+        if (id || retention.handles(action)) {
           session = index.management;
           notice(labels[action][0] + "操作已保存。");
           await load(action === "edit" ? id : undefined);
@@ -178,6 +185,7 @@ const manage = (() => {
       }
     } catch (e) {
       if (session && review.handles(action) && e.message === "409") await reviewConflict();
+      else if (session && retention.handles(action)) conflict("策略可能已变更或确认已过期，请重新加载核对。");
       else if (session && transfers.handles(action)) notice("未确认完成。请先核对目标目录或项目内容再重试。", true);
       else if (session) conflict(id ? "未确认保存。预览可能已过期或记忆已有变化，请重新加载核对。"
         : "操作未确认。预览可能已过期或项目已变动，请用 mnemic projects 核实后再试。");

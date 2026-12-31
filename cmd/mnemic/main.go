@@ -57,6 +57,8 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
   recall     --query words [--hybrid] [--reinforce --confirm]
 
   Hybrid options for serve and recall: --current-time --decay --replay --models [--token-budget N]
+  retention  Show saved and default half-lives. Set --days 365,90,30,7 or --reset with --confirm
+             Order: engineering constraint, decision, preference, progress. Requires --hybrid --decay for ranking.
   With --decay: --half-lives 90,30,7 (days) and --min-salience 0..1
   Optional --weights JSON for hybrid ranking (keyword, entity and vector).
   For hybrid recall: --eligible-at RFC3339 or --current-time. Write scores with --trace --confirm.
@@ -140,7 +142,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var project, id, key, query, sourceProject, destination, display, mode string
 	var confirm, accept, reject, markdown, openBrowser, workspace, all, taskHints bool
 	var roots []string
-	var manage, hasTransfer bool
+	var manage, hasTransfer, resetRetention bool
+	var days string
 	var transfer ws.TransferOptions
 	var revision, depth int
 	var evidence string
@@ -150,6 +153,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
 	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
 	switch cmd {
+	case "retention":
+		write()
+		fs.StringVar(&days, "days", "", "half-lives in days")
+		fs.BoolVar(&resetRetention, "reset", false, "restore default half-lives")
 	case "capture":
 		write()
 		fs.StringVar(&mode, "mode", "", "manual, confirm, or drafts")
@@ -238,7 +245,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 				emptyOption = true
 			}
 		}
-		if f.Name == "mode" && mode == "" {
+		if (f.Name == "mode" && mode == "") || (f.Name == "days" && days == "") || (f.Name == "reset" && !resetRetention) {
 			emptyOption = true
 		}
 		if f.Name == "workspace" || f.Name == "project" {
@@ -322,6 +329,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	switch cmd {
 	case "init":
 		result = map[string]string{"project": db.Name, "project_id": db.ID, "directory": path}
+	case "retention":
+		result, err = retention(ctx, db, days, resetRetention, confirm)
 	case "capture":
 		if mode != "" {
 			access, err = access.SetCapture(mode, confirm)

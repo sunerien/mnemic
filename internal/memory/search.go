@@ -13,6 +13,8 @@ import (
 )
 
 type SearchOptions struct {
+	policy                                    RetentionState
+	belowFloor                                int
 	Trace, CurrentTime                        bool
 	EligibleAt                                time.Time
 	MinSalience                               float64
@@ -65,10 +67,10 @@ func (o SearchOptions) Validate() error {
 }
 
 func (s *Store) Search(ctx context.Context, q string, o SearchOptions) (SearchResult, error) {
-	return s.search(ctx, q, o, nil)
+	return s.search(ctx, q, o, nil, time.Now().UTC())
 }
 
-func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize *int) (SearchResult, error) {
+func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize *int, at time.Time) (SearchResult, error) {
 	var empty SearchResult
 	if err := o.Validate(); err != nil {
 		return empty, err
@@ -86,7 +88,22 @@ func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize 
 		o.Budget = &n
 	}
 	if o.CurrentTime {
-		o.EligibleAt = time.Now().UTC()
+		o.EligibleAt = at
+	}
+	if o.Decay {
+		state, err := s.Retention(ctx)
+		if err != nil {
+			return empty, err
+		}
+		if o.HalfLives.Valid() {
+			state.Effective.Decision = o.HalfLives.Decision
+			state.Effective.Preference = o.HalfLives.Preference
+			state.Effective.Progress = o.HalfLives.Progress
+			if !state.Effective.Valid() {
+				return empty, ErrInvalid
+			}
+		}
+		o.policy = state
 	}
 	cut := cutoff(o.EligibleAt)
 	var lexical Result
@@ -128,7 +145,8 @@ func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize 
 		*poolSize = candidates
 	}
 	if o.Decay {
-		ranked, err = s.projectSalience(ctx, ranked, pool, o, time.Now())
+		ranked, err = s.projectSalience(ctx, ranked, pool, o, at)
+		o.belowFloor = candidates - len(ranked)
 		if err != nil {
 			return empty, err
 		}
@@ -254,7 +272,8 @@ func (s *Store) projectSalience(ctx context.Context, ranked []retrieval.Match, p
 	encoded, _ := json.Marshal(ids)
 	// Fetch all candidates from one SQLite snapshot, including the most recent
 	// confirmation for each record. A concurrent replacement invalidates the page.
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.evidence_id,o.kind,coalesce(t.confirmed_at,r.created_at),min(1,coalesce(l.salience,o.importance)+coalesce(b.boost,0))
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.evidence_id,o.kind,coalesce(t.confirmed_at,r.created_at),min(1,coalesce(l.salience,o.importance)+coalesce(b.boost,0)),
+ EXISTS(SELECT 1 FROM profile_members p WHERE p.record_id=r.id)
  FROM current_memory r JOIN observations o ON o.record_id=r.id AND o.evidence_id=r.evidence_id
  JOIN decision_trace t ON t.seq=(SELECT max(seq) FROM decision_trace WHERE record_id=r.id)
  LEFT JOIN reinforcement b ON b.evidence_id=r.evidence_id
@@ -265,11 +284,16 @@ func (s *Store) projectSalience(ctx context.Context, ranked []retrieval.Match, p
 		return nil, err
 	}
 	defer rows.Close()
-	projections := make(map[string]float64, len(ranked))
+	type adjustment struct {
+		detail retrieval.Projection
+		value  float64
+	}
+	projections := make(map[string]adjustment, len(ranked))
 	for rows.Next() {
 		var id, evidence, kind, at string
 		var strength float64
-		if err := rows.Scan(&id, &evidence, &kind, &at, &strength); err != nil {
+		var pinned bool
+		if err := rows.Scan(&id, &evidence, &kind, &at, &strength, &pinned); err != nil {
 			return nil, err
 		}
 		if pool[id].EvidenceID != evidence {
@@ -280,11 +304,8 @@ func (s *Store) projectSalience(ctx context.Context, ranked []retrieval.Match, p
 			return nil, ErrUnsafe
 		}
 		days := now.Sub(t).Hours() / 24
-		v := retrieval.Decay(kind, strength, days)
-		if o.HalfLives.Valid() {
-			v = o.HalfLives.Project(kind, strength, days)
-		}
-		projections[id] = v
+		detail, v := o.policy.Effective.Project(kind, strength, days, pinned)
+		projections[id] = adjustment{detail, v}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -294,10 +315,13 @@ func (s *Store) projectSalience(ctx context.Context, ranked []retrieval.Match, p
 	}
 	out := ranked[:0]
 	for _, m := range ranked {
-		v := projections[m.ID]
+		a := projections[m.ID]
+		v := a.value
 		if v < o.MinSalience {
 			continue
 		}
+		a.detail.Before = m.Score
+		m.Retention = &a.detail
 		m.Projected = &v
 		m.Score = retrieval.Adjust(m.Score, v, .5)
 		out = append(out, m)

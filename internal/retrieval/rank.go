@@ -22,6 +22,7 @@ type Component struct {
 }
 
 type Match struct {
+	Retention  *Projection `json:"retention,omitempty"`
 	ID         string      `json:"id"`
 	Score      float64     `json:"score"`
 	Components []Component `json:"components"`
@@ -108,22 +109,15 @@ func (p HalfLives) Valid() bool {
 	return p.Decision > p.Preference && p.Preference > p.Progress && p.Progress > 0
 }
 func (p HalfLives) Project(kind string, baseline, days float64) float64 {
-	var half int
-	switch kind {
-	case "decision", "experience":
-		half = p.Decision
-	case "preference":
-		half = p.Preference
-	case "progress":
-		half = p.Progress
-	default:
-		return baseline
-	}
-	return baseline * math.Exp2(-max(0, days)/float64(half))
+	policy := DefaultPolicy()
+	policy.Decision, policy.Preference, policy.Progress = p.Decision, p.Preference, p.Progress
+	_, v := policy.Project(kind, baseline, days, false)
+	return v
 }
 
 func Decay(kind string, baseline, days float64) float64 {
-	return HalfLives{90, 30, 7}.Project(kind, baseline, days)
+	_, v := DefaultPolicy().Project(kind, baseline, days, false)
+	return v
 }
 
 func Adjust(base, salience, weight float64) float64 {

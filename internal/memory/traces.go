@@ -25,19 +25,22 @@ const eligible = ` AND (?='' OR EXISTS (SELECT 1 FROM observations clock
  WHERE clock.evidence_id=m.evidence_id AND clock.record_id=m.id AND rtrim(clock.valid_at,'Z')<=?)) `
 
 type RetrievalSettings struct {
-	Weights     map[string]float64   `json:"weights,omitempty"`
-	Vector      bool                 `json:"vector"`
-	Rerank      bool                 `json:"rerank"`
-	Replay      bool                 `json:"replay"`
-	Authority   bool                 `json:"authority"`
-	Reinforce   bool                 `json:"reinforce"`
-	Decay       bool                 `json:"decay"`
-	MinSalience float64              `json:"min_salience,omitempty"`
-	HalfLives   *retrieval.HalfLives `json:"half_lives,omitempty"`
-	Budget      *int                 `json:"budget,omitempty"`
-	EligibleAt  *time.Time           `json:"eligible_at,omitempty"`
-	ValidAt     *time.Time           `json:"valid_at,omitempty"`
-	KnownAt     *time.Time           `json:"known_at,omitempty"`
+	ConstraintDays int                  `json:"constraint_days,omitempty"`
+	PolicyRevision *int64               `json:"policy_revision,omitempty"`
+	BelowFloor     int                  `json:"below_floor,omitempty"`
+	Weights        map[string]float64   `json:"weights,omitempty"`
+	Vector         bool                 `json:"vector"`
+	Rerank         bool                 `json:"rerank"`
+	Replay         bool                 `json:"replay"`
+	Authority      bool                 `json:"authority"`
+	Reinforce      bool                 `json:"reinforce"`
+	Decay          bool                 `json:"decay"`
+	MinSalience    float64              `json:"min_salience,omitempty"`
+	HalfLives      *retrieval.HalfLives `json:"half_lives,omitempty"`
+	Budget         *int                 `json:"budget,omitempty"`
+	EligibleAt     *time.Time           `json:"eligible_at,omitempty"`
+	ValidAt        *time.Time           `json:"valid_at,omitempty"`
+	KnownAt        *time.Time           `json:"known_at,omitempty"`
 }
 
 type Hit struct {
@@ -71,11 +74,11 @@ func writeTrace(tx *sql.Tx, o SearchOptions, count int, anchors map[string]strin
 		ValidAt: point(o.Window.ValidAt), KnownAt: point(o.Window.KnownAt),
 	}
 	if o.Decay {
-		v := o.HalfLives
-		if !v.Valid() {
-			v = retrieval.HalfLives{Decision: 90, Preference: 30, Progress: 7}
-		}
+		v := o.policy.Effective.Lives()
 		s.HalfLives = &v
+		s.ConstraintDays = o.policy.Effective.Constraint
+		s.PolicyRevision = &o.policy.Revision
+		s.BelowFloor = o.belowFloor
 	}
 	t := Trace{ID: uuid.NewString(), At: now(), Settings: s, Candidates: count, Abstained: r.Abstained, Hits: []Hit{}, Tokens: r.Tokens}
 	for i, m := range r.Memories {

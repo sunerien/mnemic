@@ -31,9 +31,17 @@ type RecallSample struct {
 }
 
 func (s *Store) Inspect(ctx context.Context, q string) (Inspection, error) {
+	return s.inspect(ctx, q, false)
+}
+
+func (s *Store) InspectDecay(ctx context.Context, q string) (Inspection, error) {
+	return s.inspect(ctx, q, true)
+}
+
+func (s *Store) inspect(ctx context.Context, q string, decay bool) (Inspection, error) {
 	var v Inspection
 	if q != "" {
-		res, err := s.search(ctx, q, SearchOptions{Hybrid: true}, &v.Candidates)
+		res, err := s.search(ctx, q, SearchOptions{Hybrid: true, Decay: decay}, &v.Candidates, time.Now().UTC())
 		if err != nil {
 			return Inspection{}, err
 		}
