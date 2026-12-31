@@ -113,6 +113,9 @@ func WithOptions(db *memory.Store, opts Options) *mcp.Server {
 		if op.name == "recall" && search.Hybrid {
 			op.description = "Find up to five active matches using project ranking. Check abstained. Replayed evidence may have no version."
 		}
+		if (op.name == "recall" || op.name == "recall_at") && search.ContextPolicy != "" {
+			op.description += " The local token estimate covers only context. [n] cites memories[n-1]. Check selection for omissions."
+		}
 		if op.name == "recall" {
 			op.description = "Use before project work to check relevant decisions. " + op.description
 		}

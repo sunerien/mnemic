@@ -4,6 +4,25 @@ The six-method fixture, long-horizon checks and two Oracle retrieval modes ran l
 
 See [the protocol and commands](README.md) for inputs, controls and privacy boundaries. These figures describe the SQLite v4 implementation and the local experimental settings. The standard MCP launch uses keyword retrieval.
 
+## Offline task context comparison
+
+[Protocol and command](README.md#context-selection) · [Frozen inputs](context_test.go). This is a separate selection test with nine synthetic candidate lists and ten designated record IDs. Each cell shows target IDs kept and estimated context tokens. The same frame and estimator apply to both.
+
+| Case | Prefix | Task |
+| --- | --- | --- |
+| Long first entry, Chinese and English | 0/2 · 0 | 2/2 · 17 |
+| Repeated policy, additional decision | 1/2 · 25 | 2/2 · 22 |
+| Pinned rule with a replacement | 0/1 · 7 | 1/1 · 7 |
+| Explicit prerequisite | 0/1 · 7 | 1/1 · 7 |
+| Recent progress | 0/1 · 7 | 1/1 · 7 |
+| Today's task against an older constraint | 1/1 · 7 | 0/1 · 7 |
+| One-token limit | 0/1 · 0 | 0/1 · 0 |
+| Duplicate prose | 1/1 · 25 | 1/1 · 13 |
+| Empty pool | No targets · 0 | No targets · 0 |
+| **Total** | **3/10 · 78** | **8/10 · 80** |
+
+Task selection spent two more estimated tokens overall. Skipping repeated text saved 15, while filling space after the long entry used 17. The type bonus displaced the intended task in one case. Neither policy could fit the one-token case. The deliberately small stress cases measure packing behavior. They cannot predict real-world recall, model token counts or answer quality.
+
 ## Synthetic decisions
 
 Two complete runs of `go run ./evaluation/benchmark` produced byte-identical JSON on this machine. Each method answered the same 100 questions across 20 isolated projects. The deterministic reader recognizes the generated wording. The input column counts bytes of questions and visible records. The last column bounds the six-measure mean when some rates have no denominator.

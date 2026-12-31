@@ -59,6 +59,7 @@ func (r *researchFlags) register(fs *flag.FlagSet, cmd string) {
 		fs.BoolVar(&r.search.Decay, "decay", false, "apply salience projection")
 		fs.BoolVar(&r.search.Replay, "replay", false, "verify current answers via replay")
 		fs.BoolVar(&r.models, "models", false, "use configured local retrieval models")
+		fs.StringVar(&r.search.ContextPolicy, "context-policy", "", "offline task or prefix selection")
 		fs.IntVar(&r.budget, "token-budget", -1, "maximum context tokens")
 		if cmd == "serve" {
 			fs.BoolVar(&r.history, "history", false, "expose active memory history and profiles")
@@ -76,7 +77,7 @@ func (r *researchFlags) bind(fs *flag.FlagSet, cmd string, confirm bool) error {
 		switch f.Name {
 		case "half-lives", "min-salience":
 			invalid = invalid || !r.search.Decay || f.Value.String() == ""
-		case "eligible-at", "weights", "valid-at", "known-at", "entities", "subject", "event-id":
+		case "context-policy", "eligible-at", "weights", "valid-at", "known-at", "entities", "subject", "event-id":
 			invalid = invalid || f.Value.String() == ""
 		case "token-budget":
 			invalid = invalid || r.budget < 0
@@ -138,7 +139,7 @@ func (r *researchFlags) bind(fs *flag.FlagSet, cmd string, confirm bool) error {
 		return memory.ErrInvalid
 	}
 	if r.budget >= 0 {
-		if !r.search.Models.HasTokenizer() {
+		if r.search.ContextPolicy == "" && !r.search.Models.HasTokenizer() {
 			return memory.ErrInvalid
 		}
 		r.search.Budget = &r.budget

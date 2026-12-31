@@ -59,6 +59,7 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
   Hybrid options for serve and recall: --current-time --decay --replay --models [--token-budget N]
   retention  Show saved and default half-lives. Set --days 365,90,30,7 or --reset with --confirm
              Order: engineering constraint, decision, preference, progress. Requires --hybrid --decay for ranking.
+  Offline: --hybrid --context-policy task|prefix --token-budget N (estimated, no models)
   With --decay: --half-lives 90,30,7 (days) and --min-salience 0..1
   Optional --weights JSON for hybrid ranking (keyword, entity and vector).
   For hybrid recall: --eligible-at RFC3339 or --current-time. Write scores with --trace --confirm.

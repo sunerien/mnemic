@@ -13,6 +13,7 @@ import (
 )
 
 type SearchOptions struct {
+	ContextPolicy                             string
 	policy                                    RetentionState
 	belowFloor                                int
 	Trace, CurrentTime, Links                 bool
@@ -27,8 +28,9 @@ type SearchOptions struct {
 }
 
 type SearchResult struct {
-	Related *LinkGraph `json:"related,omitempty"`
-	TraceID string     `json:"trace_id,omitempty"`
+	Selection *retrieval.Selection `json:"selection,omitempty"`
+	Related   *LinkGraph           `json:"related,omitempty"`
+	TraceID   string               `json:"trace_id,omitempty"`
 	Result
 	Ranking []retrieval.Match `json:"ranking,omitempty"`
 	Context string            `json:"context,omitempty"`
@@ -39,6 +41,9 @@ var ErrPoolLimit = errors.New("local model batch exceeds project limit")
 
 // Validate checks transport-independent constraints before any model call.
 func (o SearchOptions) Validate() error {
+	if o.ContextPolicy != "" && (o.ContextPolicy != retrieval.PrefixPolicy && o.ContextPolicy != retrieval.TaskPolicy || !o.Hybrid || o.Budget == nil || o.Reinforce || o.Models != nil) {
+		return ErrInvalid
+	}
 	if o.Links && (!o.Hybrid || o.Replay) {
 		return ErrInvalid
 	}
@@ -57,7 +62,7 @@ func (o SearchOptions) Validate() error {
 	if (o.Trace || o.Reinforce) && !o.Confirm {
 		return ErrConfirm
 	}
-	if o.Reinforce && (o.Decay || o.Replay) || o.Budget != nil && (!o.Models.HasTokenizer() || *o.Budget < 0 || *o.Budget > 1_000_000) {
+	if o.Reinforce && (o.Decay || o.Replay) || o.Budget != nil && (o.ContextPolicy == "" && !o.Models.HasTokenizer() || *o.Budget < 0 || *o.Budget > 1_000_000) {
 		return ErrInvalid
 	}
 	if _, err := retrieval.Fuse(nil, o.Weights); err != nil {
@@ -208,9 +213,11 @@ func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize 
 		}
 		retrieval.Sort(ranked)
 	}
-	ranked = ranked[:min(5, len(ranked))]
+	if o.ContextPolicy == "" {
+		ranked = ranked[:min(5, len(ranked))]
+	}
 	result := SearchResult{Result: Result{Memories: []Memory{}}}
-	if o.Budget != nil && len(ranked) > 0 {
+	if o.ContextPolicy == "" && o.Budget != nil && len(ranked) > 0 {
 		n, text, count, err := retrieval.Pack(texts(), *o.Budget, func(block string) (int, error) { return o.Models.Count(ctx, block) })
 		if err != nil {
 			return empty, err
@@ -220,11 +227,19 @@ func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize 
 		result.Tokens = &count
 	}
 	result.Abstained = len(ranked) == 0
-	if result.Abstained && !o.Trace {
+	if result.Abstained && !o.Trace && o.ContextPolicy == "" {
 		return result, nil
 	}
-	result.Ranking = ranked
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
+		if o.ContextPolicy != "" {
+			selected, err := s.selectContext(tx, o, ranked, anchors, pool, at, candidates, &result)
+			if err != nil {
+				return err
+			}
+			ranked = selected
+			result.Abstained = len(ranked) == 0
+		}
+		result.Ranking = ranked
 		for _, r := range ranked {
 			m := pool[r.ID]
 			var n int

@@ -301,7 +301,18 @@ flowchart TB
     class vec opt
 ```
 
-[internal/retrieval](internal/retrieval) handles fusion and budget packing. Vector search, reranking and token counting each require the corresponding [local model capability](internal/provider). If replay finds no applicable evidence, the candidate drops out. Today's value never fills that gap.
+[internal/retrieval](internal/retrieval) handles fusion and budget packing. Vector search, reranking and provider token counts each require the corresponding [local model capability](internal/provider). If replay finds no applicable evidence, the candidate drops out. Today's value never fills that gap.
+
+### Fit task memory into a small window
+
+```sh
+./bin/mnemic recall --workspace --query storage --hybrid --context-policy task --token-budget 200
+./bin/mnemic serve --workspace --hybrid --context-policy task --token-budget 200
+```
+
+Use `task` to choose up to five whole entries from at most 20 matches. It rewards relevance, durable types, recent evidence, pins and confirmed prerequisites or replacements. It skips exact duplicate prose and tries shorter entries after a budget miss. Use `prefix` for a control that stops at the first miss. See the [weights, limits and measured misses](evaluation/README.md#context-selection).
+
+Both policies run offline. They estimate the **context field only** by rounding up its UTF-8 byte length divided by three, including JSON quoting, numbers and newlines. Other result fields and host prompts are outside the estimate. `[1]` cites `memories[0].evidence_id`. If nothing fits, expect `abstained: true`, zero tokens and no context. `selection` explains omissions with IDs and counts. Leave off `--context-policy` to keep ordinary recall or the existing tokenizer-backed `--models --token-budget` path.
 
 ### Structured evidence and project profiles
 
