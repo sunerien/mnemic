@@ -150,15 +150,22 @@ async function load(reveal) {
   $("section").replaceChildren();
   $("footer").hidden = true;
   diagnostics.form(view === "inspect");
-  $("form").hidden = view === "pending" || view === "profile";
+  $("form").hidden = view === "pending" || view === "profile" || view === "retention";
+  $("#simulate").hidden = view !== "inspect";
   const status = $("#status");
   status.textContent = "正在读取…";
   const params = new URLSearchParams({offset});
   if (query) params.set("q", query);
   try {
     if (view === "inspect") {
-      const info = await read("inspect", query);
-      if (request === serial) diagnostics.render(info);
+      const preview = $("#simulate input").checked;
+      const info = await read(preview ? "inspect-decay" : "inspect", query);
+      if (request === serial) diagnostics.render(info, preview);
+      return;
+    }
+    if (view === "retention") {
+      const state = await read(view);
+      if (request === serial) retention.render(state);
       return;
     }
     const rows = await read(view === "profile" ? view : view + "?" + params);
@@ -174,6 +181,7 @@ async function load(reveal) {
     if (request === serial) status.textContent = scope ? "此项目暂不可用，请检查目录和本机登记信息。" : "读取失败，请重新打开终端中打印的完整链接。";
   }
 }
+$("#simulate input").onchange = () => load();
 $("form").onsubmit = (event) => {
   event.preventDefault();
   query = $('form input').value.trim();
@@ -185,6 +193,7 @@ for (const button of document.querySelectorAll("nav button")) {
     $('[aria-pressed="true"]').setAttribute("aria-pressed", "false");
     button.setAttribute("aria-pressed", "true");
     view = button.dataset.view;
+    $("#simulate input").checked = false;
     query = $('form input').value = "";
     offset = 0;
     load();

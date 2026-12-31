@@ -147,3 +147,14 @@ dialog:has(.review-pair) { width:min(92%,780px) }
   .indicators dd { font-size:19px }
   nav button { font-size:14px; padding:9px 4px }
 }
+#simulate { color:#435d84; font-size:14px }
+#simulate input { margin:14px 4px 0 0; accent-color:#2159d2 }
+.policy-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:18px 0 }
+.policy-fields label { font-size:14px; font-weight:600 }
+.policy-fields input, .policy-fields b { display:block; width:100%; margin:6px 0; font-size:18px; font-variant-numeric:tabular-nums }
+.policy-fields small { font-weight:400 }
+.policy-buttons { margin:18px 0 0 }
+@media (max-width:680px) {
+  .policy-fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  nav:not([hidden]) { display:grid; grid-template-columns:repeat(3,1fr) }
+}

@@ -112,12 +112,12 @@ func (e AuditEvent) valid() bool {
 		return false
 	}
 	switch e.Action {
-	case "retain", "delete_memory", "restore", "review", "extract", "reinforce", "profile", "purge", "import", "backup":
+	case "retain", "delete_memory", "restore", "review", "extract", "reinforce", "profile", "purge", "import", "backup", "retention":
 	default:
 		return false
 	}
 	switch e.Outcome {
-	case "denied", "skipped", "pending", "created", "merged", "create", "extend", "strengthen", "weaken", "ignore", "supersede", "retract", "accepted", "rejected", "corroborated", "expired", "deleted", "active", "boosted", "included", "excluded", "published", "completed", "prepared":
+	case "denied", "skipped", "pending", "created", "merged", "create", "extend", "strengthen", "weaken", "ignore", "supersede", "retract", "accepted", "rejected", "corroborated", "expired", "deleted", "active", "boosted", "included", "excluded", "published", "completed", "prepared", "updated":
 		return true
 	}
 	return false

@@ -71,7 +71,7 @@ func specificity(in Input) float64 {
 	}
 }
 
-var utilities = map[string]float64{"decision": .8, "experience": .8, "progress": .7, "preference": .6, "fact": .5}
+var utilities = map[string]float64{"constraint": .8, "decision": .8, "experience": .8, "progress": .7, "preference": .6, "fact": .5}
 
 func Validate(in Input) error {
 	_, ok := utilities[in.Kind]

@@ -24,11 +24,27 @@ func OpenWorkspaceFile(file, id string, readOnly bool) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, recordID: uuid.NewString}
 	var version int
-	if db.QueryRow("PRAGMA user_version").Scan(&version) != nil || version != schemaVersion ||
+	if db.QueryRow("PRAGMA user_version").Scan(&version) != nil || version < 4 || version > schemaVersion ||
 		db.QueryRow("SELECT name,id FROM project WHERE singleton=1").Scan(&s.Name, &s.ID) != nil ||
 		!projectName.MatchString(s.Name) || !ValidID(id) || s.ID != id {
 		db.Close()
 		return nil, ErrUnsafe
+	}
+	if !readOnly && version < schemaVersion {
+		if err = s.transaction(context.Background(), func(tx *sql.Tx) error {
+			var current int
+			var valid bool
+			if err := tx.QueryRow("PRAGMA user_version").Scan(&current); err != nil || current < 4 || current > schemaVersion {
+				return ErrUnsafe
+			}
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project WHERE singleton=1 AND id=? AND name=?)", id, s.Name).Scan(&valid); err != nil || !valid {
+				return ErrUnsafe
+			}
+			return upgradeCurrent(tx, current)
+		}); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return s, nil
 }

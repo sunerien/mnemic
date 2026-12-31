@@ -263,6 +263,13 @@ func approve(tx *sql.Tx, id, eid string, rev int) error {
 		if rev == 1 {
 			return ErrUnsafe
 		}
+		// A text-only human correction carries the published policy type
+		// forward. A scored proposal supplies its own explicit type instead.
+		if err = tx.QueryRow(`SELECT o.kind FROM versions v JOIN observations o
+ ON o.record_id=v.record_id AND o.evidence_id=v.evidence_id
+ WHERE v.record_id=? AND v.revision=?`, id, rev-1).Scan(&kind); err != nil {
+			return err
+		}
 	default:
 		return err
 	}

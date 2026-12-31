@@ -210,6 +210,9 @@ func (m *management) write(w http.ResponseWriter, r *http.Request, view string) 
 
 func (m *management) preview(w http.ResponseWriter, r *http.Request, f fields, g workspace.Grant) {
 	switch f["action"] {
+	case "retention", "retention-reset":
+		m.previewRetention(w, r, f, g)
+		return
 	case "backup", "import":
 		m.previewTransfer(w, r, f, g)
 		return
