@@ -112,7 +112,7 @@ func (e AuditEvent) valid() bool {
 		return false
 	}
 	switch e.Action {
-	case "retain", "delete_memory", "restore", "review", "extract", "reinforce", "profile", "purge", "import", "backup", "retention":
+	case "retain", "delete_memory", "restore", "review", "extract", "reinforce", "profile", "purge", "import", "backup", "retention", "link", "unlink":
 	default:
 		return false
 	}

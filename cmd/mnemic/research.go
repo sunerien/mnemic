@@ -46,6 +46,7 @@ func (r *researchFlags) register(fs *flag.FlagSet, cmd string) {
 		fs.BoolVar(&r.search.CurrentTime, "current-time", false, "only current anchors already valid now")
 		fs.StringVar(&r.weights, "weights", "", "weighted fusion JSON")
 		if cmd == "recall" {
+			fs.BoolVar(&r.search.Links, "links", false, "show direct links for current matches")
 			fs.BoolVar(&r.search.Trace, "trace", false, "save ranking metadata with --confirm")
 			fs.StringVar(&r.eligibleAt, "eligible-at", "", "eligibility cutoff for current anchors")
 			fs.StringVar(&r.validAt, "valid-at", "", "replay validity cutoff")

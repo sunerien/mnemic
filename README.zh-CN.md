@@ -255,6 +255,22 @@ printf '%s' 'Atlas uses local time.' | ./bin/mnemic retain --project atlas --key
 
 从创建时间或最近一次记录的确认时间起算。置顶到画像的记忆匹配查询后保持最高显著性，已删除或已撤回的记忆仍会排除。可选的 `--min-salience` 只过滤严格低于该值的记录。确认写入轨迹后，可以查看策略修订号、各类半衰期、低于阈值的数量和返回项的排序依据。重置策略会保留置顶和证据。若要导入旧版归档，请先在全新项目中导入，再调整策略。
 
+### 跨主题追踪决策
+
+先用 `get` 核实同一项目里两条生效中的记忆。将下面的占位符换成记忆 ID 和当前证据 ID。解除关联时使用创建关系时返回的关系 ID。
+
+```sh
+./bin/mnemic link --workspace --id DECISION --evidence-id DECISION_EVIDENCE \
+  --relation depends_on --target CONSTRAINT --target-evidence CONSTRAINT_EVIDENCE --confirm
+./bin/mnemic links --workspace --id DECISION --depth 2 --limit 10
+./bin/mnemic recall --workspace --query storage --hybrid --links
+./bin/mnemic unlink --workspace --id LINK_ID --confirm
+```
+
+从起点读向终点。决策可以依赖约束（`depends_on`），事件可以导致变更（`causes`），新规则可以替代旧规则（`supersedes`）。声明关系不会自动停用记忆。循环检查统一沿前置条件的方向追溯，遇到 `causes` 则反向追溯。可达记录超过 4096 条时拒绝写入。
+
+`links` 双向查询，从近到远，最多走三层、返回 50 条关系、读取 512 行候选。若 `truncated` 为真，结果可能不完整。每条关系同时列出确认时的证据和查询时解析出的版本，方便发现后来发生的修正。加上 `--known-at RFC3339` 可查看历史发布状态，时间范围包含创建时刻，不含解除时刻。两端目前都须生效。删除会隐藏关系，恢复后可再次查看，永久清除会一并清除相关关系。CLI 混合检索可附带最多 20 条直接关系，不会注入关联正文。`--links` 不能和回放同时使用。
+
 ### 混合检索如何选择证据
 
 [检索流程](internal/memory/search.go)先找到当前生效的记忆，再按需回放。查询 `storage` 能命中现在的 Redis 决定，随后把生效时间限定到二月，就能取回当时的 SQLite。只搜旧值 `SQLite` 可能在第一步就找不到这条记忆。
@@ -498,7 +514,7 @@ args = ["serve", "--project", "atlas"]
 - 在逐条确认模式中展示完整主题和原文。获得确认后调用 `retain`，传入这两项、返回的 `event_id`、`preview_id` 和 `confirm: true`。重试时复用事件 UUID，重启后也一样。`duplicate` 表示同一事件已经提交，`skip` 表示没有建议。
 - 版本变化后需要重新预览和确认。已删除的主题需先显式恢复。预览 ID 只用于核对状态，MCP 客户端仍须落实人工确认。
 
-需要历史记录时，在 `serve` 启动参数里加上 `--history`，即可多用五个只读工具。`get_profile` 读取已发布的项目画像。`memory_timeline` 展示决定的演变和争议证据。`memory_lineage` 接收记忆 `id`、当前 `evidence_id` 和 `depth`（1 或 2），回溯已发布版本。`replay_memory` 按 ID 回放一条记忆。`recall_at` 按问题检索，需提供 `valid_at` 或 `known_at`，也可以同时提供。开启后，客户端能看到部分生效记忆的旧值。如果只需当前值，请保留默认配置。
+需要历史记录时，在 `serve` 启动参数里加上 `--history`，即可多用六个只读工具。`memory_links` 根据 `id` 查找已确认的关系，可选参数有 `depth`、`limit` 和 `known_at`。`get_profile` 读取已发布的项目画像。`memory_timeline` 展示决定的演变和争议证据。`memory_lineage` 接收记忆 `id`、当前 `evidence_id` 和 `depth`（1 或 2），回溯已发布版本。`replay_memory` 按 ID 回放一条记忆。`recall_at` 按问题检索，需提供 `valid_at` 或 `known_at`，也可以同时提供。开启后，客户端能看到部分生效记忆的旧值。如果只需当前值，请保留默认配置。
 
 用 `serve --project atlas --hybrid --replay` 启动时，普通 `recall` 调用会使用混合检索和回放。如果还要指定历史时间点，请另加 `--history`。
 
@@ -537,7 +553,7 @@ export MNEMIC_LOCAL_MODELS='{"base":"http://127.0.0.1:8000","embed":"local-embed
 
 ## 数据与升级
 
-**打开数据库结构为 v1 至 v4 的 Go 项目前**，先停止所有访问该项目的进程，并完整复制私有数据目录。首次以可写方式打开时会在事务内升级到 SQLite 结构 v5，包括以可写方式打开数据库的 CLI 查询。只读工作区查看器仍可读取 v4，并使用默认半衰期。回滚时请用原二进制文件和升级前的副本。v1 已发布版本的生效时间与记录时间均取记录时刻，部分旧评分和未生成版本的重复佐证无法重建。根据旧操作补出的决策轨迹带有 `pre-v4` 标记。
+**打开数据库结构为 v1 至 v5 的 Go 项目前**，先停止所有访问该项目的进程，并完整复制私有数据目录。首次以可写方式打开时会在事务内升级到 SQLite 结构 v6，包括以可写方式打开数据库的 CLI 查询。只读工作区查看器仍可读取 v4 和 v5，读取 v4 时使用默认半衰期。回滚时请用原二进制文件和升级前的副本。v1 已发布版本的生效时间与记录时间均取记录时刻，部分旧评分和未生成版本的重复佐证无法重建。根据旧操作补出的决策轨迹带有 `pre-v4` 标记。
 
 - `init --project NAME` 会打印数据目录和稳定的项目 UUID。默认目录为 Go 用户配置目录下的 `mnemic`，macOS 上通常是 `~/Library/Application Support/mnemic`。自定义时，将 CLI 和 MCP 客户端的 `MNEMIC_HOME` 设为同一个专用绝对路径。
 - 每个具名项目对应 `project-<name>.db`。请使用私有目录和文件，权限分别为 0700 和 0600。SQLite、导出文件和备份都以明文保存，详见[安全策略](SECURITY.md)。
