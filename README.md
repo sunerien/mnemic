@@ -50,7 +50,7 @@ CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
 ./bin/mnemic init --project atlas
 ```
 
-Project names start with a lowercase ASCII letter or digit and contain up to 64 characters including `.`, `_` and `-`. Running `init` again reopens the same project. Other commands refuse to create a missing project.
+Project names start with a lowercase ASCII letter or digit and contain up to 64 characters including `.`, `_` and `-`. Running `init` again reopens the same project. Other commands in named project mode refuse to create a missing project.
 
 ### Record a decision
 
@@ -210,6 +210,39 @@ The [local results](evaluation/RESULTS.md) measure three different things. The f
 Oracle supplies relevant sessions in advance. The retrieval counts exclude 30 abstention questions and measure access to evidence. The generated Oracle answers have no independent quality score. See the [evaluation guide](evaluation/README.md) for reproduction commands, controls and limits.
 
 ## Codex and MCP
+
+### Use memory across workspaces
+
+To ask “Which database did we choose?” without naming a tool, run this once from the Mnemic checkout. Check `codex mcp list` first. If `mnemic` already exists, edit its `args` in place to preserve custom settings. Choose either this mode or the fixed project below.
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
+codex mcp add mnemic -- "$PWD/bin/mnemic" serve --workspace
+```
+
+Restart Codex and start a new session in your project. Mnemic asks the agent to check relevant decisions before project work and propose the exact key and text before saving a durable choice. The host decides whether to follow that guidance. Try “We've decided to use SQLite,” review and approve the proposed entry, then ask “Which database did we choose?” in another session. Review conflicts with `mnemic pending --workspace`.
+
+`--workspace` binds at process startup to the nearest Git root. It checks ancestor `.git` markers without reading their contents. Outside Git it uses the current directory. `serve --workspace` initializes a separate local store per physical path. Other clones, worktrees and moved directories get distinct stores. Reusing a path reopens its store. Existing named projects such as `demo` stay separate.
+
+From the target directory, run `/absolute/path/to/mnemic/start.sh --workspace` to view the same memory. CLI commands accept `--workspace` in place of `--project NAME`. Check that your host launches the server in the intended directory and reconnect when switching repositories. Use a fixed project if your host always launches from one directory.
+
+### Optional lookup on each prompt
+
+To search before the agent calls tools, add the following to `~/.codex/config.toml` in workspace mode only. Substitute the absolute path to the same trusted executable.
+
+```toml
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = '"/absolute/path/to/mnemic/bin/mnemic" codex-hook --workspace'
+timeout = 5
+```
+
+Restart Codex and review and trust this [hook](https://developers.openai.com/codex/hooks/) in `/hooks`. A user-level hook receives every submitted prompt, including those from other workspaces. For a single trusted project, use its `.codex/config.toml` instead. Remove the hook block to disable it.
+
+The hook searches locally using the first 1,000 characters of the trimmed prompt, up to 32 distinct terms. It never stores the prompt, reads transcripts or calls a model. Codex receives fixed guidance and up to five active IDs. The agent can read the corresponding text with `get_memory`. Missing stores and empty results yield guidance alone. Events are limited to 256 KiB. Your host and model still process prompts and tool results according to their own settings.
+
+### Bind to one named project
 
 Run `echo "$PWD/bin/mnemic"` in the repository root to get the absolute path. Use it for `command` in your Codex MCP configuration. Keep the same project name and OS account used for `init`.
 

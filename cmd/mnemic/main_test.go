@@ -76,6 +76,9 @@ func TestCommands(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("MNEMIC_STDIO_TEST") == "workspace" {
+		os.Exit(mainCode([]string{"serve", "--workspace", "--history"}))
+	}
 	if os.Getenv("MNEMIC_STDIO_TEST") != "1" {
 		os.Exit(m.Run())
 	}

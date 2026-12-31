@@ -66,3 +66,9 @@ start 0 atlas
 if "$root/start.sh" ../invalid >/dev/null 2>&1; then
   exit 1
 fi
+
+# Resolve the caller's workspace before switching to the build directory.
+mkdir -p workspace/.git workspace/src
+cd workspace/src
+start 0 --workspace
+"$root/bin/mnemic" list --workspace | grep -qx '\[\]'

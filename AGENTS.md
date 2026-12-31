@@ -27,7 +27,7 @@ Keep transport code out of the memory package. Put SQL and transaction boundarie
 
 ## MCP and data rules
 
-- Bind the project at startup. Tool arguments cannot select a database, project, file or service. Keep `serve` stdout exclusively for MCP. Connecting must never import conversations or inspect the repository.
+- Bind the project at startup. Tool arguments cannot select a database, project, file or service. Keep `serve` stdout exclusively for MCP. Connecting must never import conversations or read repository contents. Workspace mode may check ancestor Git marker metadata. Keep prompt hooks local and return only fixed guidance and validated active IDs.
 - Obtain explicit approval for each `retain`, `extract` or `delete_memory` before sending `confirm: true`. Show the proposed text or deletion target first. Check the result before retrying an ambiguous write. Never log raw payloads, unknown arguments or private storage paths in errors.
 - Expose historical evidence through the optional history tools only for active records. Check membership and visibility when dereferencing profiles. Respect `recall` abstention. Pending proposals require explicit local review. Keep evidence immutable. Do not copy content into audit events or restore deleted records implicitly.
 - Recheck status and base revision inside the write transaction. Commit record, evidence, search and audit changes together. Reject unsupported schema versions and mismatched project metadata.
