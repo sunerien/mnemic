@@ -203,6 +203,11 @@ func (m *management) write(w http.ResponseWriter, r *http.Request, view string) 
 }
 
 func (m *management) preview(w http.ResponseWriter, r *http.Request, f fields, g workspace.Grant) {
+	switch f["action"] {
+	case "edit", "delete", "restore", "pin", "unpin":
+		m.previewMemory(w, r, f, g)
+		return
+	}
 	action, name := f["action"], f["name"]
 	if action == "" || !f.only("action", "name") || action != "create" && len(f) != 1 {
 		w.WriteHeader(400)

@@ -230,7 +230,7 @@ History shows up to 100 accepted revisions, newest first. Deleted records stay o
 
 SQLite FTS5 ranks keyword matches against active keys and text. Recall uses up to 32 distinct terms, splits Han runs into overlapping pairs, supports single Han characters and joins terms with OR. The default path runs no embedding or language model. For exact fragments use `list --q`. Check the underlying record before acting on a match.
 
-Run `./bin/mnemic web --project atlas` to print a private loopback URL. Open the full link to browse records, proposals, versions, the decision timeline for each active memory and the latest published project profile. The viewer currently uses Chinese labels. Refreshing clears access, so reopen the original link. Stop the viewer with Ctrl+C. Approvals and restores are CLI operations. See `./bin/mnemic --help` for all commands.
+Run `./bin/mnemic web --project atlas` to print a private loopback URL. Open the full link to browse records, proposals, versions, the decision timeline for each active memory and the latest published project profile. The viewer currently uses Chinese labels. Refreshing clears access, so reopen the original link. Stop the viewer with Ctrl+C. This link cannot change a record. See `./bin/mnemic --help` for all commands.
 
 Hybrid mode (`--hybrid`) combines FTS5, topics and entity labels using reciprocal rank fusion. Optional flags include `--decay` and `--weights '{"keyword":0.7,"entity":0.3}'`. Only the CLI can explicitly reinforce selected evidence with `recall --hybrid --reinforce --confirm`. This is incompatible with decay and replay.
 
@@ -347,6 +347,13 @@ Viewer links stay read-only. From the exact project root, start a separate manag
 Repeat `--root` for up to 32 trusted directories. This grants no access to arbitrary descendants. Select a directory, check its full path and name, then confirm creation, registration, a move or removal. Creation assigns a new ID. For an existing database compare its UUID. A move must preserve the directory and database identities and leave the old path absent. Copies, conflicting IDs or unsafe permissions require local investigation. Provide the old absolute path of a missing registration to forget it. Forgetting keeps the files and revokes local capture permission.
 
 Keep the link private. One session lasts 15 minutes, shared by its tabs. Each confirmation expires after one minute or when you switch projects. Use the end button to revoke access or Ctrl+C to stop the process. After a lost response, check `"$M" projects` before trying again. See [access and recovery](SECURITY.md#local-management).
+
+**Correct, pin or retire a memory**
+
+With a management link, open an active record and choose **修正**. Compare the current and proposed values before confirming. A correction publishes new user evidence and keeps prior versions. JSON fields still require valid JSON. The structured key stays the same. Entity tags remain attached to the original evidence. If another tab edits the memory or changes its status, reload and review the new state before retrying.
+
+- **置顶到画像** selects the record for the project profile, like `profile-set --include`. Run `"$M" consolidate --workspace --confirm` to publish changed selections. **取消置顶** immediately hides the reference. Membership never changes ranking, evidence authority or visibility rules.
+- **删除记忆** removes the record from recall, preserves history and rejects outstanding proposals. Review the affected count. **已删除 → 恢复记忆** requires separate confirmation. Restore keeps prior membership but does not recover proposals or cached vectors. Archived legacy rows remain unavailable for restoration. Permanent erasure is outside the console.
 
 **Migration, moves and recovery**
 

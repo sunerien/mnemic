@@ -96,43 +96,51 @@ type Status struct {
 }
 
 func (s *Store) SetDeleted(ctx context.Context, id string, deleted, confirm bool) (Status, error) {
-	action, from, to := "delete_memory", "active", "deleted"
-	if !deleted {
-		action, from, to = "restore", to, from
-	}
+	action, _, to := deletion(deleted)
 	if !confirm {
 		return Status{}, s.Deny(ctx, action)
 	}
 	if !ValidID(id) {
 		return Status{}, ErrInvalid
 	}
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		err := change(tx, "UPDATE records SET status=? WHERE id=? AND status=? AND id IN (SELECT id FROM current_memory WHERE status<>'retracted') AND NOT EXISTS (SELECT 1 FROM legacy_records l WHERE l.record_id=records.id AND l.status NOT IN ('active','deleted'))", to, id, from)
-		if errors.Is(err, ErrConflict) {
-			var exists int
-			qerr := tx.QueryRow("SELECT 1 FROM records WHERE id=?", id).Scan(&exists)
-			if errors.Is(qerr, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			if qerr != nil {
-				return qerr
-			}
-		}
-		if err != nil {
-			return err
-		}
-		if deleted {
-			if err = rejectOutstanding(tx, id); err != nil {
-				return err
-			}
-		}
-		if err = reindex(tx, id); err != nil {
-			return err
-		}
-		return audit(tx, action, to, id)
-	})
+	err := s.transaction(ctx, func(tx *sql.Tx) error { return setDeleted(tx, id, deleted) })
 	if err != nil {
 		return Status{}, err
 	}
 	return Status{id, to}, nil
+}
+
+func deletion(deleted bool) (action, from, to string) {
+	action, from, to = "delete_memory", "active", "deleted"
+	if !deleted {
+		action, from, to = "restore", to, from
+	}
+	return action, from, to
+}
+
+func setDeleted(tx *sql.Tx, id string, deleted bool) error {
+	action, from, to := deletion(deleted)
+	err := change(tx, "UPDATE records SET status=? WHERE id=? AND status=? AND id IN (SELECT id FROM current_memory WHERE status<>'retracted') AND NOT EXISTS (SELECT 1 FROM legacy_records l WHERE l.record_id=records.id AND l.status NOT IN ('active','deleted'))", to, id, from)
+	if errors.Is(err, ErrConflict) {
+		var exists int
+		qerr := tx.QueryRow("SELECT 1 FROM records WHERE id=?", id).Scan(&exists)
+		if errors.Is(qerr, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if qerr != nil {
+			return qerr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if deleted {
+		if err = rejectOutstanding(tx, id); err != nil {
+			return err
+		}
+	}
+	if err = reindex(tx, id); err != nil {
+		return err
+	}
+	return audit(tx, action, to, id)
 }

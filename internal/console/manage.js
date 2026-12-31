@@ -7,12 +7,13 @@ const manage = (() => {
     unregistered: ["待登记", "register"], conflict: ["身份冲突", null]
   };
   const labels = {
+    ...changes.labels,
     create: ["创建项目", "在这个目录下新建 .mnemic 并登记到本机。"],
     register: ["登记项目", "仅登记你信任的本地数据库。请核对目录和项目 ID。"],
     locate: ["更新位置", "用新位置替换原来的登记。需要重新设置捕获权限。"],
     forget: ["移除登记", "移除本机登记和捕获权限。目录和记忆数据库都会保留。"]
   };
-  let session, ticket, timer, busy = false;
+  let session, ticket, timer, pendingAction, busy = false;
 
   function notice(message, error = false) {
     const box = $("#notice");
@@ -59,7 +60,7 @@ const manage = (() => {
       stop("管理已结束，或另一标签页已切换项目。请重新打开有效链接。");
       return;
     }
-    if (!res.ok) throw new Error("conflict");
+    if (!res.ok) throw new Error(String(res.status));
     if (action === "revoke" || action === "cancel") return;
     const body = await res.json();
     if (session === active) return body;
@@ -67,7 +68,8 @@ const manage = (() => {
 
   function lock(value) {
     busy = value;
-    for (const el of document.querySelectorAll("#projects button, #workspace button, dialog button")) el.disabled = value;
+    for (const el of document.querySelectorAll("#projects button, #workspace button, dialog button, .actions button")) el.disabled = value;
+    for (const el of document.querySelectorAll("nav, form, footer")) el.inert = value;
   }
 
   async function select(slot) {
@@ -83,7 +85,8 @@ const manage = (() => {
   }
 
   function dismiss() {
-    ticket = null;
+    ticket = pendingAction = null;
+    changes.clear();
     $("#confirmation").close();
     $("dialog dl").replaceChildren();
     $("#details").replaceChildren();
@@ -96,6 +99,14 @@ const manage = (() => {
     try { await post("cancel", data); } catch { /* No changes requested. */ }
   }
 
+  function conflict(message) {
+    notice(message, true);
+    if (scope) add($("#notice"), "button", "重新加载").onclick = () => {
+      notice("");
+      load();
+    };
+  }
+
   async function preview(data) {
     if (busy || !session) return;
     lock(true);
@@ -105,6 +116,8 @@ const manage = (() => {
       if (!info) return;
       const [title, effect] = labels[info.action];
       ticket = info.ticket;
+      pendingAction = {action: info.action, id: data.id};
+      if (info.details) changes.describe(info.details, info.action);
       $("#dialog-heading").textContent = "确认" + title;
       $("#impact").textContent = effect;
       const p = info.project;
@@ -117,27 +130,40 @@ const manage = (() => {
         add(list, "dd", value);
       }
       $("#confirm").textContent = title;
-      $("#confirm").classList.toggle("danger", info.action === "forget");
+      $("#confirm").classList.toggle("danger", ["forget", "delete"].includes(info.action));
       lock(false);
       $("#confirmation").showModal();
-    } catch {
-      if (session) notice("无法预览。请核对名称和本机目录，重新授权后再试。", true);
+    } catch (e) {
+      if (!session) return;
+      if (e.message === "400" && data.action === "edit") {
+        notice("修改未通过校验。请检查内容、JSON 格式、长度和敏感信息。", true);
+      } else {
+        conflict("无法预览。项目或记忆可能已变动，请核实后再试。");
+      }
     } finally { lock(false); }
   }
 
   async function confirm() {
     if (busy || !ticket) return;
     lock(true);
+    const {action, id} = pendingAction;
     const data = {ticket};
     dismiss();
     try {
       const index = await post("confirm", data);
       if (index) {
-        show(index);
-        notice("项目登记已更新。");
+        if (id) {
+          session = index.management;
+          notice(labels[action][0] + "操作已保存。");
+          await load(action === "edit" ? id : undefined);
+        } else {
+          show(index);
+          notice("项目登记已更新。");
+        }
       }
     } catch {
-      if (session) notice("操作未确认。预览可能已过期或项目已变动，请用 mnemic projects 核实后再试。", true);
+      if (session) conflict(id ? "未确认保存。预览可能已过期或记忆已有变化，请重新加载核对。"
+        : "操作未确认。预览可能已过期或项目已变动，请用 mnemic projects 核实后再试。");
     } finally { lock(false); }
   }
 
@@ -219,5 +245,5 @@ const manage = (() => {
     if (index.projects.length && session.selected === "-1") select(index.projects[0].slot);
     window.addEventListener("pagehide", () => stop());
   }
-  return {start, stop, selection: () => session?.selection};
+  return {start, stop, preview, selection: () => session?.selection};
 })();

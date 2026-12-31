@@ -19,38 +19,40 @@ func (s *Store) SetProfile(ctx context.Context, id string, include, confirm bool
 	if !ValidID(id) {
 		return ErrInvalid
 	}
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		var active, member bool
-		if err := tx.QueryRow(`SELECT status='active',EXISTS(SELECT 1 FROM profile_members WHERE record_id=?) FROM current_memory WHERE id=?`, id, id).Scan(&active, &member); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if include && !active {
+	return s.transaction(ctx, func(tx *sql.Tx) error { return setProfile(tx, id, include) })
+}
+
+func setProfile(tx *sql.Tx, id string, include bool) error {
+	var active, member bool
+	if err := tx.QueryRow(`SELECT status='active',EXISTS(SELECT 1 FROM profile_members WHERE record_id=?) FROM current_memory WHERE id=?`, id, id).Scan(&active, &member); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
-		if include == member {
-			return nil
-		}
-		outcome := "excluded"
-		if include {
-			var count int
-			if err := tx.QueryRow("SELECT count(*) FROM profile_members").Scan(&count); err != nil {
-				return err
-			}
-			if count >= maxMembers {
-				return ErrPoolLimit
-			}
-			if err := change(tx, "INSERT INTO profile_members VALUES(?)", id); err != nil {
-				return err
-			}
-			outcome = "included"
-		} else if err := change(tx, "DELETE FROM profile_members WHERE record_id=?", id); err != nil {
+		return err
+	}
+	if include && !active {
+		return ErrNotFound
+	}
+	if include == member {
+		return nil
+	}
+	outcome := "excluded"
+	if include {
+		var count int
+		if err := tx.QueryRow("SELECT count(*) FROM profile_members").Scan(&count); err != nil {
 			return err
 		}
-		return audit(tx, "profile", outcome, id)
-	})
+		if count >= maxMembers {
+			return ErrPoolLimit
+		}
+		if err := change(tx, "INSERT INTO profile_members VALUES(?)", id); err != nil {
+			return err
+		}
+		outcome = "included"
+	} else if err := change(tx, "DELETE FROM profile_members WHERE record_id=?", id); err != nil {
+		return err
+	}
+	return audit(tx, "profile", outcome, id)
 }
 
 type reference struct{ section, id, evidence string }
