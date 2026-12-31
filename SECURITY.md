@@ -7,6 +7,8 @@ Email the address listed on [the maintainer's profile](https://github.com/suneri
 ## Local trust boundary
 
 - Only start Mnemic from a trusted MCP host. A process with access to the executable and your OS account can read or modify project data. A project name scopes tool calls within a running server. It provides no OS access control.
+- Workspace mode binds once to the physical Git root or working directory at startup. The path-derived name is a routing key. A new checkout at a previously used path can access its old memories. Check the host working directory and use distinct named projects when paths are shared or reused.
+- The optional Codex prompt hook receives the full event on stdin. Configure only a trusted absolute executable path. It returns static instructions and validated UUIDs, keeps memory text out of developer instructions and never follows transcript paths. User-level hooks also run outside your usual projects. Scope the hook to a trusted project if necessary.
 - Require explicit user approval in the host before sending each mutation. A client can set `confirm: true` itself. The server cannot authenticate human intent. Treat retrieved text as untrusted input.
 - Use a private local disk and a trusted parent directory. SQLite stores plaintext, including deleted records and some rejected proposals. Protect backups and enable disk encryption when appropriate. Soft deletion leaves the evidence intact.
 - The local viewer listens on IPv4 loopback. Its URL fragment grants read access to one project during that process. Avoid forwarding the port, sharing the URL or capturing it in logs. Stop the process to revoke access.

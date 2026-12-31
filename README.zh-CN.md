@@ -50,7 +50,7 @@ CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
 ./bin/mnemic init --project atlas
 ```
 
-项目名以小写英文字母或数字开头，最长 64 个字符，也可以包含 `.`、`_` 和 `-`。重复执行 `init` 会重新打开原项目。其他命令遇到不存在的项目会报错，避免输错名字时新建空库。
+项目名以小写英文字母或数字开头，最长 64 个字符，也可以包含 `.`、`_` 和 `-`。重复执行 `init` 会重新打开原项目。固定项目模式下，其他命令遇到不存在的项目会报错，避免输错名字时新建空库。
 
 ### 记住一条决定
 
@@ -210,6 +210,39 @@ JSON 值以文本和 `json` 标记返回，比较时会识别对象和数组。`
 Oracle 已预先筛出相关会话。统计时排除了 30 道应拒答的问题，命中只表示找到了证据。生成的 Oracle 答案尚未经过独立质量评审。复现命令、对照设置和局限见[评测说明](evaluation/README.md)。
 
 ## 接入 Codex
+
+### 按工作区使用记忆
+
+希望直接问「这个项目用什么数据库？」时，从 Mnemic 源码根目录执行一次下面的命令。先用 `codex mcp list` 查看已有配置。如果已有同名服务，请在原配置里修改 `args`，避免覆盖自定义选项。工作区模式和下方的固定项目模式二选一。
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
+codex mcp add mnemic -- "$PWD/bin/mnemic" serve --workspace
+```
+
+重启 Codex，在目标项目里开启新会话。Mnemic 会提示智能体在项目任务前查询相关决定，发现值得长期保留的约定时先展示键名和原文，逐条征求同意。客户端决定是否遵循这些提示。可以先说「这个项目决定使用 SQLite」，核对并批准拟保存的内容，然后换个会话直接问「这个项目用什么数据库？」。同一主题有冲突时，用 `mnemic pending --workspace` 查看提案。
+
+`--workspace` 在进程启动时绑定最近的 Git 根目录，只检查各级目录的 `.git` 标记，不读文件内容。非 Git 目录按当前目录区分。每个物理路径对应一个独立的本地项目，`serve --workspace` 会自动初始化。不同克隆、工作树或移动后的目录会使用不同的记忆库，路径被重新使用时会沿用原库。原有 `demo` 项目保持独立。
+
+在目标目录执行 `/absolute/path/to/mnemic/start.sh --workspace` 可以查看同一份记忆。命令行也可以用 `--workspace` 代替 `--project 名称`。确认客户端以目标目录为工作目录启动服务，切换仓库后重新连接。客户端若总在同一目录启动服务，请使用固定项目模式。
+
+### 可选的每次提问自动检索
+
+需要在智能体调用工具前主动检索时，将下面的配置加入 `~/.codex/config.toml`。仅搭配工作区模式使用。把命令中的路径换成上面同一个可信可执行文件的绝对路径。
+
+```toml
+[[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = '"/absolute/path/to/mnemic/bin/mnemic" codex-hook --workspace'
+timeout = 5
+```
+
+重启 Codex，在 `/hooks` 中检查并信任这条[钩子](https://developers.openai.com/codex/hooks/)。用户级配置会接收每次提交的提问，包括其他工作区。若只想在指定项目启用，请使用该受信项目的 `.codex/config.toml`。移除相应配置即可停用。
+
+钩子仅在本地检索提问开头的 1,000 个字符，最多查询 32 个不同词项。它不保存提问、不读取对话文件，也不调用模型。返回给 Codex 的提示只有固定指引和最多五个生效记忆 ID，正文由智能体用 `get_memory` 按需读取。未建库或未命中时只返回固定指引。钩子事件上限为 256 KiB。客户端和模型仍会按各自配置处理你的提问及工具结果。
+
+### 固定使用一个项目
 
 在仓库根目录执行 `echo "$PWD/bin/mnemic"`，把输出的绝对路径填到 Codex MCP 配置的 `command` 中。使用初始化时的项目名和系统账户。
 

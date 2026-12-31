@@ -21,10 +21,14 @@ import (
 )
 
 const help = `Mnemic | local project memory
-Usage: mnemic <command> --project <name> [options]
+Usage: mnemic <command> (--project <name> | --workspace) [options]
+
+  --workspace binds to the nearest Git root or the current directory.
+  serve --workspace initializes its own local store on first use.
 
   init       Create or reopen a project
   serve      Run an MCP server on stdio
+  codex-hook --workspace   Check a Codex UserPromptSubmit event on stdin
   web        [--open]   Print a private viewer URL and optionally open it in a browser
   retain     [--key topic] --confirm   Read a single fact from stdin
   observe    --key topic --source SOURCE [--kind fact] [--intent ASSERT]
@@ -118,15 +122,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var opts researchFlags
 	opts.register(fs, cmd)
 	var project, id, key, query, sourceProject, destination string
-	var confirm, accept, reject, markdown, openBrowser bool
+	var confirm, accept, reject, markdown, openBrowser, workspace bool
 	var revision, depth int
 	var evidence string
 	f := memory.Filter{Limit: 20}
+	fs.BoolVar(&workspace, "workspace", false, "use the current workspace")
 	fs.StringVar(&project, "project", "", "project name")
 	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
 	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
 	switch cmd {
-	case "init", "serve", "index-status":
+	case "init", "serve", "index-status", "codex-hook":
 	case "web":
 		fs.BoolVar(&openBrowser, "open", false, "open the viewer in a browser")
 	case "backup":
@@ -180,8 +185,24 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	// Reject repeated flags, especially competing project names or confirmations.
 	fs.VisitAll(func(f *flag.Flag) { f.Value = &single{Value: f.Value} })
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || project == "" || (cmd == "review" || cmd == "profile-set") && accept == reject {
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (cmd == "review" || cmd == "profile-set") && accept == reject {
 		return memory.ErrInvalid
+	}
+	selectors := 0
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "workspace" || f.Name == "project" {
+			selectors++
+		}
+	})
+	if selectors != 1 || (!workspace && (project == "" || cmd == "codex-hook")) {
+		return memory.ErrInvalid
+	}
+	if workspace {
+		var err error
+		project, err = workspaceProject()
+		if err != nil {
+			return err
+		}
 	}
 	if err := opts.bind(fs, cmd, confirm); err != nil {
 		return err
@@ -190,7 +211,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if err != nil {
 		return err
 	}
-	db, err := memory.Open(path, project, cmd == "init")
+	if cmd == "codex-hook" {
+		return codexHook(ctx, path, project, in, out)
+	}
+	db, err := memory.Open(path, project, cmd == "init" || (workspace && cmd == "serve"))
 	if err != nil {
 		return err
 	}
