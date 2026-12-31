@@ -48,7 +48,10 @@ var v4 string
 //go:embed v5.sql
 var v5 string
 
-const schemaVersion = 5
+//go:embed v6.sql
+var v6 string
+
+const schemaVersion = 6
 
 type Store struct {
 	recordID func() string
@@ -145,7 +148,7 @@ func Open(home, name string, create bool) (*Store, error) {
 			if _, err := tx.Exec("INSERT INTO project VALUES(1,?,?)", name, uuid.NewString()); err != nil {
 				return err
 			}
-		case 1, 2, 3, 4, 5:
+		case 1, 2, 3, 4, 5, 6:
 		default:
 			return ErrUnsafe
 		}
@@ -183,6 +186,11 @@ func Open(home, name string, create bool) (*Store, error) {
 func upgradeCurrent(tx *sql.Tx, version int) error {
 	if version < 5 {
 		if _, err := tx.Exec(v5); err != nil {
+			return err
+		}
+	}
+	if version < 6 {
+		if _, err := tx.Exec(v6); err != nil {
 			return err
 		}
 	}

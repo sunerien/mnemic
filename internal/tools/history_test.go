@@ -40,7 +40,7 @@ func TestOptionalHistoryTools(t *testing.T) {
 	}
 	defer c.Close()
 	tools, err := c.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 12 {
+	if err != nil || len(tools.Tools) != 13 {
 		t.Fatal(tools, err)
 	}
 	for _, x := range tools.Tools {
@@ -61,6 +61,11 @@ func TestOptionalHistoryTools(t *testing.T) {
 		return data
 	}
 	key := `"id":"` + id + `"`
+	call("memory_links", "{"+key+"}", `"links":[]`, false)
+	call("memory_links", "{"+key+`,"known_at":"tomorrow"}`, "INVALID_INPUT", true)
+	call("memory_links", "{"+key+`,"project":"elsewhere"}`, "INVALID_INPUT", true)
+	call("memory_links", "{"+key+`,"depth":4}`, "INVALID_INPUT", true)
+	call("memory_links", "{"+key+`,"limit":51}`, "INVALID_INPUT", true)
 	call("get_profile", "{}", "SQLite", false)
 	call("get_profile", `{"revision":1}`, "SQLite", false)
 	call("get_profile", `{"revision":-1}`, "INVALID_INPUT", true)

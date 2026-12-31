@@ -176,7 +176,7 @@ func TestUpgradeV4WorkspaceOnVerifiedWritableOpen(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "db")
 	s := open(t, home, "old", true)
 	r := keep(t, s, "retained", "decision")
-	if _, err := s.db.Exec("DROP TABLE retention_policy; PRAGMA user_version=4"); err != nil {
+	if _, err := s.db.Exec("DROP TABLE decision_links; DROP INDEX link_visibility; DROP TABLE retention_policy; PRAGMA user_version=4"); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "project-old.db")

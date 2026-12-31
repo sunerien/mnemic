@@ -68,6 +68,11 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
   list       [--q substring] [--deleted] [--limit 20] [--offset 0]
   get        --id memory-id
   history    --id memory-id
+  link       --id source --evidence-id source-version --target target --target-evidence target-version
+             --relation depends_on|causes|supersedes --confirm
+  unlink     --id link-id --confirm
+  links      --id memory-id [--depth 1..3] [--limit 1..50] [--known-at RFC3339]
+             Use recall --hybrid --links for direct links to current matches
   lineage    --id memory-id --evidence-id current-evidence [--depth 1|2]
   timeline   --id memory-id [--limit 20] [--offset 0]   Inspect decisions and confidence
   profile-set --id memory-id (--include | --exclude) --confirm
@@ -147,6 +152,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var transfer ws.TransferOptions
 	var revision, depth int
 	var evidence string
+	var relation memory.Relation
 	f := memory.Filter{Limit: 20}
 	fs.BoolVar(&workspace, "workspace", false, "use the current workspace")
 	fs.StringVar(&project, "project", "", "project name")
@@ -197,13 +203,25 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "retain":
 		write()
 		fs.StringVar(&key, "key", "", "topic")
+	case "link":
+		write()
+		fs.StringVar(&relation.SourceID, "id", "", "source memory")
+		fs.StringVar(&relation.TargetID, "target", "", "target memory")
+		fs.StringVar(&relation.Kind, "relation", "", "directed relationship")
+		fs.StringVar(&relation.SourceEvidence, "evidence-id", "", "current source evidence")
+		fs.StringVar(&relation.TargetEvidence, "target-evidence", "", "current target evidence")
+	case "links":
+		withID()
+		fs.IntVar(&depth, "depth", 1, "maximum link depth")
+		fs.IntVar(&f.Limit, "limit", 20, "maximum links")
+		fs.StringVar(&opts.knownAt, "known-at", "", "recording time cutoff")
 	case "lineage":
 		withID()
 		fs.StringVar(&evidence, "evidence-id", "", "pinned current evidence")
 		fs.IntVar(&depth, "depth", 1, "predecessor depth")
 	case "get", "history", "replay":
 		withID()
-	case "delete", "restore", "purge":
+	case "delete", "restore", "purge", "unlink":
 		withID()
 		write()
 	case "review":
@@ -426,6 +444,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		result, err = db.Get(ctx, id)
 	case "timeline":
 		result, err = db.Timeline(ctx, id, f)
+	case "link":
+		result, err = db.Link(ctx, relation, confirm)
+	case "unlink":
+		at, e := db.Unlink(ctx, id, confirm)
+		err = e
+		result = map[string]any{"id": id, "ended_at": at}
+	case "links":
+		result, err = db.Links(ctx, id, depth, f.Limit, opts.window.KnownAt)
 	case "lineage":
 		result, err = db.Lineage(ctx, id, evidence, depth)
 	case "history":

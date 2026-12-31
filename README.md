@@ -255,6 +255,22 @@ Use `observe --kind constraint` for an engineering requirement. By default its s
 
 The clock starts at creation or the latest recorded confirmation. A profile pin keeps a matching record at full salience. It cannot bring back a deleted or retracted record. The optional `--min-salience` floor drops scores strictly below it. A confirmed trace records the policy revision and periods, the count below the floor, and ranking inputs for returned hits. Resetting the periods leaves pins and evidence untouched. Import any legacy archive into a fresh project before changing settings.
 
+### Trace a decision across topics
+
+Use `get` to verify both current records in the same project. Replace the placeholders with their record and evidence IDs and use the returned link ID for removal.
+
+```sh
+./bin/mnemic link --workspace --id DECISION --evidence-id DECISION_EVIDENCE \
+  --relation depends_on --target CONSTRAINT --target-evidence CONSTRAINT_EVIDENCE --confirm
+./bin/mnemic links --workspace --id DECISION --depth 2 --limit 10
+./bin/mnemic recall --workspace --query storage --hybrid --links
+./bin/mnemic unlink --workspace --id LINK_ID --confirm
+```
+
+Read the relation from source to target. A decision `depends_on` a constraint, an incident `causes` a change, or a new policy `supersedes` an old one. These explicit statements never retire a record. The cycle check follows prerequisites, reversing `causes`, and refuses to exceed 4,096 reachable records.
+
+`links` walks both directions, nearest first, with up to three hops, 50 results and 512 candidate rows. Check `truncated` for partial results. Each link cites the evidence approved at creation and the resolved versions, so a correction remains visible. Add `--known-at RFC3339` to inspect a past publication between creation (inclusive) and unlink (exclusive). Both endpoints must still be active. Deleting a record hides incident links, restoring brings them back and purging erases them. Hybrid CLI recall can show up to 20 direct links alongside current hits. It never injects related text and cannot combine `--links` with replay.
+
 ### How hybrid recall selects evidence
 
 [Search](internal/memory/search.go) finds active memories before replay. Searching for `storage` can find the current Redis decision and then recover SQLite with a February cutoff. Searching for the old value `SQLite` alone can miss the record before replay starts.
@@ -498,7 +514,7 @@ Give `suggest_memory` one settled statement of up to 512 characters, such as “
 - In confirm mode, show the exact key and text. After approval, call `retain` with both fields, the returned `event_id` and `preview_id`, and `confirm: true`. Reuse the same event UUID for retries, even across restarts. A `duplicate` has already been submitted. A `skip` has no proposal.
 - If the version changes, get a new preview and approval. A deleted topic requires explicit restoration. Preview IDs compare state only. Continue to enforce consent in the MCP client.
 
-Add `--history` to the `serve` arguments to expose five additional read tools. `get_profile` reads a published profile. `memory_timeline` shows how a decision changed, including challenges. `memory_lineage` takes `id`, the current `evidence_id` and `depth` (1 or 2) and follows published predecessors. `replay_memory` resolves one record by ID. `recall_at` requires a query and at least one of `valid_at` and `known_at`. These tools can expose earlier values of active records. Leave the flag off when the host should see current values only.
+Add `--history` to the `serve` arguments to expose six additional read tools. `memory_links` follows the confirmed graph with `id`, optional `depth`, `limit` and `known_at`. `get_profile` reads a published profile. `memory_timeline` shows how a decision changed, including challenges. `memory_lineage` takes `id`, the current `evidence_id` and `depth` (1 or 2) and follows published predecessors. `replay_memory` resolves one record by ID. `recall_at` requires a query and at least one of `valid_at` and `known_at`. These tools can expose earlier values of active records. Leave the flag off when the host should see current values only.
 
 To use hybrid ranking and replay for ordinary `recall` calls, launch with `serve --project atlas --hybrid --replay`. Add `--history` separately for explicit date cutoffs.
 
@@ -537,7 +553,7 @@ Each project keeps normalized vectors in SQLite, separated by endpoint, model an
 
 ## Data and upgrades
 
-**Before opening a Go project with schema v1 through v4**, stop every process using it and copy its entire private directory. A writable open upgrades the database to schema v5 in a transaction. This includes CLI reads that open a writable store. A read-only workspace viewer can still open v4 with default half-lives. Roll back with the old binary and the untouched copy. Published v1 versions use recording time for both clocks. Earlier scores and unversioned duplicates may be unavailable. Reconstructed decision rows are marked `pre-v4`.
+**Before opening a Go project with schema v1 through v5**, stop every process using it and copy its entire private directory. A writable open upgrades the database to schema v6 in a transaction. This includes CLI reads that open a writable store. A read-only workspace viewer can still open v4 and v5, with default half-lives on v4. Roll back with the old binary and the untouched copy. Published v1 versions use recording time for both clocks. Earlier scores and unversioned duplicates may be unavailable. Reconstructed decision rows are marked `pre-v4`.
 
 - `init --project NAME` prints the storage directory and stable project UUID. The default is `mnemic` under Go's user configuration directory. On macOS this is `~/Library/Application Support/mnemic`. Set `MNEMIC_HOME` to the same dedicated absolute directory for the CLI and MCP host to override it.
 - Each named project uses `project-<name>.db`. Keep directories private (0700) and files private (0600). SQLite data, exports and backups are plaintext. See [security](SECURITY.md).

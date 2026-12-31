@@ -15,7 +15,7 @@ import (
 type SearchOptions struct {
 	policy                                    RetentionState
 	belowFloor                                int
-	Trace, CurrentTime                        bool
+	Trace, CurrentTime, Links                 bool
 	EligibleAt                                time.Time
 	MinSalience                               float64
 	HalfLives                                 retrieval.HalfLives
@@ -27,7 +27,8 @@ type SearchOptions struct {
 }
 
 type SearchResult struct {
-	TraceID string `json:"trace_id,omitempty"`
+	Related *LinkGraph `json:"related,omitempty"`
+	TraceID string     `json:"trace_id,omitempty"`
 	Result
 	Ranking []retrieval.Match `json:"ranking,omitempty"`
 	Context string            `json:"context,omitempty"`
@@ -38,6 +39,9 @@ var ErrPoolLimit = errors.New("local model batch exceeds project limit")
 
 // Validate checks transport-independent constraints before any model call.
 func (o SearchOptions) Validate() error {
+	if o.Links && (!o.Hybrid || o.Replay) {
+		return ErrInvalid
+	}
 	if !o.Replay && o.Window != (Window{}) {
 		return ErrInvalid
 	}
@@ -240,6 +244,17 @@ func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize 
 				}
 			}
 			result.Memories = append(result.Memories, m)
+		}
+		if o.Links && len(ranked) > 0 {
+			ids := make([]string, len(ranked))
+			for i, m := range ranked {
+				ids[i] = m.ID
+			}
+			graph, err := walkLinks(tx, s.ID, ids, 1, 20, linkWindow{validCut: cut})
+			if err != nil {
+				return err
+			}
+			result.Related = &graph
 		}
 		if o.Trace {
 			return writeTrace(tx, o, candidates, anchors, &result)

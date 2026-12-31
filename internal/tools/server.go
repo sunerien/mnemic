@@ -222,6 +222,8 @@ func (op operation) execute(ctx context.Context, db *memory.Store, raw []byte, s
 	case "get_profile":
 		rev, _ := a["revision"].(int)
 		return db.Profile(ctx, rev)
+	case "memory_links":
+		return memoryLinks(ctx, db, a, f.Limit)
 	case "memory_lineage":
 		return db.Lineage(ctx, a["id"].(string), a["evidence_id"].(string), a["depth"].(int))
 	case "memory_timeline":
