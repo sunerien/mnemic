@@ -13,6 +13,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +26,7 @@ import (
 //go:embed index.html app.js style.css
 var assets embed.FS
 
-func Serve(ctx context.Context, db *memory.Store, out io.Writer) error {
+func Serve(ctx context.Context, db *memory.Store, out io.Writer, openBrowser bool) error {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -31,8 +34,12 @@ func Serve(ctx context.Context, db *memory.Store, out io.Writer) error {
 	defer l.Close()
 	host, key := l.Addr().String(), rand.Text()
 	server := &http.Server{Handler: handler(db, host, key), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
-	if _, err = fmt.Fprintf(out, "http://%s/#%s\n", host, key); err != nil {
+	link := fmt.Sprintf("http://%s/#%s", host, key)
+	if _, err = fmt.Fprintln(out, link); err != nil {
 		return err
+	}
+	if openBrowser {
+		go launchBrowser(ctx, link)
 	}
 	stop := context.AfterFunc(ctx, func() { server.Close() })
 	defer stop()
@@ -41,6 +48,25 @@ func Serve(ctx context.Context, db *memory.Store, out io.Writer) error {
 		return nil
 	}
 	return err
+}
+
+// Never echo opener errors: they can include the private link.
+func launchBrowser(ctx context.Context, link string) {
+	var opener string
+	switch runtime.GOOS {
+	case "darwin":
+		opener = "open"
+	case "linux":
+		if os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
+			opener = "xdg-open"
+		}
+	}
+	if opener != "" && exec.CommandContext(ctx, opener, link).Run() == nil {
+		return
+	}
+	if ctx.Err() == nil {
+		fmt.Fprintln(os.Stderr, "Browser unavailable. Please open the link manually.")
+	}
 }
 
 func handler(db *memory.Store, host, key string) http.Handler {

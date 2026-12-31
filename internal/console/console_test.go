@@ -129,7 +129,7 @@ func TestPrivateViewerProcess(t *testing.T) {
 	defer reader.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, db, out)
+		done <- Serve(ctx, db, out, false)
 		out.Close()
 	}()
 	stop := context.AfterFunc(ctx, func() { reader.Close() })

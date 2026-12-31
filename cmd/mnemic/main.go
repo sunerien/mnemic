@@ -25,7 +25,7 @@ Usage: mnemic <command> --project <name> [options]
 
   init       Create or reopen a project
   serve      Run an MCP server on stdio
-  web        Print a private URL for the local read-only viewer
+  web        [--open]   Print a private viewer URL and optionally open it in a browser
   retain     [--key topic] --confirm   Read a single fact from stdin
   observe    --key topic --source SOURCE [--kind fact] [--intent ASSERT]
              [--subject name] [--entities JSON] [--event-id UUID] [--json]
@@ -118,7 +118,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var opts researchFlags
 	opts.register(fs, cmd)
 	var project, id, key, query, sourceProject, destination string
-	var confirm, accept, reject, markdown bool
+	var confirm, accept, reject, markdown, openBrowser bool
 	var revision, depth int
 	var evidence string
 	f := memory.Filter{Limit: 20}
@@ -126,7 +126,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
 	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
 	switch cmd {
-	case "init", "serve", "web", "index-status":
+	case "init", "serve", "index-status":
+	case "web":
+		fs.BoolVar(&openBrowser, "open", false, "open the viewer in a browser")
 	case "backup":
 		write()
 		fs.StringVar(&destination, "to", "", "new private directory")
@@ -225,7 +227,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "index-status":
 		result, err = db.IndexStatus(ctx, opts.client)
 	case "web":
-		return console.Serve(ctx, db, out)
+		return console.Serve(ctx, db, out, openBrowser)
 	case "observe", "extract", "retain":
 		if !confirm {
 			if cmd == "extract" {

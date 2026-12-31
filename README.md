@@ -25,6 +25,20 @@ Mnemic ships as one Go binary and stores each project's memory in a local SQLite
 
 ## Quickstart
 
+### Open the local viewer
+
+On macOS or desktop Linux, run this from the repository root with Bash and Go 1.25+ installed. The first build downloads Go modules. [Back up older projects](#data-and-upgrades) before opening them.
+
+```sh
+./start.sh
+```
+
+The script builds `bin/mnemic`, creates or reopens the local `demo` project and opens its read-only viewer in your browser. A new project starts empty. Use `./start.sh atlas` to view the project from the example below. Run it again to reuse the same data.
+
+If the browser stays closed, open the full private link printed in the terminal. Anyone with the link and local access can read the project while the viewer runs. Press Ctrl+C to stop it. For a manual launch without a browser, run `./bin/mnemic web --project demo` after initialization.
+
+### Try the CLI
+
 Build with Go 1.25 or later. The first build downloads Go modules. If you already have a checkout, start with `go build` in the repository root. If you have the binary, run only `init` using its actual path.
 
 The examples write synthetic data to a local **plaintext** database. Use a fresh project for this walkthrough. If `atlas` already exists, choose another name throughout. For older databases, read [Data and upgrades](#data-and-upgrades) before opening them.

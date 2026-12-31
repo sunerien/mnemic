@@ -22,6 +22,8 @@ jobs:
       - run: go test -race ./...
       - run: CGO_ENABLED=0 go test ./...
       - run: CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
+      - name: Check the one-command viewer launcher
+        run: bash scripts/test-start.sh
       - name: Check persistence between invocations
         run: |
           export MNEMIC_HOME="$RUNNER_TEMP/mnemic"
