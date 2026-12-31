@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mnemic · 本地记忆</title>
 <link rel="stylesheet" href="/style.css">
+<script src="/changes.js" defer></script>
 <script src="/manage.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
@@ -35,6 +36,14 @@
   <div id="details"></div>
   <p id="impact"></p>
   <div class="buttons"><button id="cancel" autofocus>取消</button><button class="primary" id="confirm">确认</button></div>
+</dialog>
+<dialog id="editor" aria-labelledby="edit-heading">
+  <h2 id="edit-heading">修正记忆</h2>
+  <p id="edit-target"></p>
+  <label for="proposed">新内容</label>
+  <textarea id="proposed" rows="5" autocomplete="off" spellcheck="false"></textarea>
+  <small>确认后保留旧版本和原始证据。请勿填写凭据。</small>
+  <div class="buttons"><button id="edit-cancel">取消</button><button class="primary" id="compare">核对修改</button></div>
 </dialog>
 </body>
 </html>

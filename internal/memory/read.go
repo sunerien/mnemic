@@ -33,10 +33,17 @@ func (f Filter) valid() bool {
 	return f.Limit >= 1 && f.Limit <= 100 && f.Offset >= 0 && int64(f.Offset) <= 9007199254740991 && (f.Q == "" || validText(f.Q, 200))
 }
 
-const selectMemory = `SELECT r.id,r.topic,r.body,r.revision,r.evidence_id,
+const memoryColumns = `SELECT r.id,r.topic,r.body,r.revision,r.evidence_id,
  (SELECT count(*) FROM evidence e LEFT JOIN pending p ON e.id=p.id
    LEFT JOIN observations o ON o.evidence_id=e.id WHERE e.record_id=r.id AND (o.action IS NULL OR o.action NOT IN ('weaken','ignore','retract')) AND (p.state IS NULL OR p.state='accepted')),
- r.status,r.created_at,coalesce(j.is_json,0) FROM current_memory r LEFT JOIN evidence_meta j ON j.id=r.evidence_id `
+ r.status,r.created_at,coalesce(j.is_json,0)`
+const memoryFrom = ` FROM current_memory r LEFT JOIN evidence_meta j ON j.id=r.evidence_id `
+
+const selectMemory = memoryColumns + memoryFrom
+
+func (m *Memory) columns() []any {
+	return []any{&m.ID, &m.Key, &m.CurrentValue, &m.Revision, &m.EvidenceID, &m.EvidenceCount, &m.Status, &m.CreatedAt, &m.JSON}
+}
 
 func (s *Store) records(ctx context.Context, clause string, args ...any) ([]Memory, error) {
 	rows, err := s.db.QueryContext(ctx, selectMemory+clause, args...)
@@ -47,7 +54,7 @@ func (s *Store) records(ctx context.Context, clause string, args ...any) ([]Memo
 	out := []Memory{}
 	for rows.Next() {
 		m := Memory{ProjectID: s.ID}
-		if err = rows.Scan(&m.ID, &m.Key, &m.CurrentValue, &m.Revision, &m.EvidenceID, &m.EvidenceCount, &m.Status, &m.CreatedAt, &m.JSON); err != nil {
+		if err = rows.Scan(m.columns()...); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -69,16 +76,22 @@ func (s *Store) Get(ctx context.Context, id string) (Memory, error) {
 	return rows[0], nil
 }
 
-func (s *Store) List(ctx context.Context, f Filter) ([]Memory, error) {
-	if !f.valid() {
-		return nil, ErrInvalid
-	}
+const listFilter = `WHERE r.status=? AND (instr(lower(r.topic), lower(?))>0 OR instr(lower(r.body), lower(?))>0)
+ ORDER BY r.created_at DESC,r.id LIMIT ? OFFSET ?`
+
+func (f Filter) args() []any {
 	status := "active"
 	if f.Deleted {
 		status = "deleted"
 	}
-	return s.records(ctx, `WHERE r.status=? AND (instr(lower(r.topic), lower(?))>0 OR instr(lower(r.body), lower(?))>0)
- ORDER BY r.created_at DESC,r.id LIMIT ? OFFSET ?`, status, f.Q, f.Q, f.Limit, f.Offset)
+	return []any{status, f.Q, f.Q, f.Limit, f.Offset}
+}
+
+func (s *Store) List(ctx context.Context, f Filter) ([]Memory, error) {
+	if !f.valid() {
+		return nil, ErrInvalid
+	}
+	return s.records(ctx, listFilter, f.args()...)
 }
 
 type Pending struct {

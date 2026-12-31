@@ -110,3 +110,13 @@ dialog dd { margin:0; white-space:pre-wrap; unicode-bidi:plaintext }
   header strong { font-size:17px }
   #access { font-size:12px }
 }
+
+.actions { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px }
+.actions button, #notice button { padding:6px 12px; font-size:14px }
+.actions .remove { margin-left:auto; color:#963e31 }
+#notice button { margin-left:12px; color:inherit }
+article h2 small { margin-left:10px; color:#275cbf; font-weight:500 }
+#editor textarea { display:block; width:100%; font:inherit; color:inherit; padding:10px 12px; border-radius:9px; border:1px solid #c9d6ed; margin:8px 0; resize:vertical }
+#details:not(:empty) { border-block:1px solid #dce5f2; padding:16px 0 6px }
+#details p { margin-top:0; overflow-wrap:anywhere }
+.replacement { color:#174aba; background:#eaf1ff; padding:8px 12px; border-radius:8px }

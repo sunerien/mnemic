@@ -24,7 +24,7 @@ import (
 	"github.com/sunerien/mnemic/internal/workspace"
 )
 
-//go:embed index.html app.js manage.js style.css
+//go:embed index.html app.js manage.js changes.js style.css
 var assets embed.FS
 
 func Serve(ctx context.Context, db *memory.Store, out io.Writer, openBrowser bool) error {
@@ -114,7 +114,7 @@ func consoleHandler(single *memory.Store, home, host, key string, m *management)
 		if file == "" {
 			file = "index.html"
 		}
-		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
+		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "changes.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
 			data, err := assets.ReadFile(file)
 			if err != nil {
 				w.WriteHeader(500)
@@ -191,7 +191,7 @@ func consoleHandler(single *memory.Store, home, host, key string, m *management)
 			defer db.Close()
 			view = parts[2]
 		}
-		data, err := read(r, db, view)
+		data, err := read(r, db, view, m != nil)
 		switch {
 		case errors.Is(err, memory.ErrInvalid):
 			w.WriteHeader(400)
@@ -222,7 +222,7 @@ func accepts(view, field string) bool {
 	}
 }
 
-func read(r *http.Request, db *memory.Store, view string) (any, error) {
+func read(r *http.Request, db *memory.Store, view string, managed bool) (any, error) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return nil, memory.ErrInvalid
@@ -253,6 +253,9 @@ func read(r *http.Request, db *memory.Store, view string) (any, error) {
 	case "history":
 		return db.History(ctx, q.Get("id"))
 	case "active", "deleted":
+		if managed {
+			return db.ManagedList(ctx, f)
+		}
 		return db.List(ctx, f)
 	case "pending":
 		return db.Pending(ctx, f)

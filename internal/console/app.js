@@ -113,7 +113,7 @@ function profile(snapshot) {
   }
 }
 
-function card(item) {
+function card(item, reveal) {
   const generation = serial;
   const el = add($("section"), "article", "");
   const pending = view === "pending";
@@ -133,7 +133,11 @@ function card(item) {
   }
   add(el, "p", item.current_value);
   add(el, "code", item.id);
-  if (view === "active") timeline(el, item.id);
+  if (item.version && manage.selection()) changes.controls(el, item, generation);
+  if (view === "active") {
+    timeline(el, item.id);
+    if (item.id === reveal) el.querySelector("details").open = true;
+  }
   const details = add(el, "details", "");
   add(details, "summary", "版本记录 · v" + item.revision + " · " + item.evidence_count + " 条证据");
   details.addEventListener("toggle", async () => {
@@ -152,7 +156,7 @@ function card(item) {
   });
 }
 
-async function load() {
+async function load(reveal) {
   const request = ++serial;
   $("section").replaceChildren();
   $("footer").hidden = true;
@@ -166,7 +170,7 @@ async function load() {
     if (request !== serial) return;
     if (view === "profile") return profile(rows);
     status.textContent = rows.length ? (view === "pending" ? "在终端中使用 review 命令处理提案。" : "") : (view === "pending" ? "暂无待审核提案" : "暂无匹配的记忆");
-    rows.slice(0, 20).forEach(card);
+    rows.slice(0, 20).forEach(item => card(item, reveal));
     $("footer").hidden = !offset && rows.length <= 20;
     $("footer span").textContent = "第 " + (offset / 20 + 1) + " 页";
     $("#prev").disabled = !offset;

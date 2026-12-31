@@ -155,6 +155,32 @@ func (g Grant) OpenRead() (*memory.Store, error) {
 	return g.current.open(true)
 }
 
+// WithStore serializes a short confirmed local write with enrollment changes.
+// Never wait for user input or call external models while holding this lock.
+func (g Grant) WithStore(ctx context.Context, fn func(*memory.Store) error) error {
+	if g.choice.Status != "registered" {
+		return ErrTrust
+	}
+	return withHomeLock(g.home, func() error {
+		rows, err := registry(g.home)
+		if err != nil {
+			return err
+		}
+		if err = g.verify(rows); err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		db, err := g.current.open(false)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		return fn(db)
+	})
+}
+
 func (g Grant) Preview(action, name string) (Choice, error) {
 	c := g.choice
 	if action != "create" && name != "" {
