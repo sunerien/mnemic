@@ -4,8 +4,8 @@
 
 ### Local management
 
+- Compare proposals against current evidence in the viewer. Accept or reject individual proposals in management sessions with a transactional freshness check.
 - Correct, pin, unpin, soft-delete and restore memories after a project-specific preview. Check the reviewed version and affected proposals again inside the write transaction.
-
 - Manage explicitly approved workspaces in a separate 15-minute browser session. Create, register, relocate or forget a project after reviewing its identity. Existing viewer links stay read-only.
 
 ### Capture controls

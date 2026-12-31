@@ -120,3 +120,16 @@ article h2 small { margin-left:10px; color:#275cbf; font-weight:500 }
 #details:not(:empty) { border-block:1px solid #dce5f2; padding:16px 0 6px }
 #details p { margin-top:0; overflow-wrap:anywhere }
 .replacement { color:#174aba; background:#eaf1ff; padding:8px 12px; border-radius:8px }
+
+.review-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.review-pair > div { padding:16px; background:#f5f7fb; border-radius:10px; overflow-wrap:anywhere }
+.review-pair > div + div { background:#edf4ff; color:#17448f }
+.review-pair small { display:block }
+.review-pair code { margin:10px 0 0; font-size:12px }
+.review-actions { justify-content:flex-end; margin:14px 0 0 }
+.stale { color:#973d1f; font-size:14px }
+dialog:has(.review-pair) { width:min(92%,780px) }
+@media (max-width:920px) {
+  .review-pair { grid-template-columns:minmax(0,1fr) }
+  .review-pair > div { padding:12px }
+}

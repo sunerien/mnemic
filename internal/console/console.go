@@ -24,7 +24,7 @@ import (
 	"github.com/sunerien/mnemic/internal/workspace"
 )
 
-//go:embed index.html app.js manage.js changes.js style.css
+//go:embed index.html app.js manage.js changes.js review.js style.css
 var assets embed.FS
 
 func Serve(ctx context.Context, db *memory.Store, out io.Writer, openBrowser bool) error {
@@ -114,7 +114,7 @@ func consoleHandler(single *memory.Store, home, host, key string, m *management)
 		if file == "" {
 			file = "index.html"
 		}
-		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "changes.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
+		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "changes.js": "text/javascript", "review.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
 			data, err := assets.ReadFile(file)
 			if err != nil {
 				w.WriteHeader(500)
@@ -258,7 +258,7 @@ func read(r *http.Request, db *memory.Store, view string, managed bool) (any, er
 		}
 		return db.List(ctx, f)
 	case "pending":
-		return db.Pending(ctx, f)
+		return db.ReviewCards(ctx, f)
 	default:
 		return nil, memory.ErrNotFound
 	}
