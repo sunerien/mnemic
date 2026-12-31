@@ -1,42 +1,69 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"os"
-	"path/filepath"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
 
 	"github.com/sunerien/mnemic/internal/memory"
+	"github.com/sunerien/mnemic/internal/workspace"
 )
 
-// Bind once, before opening the store. Inspect only marker metadata. A worktree's
-// .git file must never redirect this process to a location chosen by the repo.
-func workspaceProject() (string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", memory.ErrUnsafe
-	}
-	cwd, err = filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return "", memory.ErrUnsafe
-	}
-	root := cwd
-	for dir := cwd; ; dir = filepath.Dir(dir) {
-		marker, err := os.Lstat(filepath.Join(dir, ".git"))
-		if err == nil {
-			if !marker.IsDir() && !marker.Mode().IsRegular() {
-				return "", memory.ErrUnsafe
+// Only local commands can enroll a store. Connecting a host never grants trust.
+func manageWorkspace(ctx context.Context, out io.Writer, cmd, home, root, id, name string, confirm bool) error {
+	var result any
+	var err error
+	switch cmd {
+	case "projects":
+		result, err = workspace.Projects(home)
+	case "forget":
+		if !confirm {
+			return memory.ErrConfirm
+		}
+		err = workspace.Forget(home, id)
+		result = map[string]string{"forgotten": id}
+	case "register":
+		if !confirm {
+			return memory.ErrConfirm
+		}
+		result, err = workspace.Register(home, root, id)
+	case "migrate":
+		if confirm {
+			if !memory.ValidID(id) {
+				return memory.ErrInvalid
 			}
-			root = dir
-			break
+			result, err = workspace.Init(ctx, home, root, "", id)
+		} else {
+			if id != "" {
+				return memory.ErrInvalid
+			}
+			result, err = workspace.Preview(home, root)
 		}
-		if !os.IsNotExist(err) {
-			return "", memory.ErrUnsafe
+	case "init":
+		if !confirm {
+			return memory.ErrConfirm
 		}
-		if filepath.Dir(dir) == dir {
-			break
+		db, e := workspace.Open(home, root, true)
+		if errors.Is(e, memory.ErrUninitialized) {
+			if _, err = workspace.Init(ctx, home, root, name, ""); err != nil {
+				return err
+			}
+			db, e = workspace.Open(home, root, true)
+		} else if e == nil && name != "" {
+			db.Close()
+			return memory.ErrConflict
 		}
+		if e != nil {
+			return e
+		}
+		defer db.Close()
+		result = map[string]string{"project": db.Name, "project_id": db.ID}
+	default:
+		return memory.ErrInvalid
 	}
-	digest := sha256.Sum256([]byte(root))
-	return "ws-" + hex.EncodeToString(digest[:16]), nil
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(result)
 }

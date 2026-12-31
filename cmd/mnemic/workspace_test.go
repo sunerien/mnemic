@@ -25,11 +25,16 @@ func TestWorkspaceIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, dir := range []string{repo, filepath.Join(base, "other", "private-name")} {
+		if err := exec.Command("git", "init", "-q", dir).Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	initAt := func(dir string) string {
 		t.Helper()
 		t.Chdir(dir)
 		var out bytes.Buffer
-		if err := run(t.Context(), []string{"init", "--workspace"}, nil, &out); err != nil {
+		if err := run(t.Context(), []string{"init", "--workspace", "--confirm"}, nil, &out); err != nil {
 			t.Fatal(err)
 		}
 		var r map[string]string
@@ -42,14 +47,14 @@ func TestWorkspaceIdentity(t *testing.T) {
 	if first != initAt(nested) || first == initAt(filepath.Join(base, "other", "private-name")) {
 		t.Fatal("incorrect repository boundary")
 	}
-	if err := os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: ignored"), 0600); err != nil {
+	if err := exec.Command("git", "init", "-q", "--separate-git-dir="+filepath.Join(base, "worktree-meta"), nested).Run(); err != nil {
 		t.Fatal(err)
 	}
 	if first == initAt(nested) {
 		t.Fatal("nested worktree must be independent")
 	}
-	if initAt(filepath.Join(base, "plain")) == initAt(filepath.Join(base, "plain", "sub")) {
-		t.Fatal("non-repository directories shared a store")
+	if initAt(filepath.Join(base, "plain")) != initAt(filepath.Join(base, "plain", "sub")) {
+		t.Fatal("non-repository subdirectory lost parent store")
 	}
 }
 
@@ -64,7 +69,7 @@ func TestWorkspaceSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(alias)
-	if err := run(t.Context(), []string{"init", "--workspace"}, nil, io.Discard); err != nil {
+	if err := run(t.Context(), []string{"init", "--workspace", "--confirm"}, nil, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(real)
@@ -86,6 +91,8 @@ func TestWorkspaceSelectors(t *testing.T) {
 	t.Setenv("MNEMIC_HOME", store)
 	for _, args := range [][]string{
 		{"init", "--workspace", "--project", "demo"}, {"init", "--project=", "--workspace"}, {"init", "--workspace=false", "--project", "demo"},
+		{"web", "--all", "--workspace"}, {"web", "--all", "--project", "demo"}, {"projects", "--project", "demo"},
+		{"register", "--project", "demo", "--confirm"}, {"migrate", "--project", "demo"}, {"forget", "--workspace", "--confirm"},
 		{"init", "--workspace", "--workspace"}, {"init", "--workspace=false"}, {"init", "--workspace=../other"},
 	} {
 		if err := run(t.Context(), args, nil, io.Discard); !errors.Is(err, memory.ErrInvalid) {
@@ -108,6 +115,15 @@ func TestWorkspaceStdio(t *testing.T) {
 	other := filepath.Join(base, "two")
 	for _, dir := range []string{filepath.Join(root, ".git"), sub, other} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := exec.Command("git", "init", "-q", root).Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root, other} {
+		t.Chdir(dir)
+		if err := run(t.Context(), []string{"init", "--workspace", "--confirm"}, nil, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -146,5 +162,49 @@ func TestWorkspaceStdio(t *testing.T) {
 		if err := c.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestLocalEnrollment(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("MNEMIC_HOME", filepath.Join(root, "home"))
+	call := func(args ...string) (string, error) {
+		var b bytes.Buffer
+		err := run(t.Context(), args, nil, &b)
+		return b.String(), err
+	}
+	if _, err := call("init", "--workspace"); !errors.Is(err, memory.ErrConfirm) {
+		t.Fatalf("needs consent: %v", err)
+	}
+	if _, err := call("serve", "--workspace"); err == nil {
+		t.Fatal("untrusted server")
+	}
+	if _, err := os.Stat(".mnemic"); !os.IsNotExist(err) {
+		t.Fatal("unconfirmed write")
+	}
+	if _, err := call("init", "--workspace", "--name", "My project", "--confirm"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := call("projects")
+	var rows []struct{ ID, Name string }
+	if err != nil || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 1 || rows[0].Name != "My project" {
+		t.Fatal(raw, err)
+	}
+	id := rows[0].ID
+	if _, err = call("forget", "--id", id); !errors.Is(err, memory.ErrConfirm) {
+		t.Fatal(err)
+	}
+	if _, err = call("forget", "--id", id, "--confirm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = call("list", "--workspace"); err == nil {
+		t.Fatal("forgotten store")
+	}
+	if _, err = call("register", "--workspace", "--id", id, "--confirm"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := call("list", "--workspace"); err != nil || got != "[]\n" {
+		t.Fatal(got, err)
 	}
 }

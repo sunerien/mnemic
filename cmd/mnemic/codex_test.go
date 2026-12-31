@@ -57,7 +57,7 @@ func TestCodexHook(t *testing.T) {
 	if _, err := os.Stat(store); !os.IsNotExist(err) {
 		t.Fatal("hook created storage")
 	}
-	if err := run(t.Context(), []string{"init", "--workspace"}, nil, io.Discard); err != nil {
+	if err := run(t.Context(), []string{"init", "--workspace", "--confirm"}, nil, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	save := func(text string) memory.Decision {

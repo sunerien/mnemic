@@ -2,8 +2,8 @@
 set -euo pipefail
 
 project=${1-demo}
-if [[ $# -gt 1 || -z $project || ( $project == -* && $project != --workspace ) ]]; then
-  echo "Usage: ./start.sh [project | --workspace]" >&2
+if [[ $# -gt 1 || -z $project || ( $project == -* && $project != --workspace && $project != --all ) ]]; then
+  echo "Usage: ./start.sh [project | --workspace | --all]" >&2
   exit 2
 fi
 unset CDPATH
@@ -19,7 +19,11 @@ binding=(--project "$project")
 if [[ $project == --workspace ]]; then
   binding=(--workspace)
   project=workspace
+elif [[ $project == --all ]]; then
+  binding=(--all)
+  project="registered projects"
+else
+  "$root/bin/mnemic" init "${binding[@]}" >/dev/null
 fi
-"$root/bin/mnemic" init "${binding[@]}" >/dev/null
 echo "Opening the $project viewer. Keep the link private. Press Ctrl+C to stop." >&2
 exec "$root/bin/mnemic" web "${binding[@]}" --open

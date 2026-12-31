@@ -3,16 +3,19 @@ package console
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sunerien/mnemic/internal/memory"
+	"github.com/sunerien/mnemic/internal/workspace"
 )
 
 func TestLocalConsole(t *testing.T) {
@@ -174,4 +177,88 @@ func TestPrivateViewerProcess(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("listener stayed open after shutdown")
 	}
+}
+
+func TestWorkspaceViewer(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "global")
+	var entries []workspace.Project
+	var ids []string
+	for _, val := range []string{"apricot", "blueberry"} {
+		root := filepath.Join(base, val, "demo")
+		if err = os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		p, err := workspace.Init(t.Context(), home, root, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, p)
+		db, err := workspace.Open(home, root, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		r, err := db.Retain(t.Context(), val, "fruit", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.Decisions[0].BeliefID)
+	}
+	h := viewer(nil, home, "localhost", "token")
+	get := func(path string, auth bool, status int) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", "http://localhost/api/"+path, nil)
+		if auth {
+			req.Header.Set("Authorization", "Bearer token")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: %d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+	if get("projects", false, 403) != "" {
+		t.Fatal("leaked registry")
+	}
+	index := get("projects", true, 200)
+	var directory struct{ Projects []workspace.Project }
+	if err := json.Unmarshal([]byte(index), &directory); err != nil || len(directory.Projects) != 2 ||
+		directory.Projects[0] != entries[0] || directory.Projects[1] != entries[1] || strings.Contains(index, "db_key") {
+		t.Fatal(index)
+	}
+	single, err := workspace.Open(home, entries[0].Path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer single.Close()
+	multiple := h
+	h = handler(single, "localhost", "token")
+	if strings.Contains(get("projects", true, 200), base) {
+		t.Fatal("single-project link disclosed registry")
+	}
+	get("projects/"+entries[1].ID+"/active", true, 404)
+	h = multiple
+	prefix := "projects/" + entries[1].ID + "/"
+	get(prefix+"active", false, 403)
+	get("projects?path=/tmp", true, 400)
+	get("active", true, 404)
+	get("projects/../active", true, 404)
+	get("projects/00000000-0000-0000-0000-000000000000/active", true, 404)
+	get(prefix+"active?project=x", true, 400)
+	get(prefix+"history?id="+ids[0], true, 404)
+	for i, e := range entries {
+		body := get("projects/"+e.ID+"/active", true, 200)
+		if !strings.Contains(body, ids[i]) || strings.Contains(body, ids[1-i]) {
+			t.Fatal("cross-project read")
+		}
+	}
+	if err = workspace.Forget(home, entries[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	get(prefix+"active", true, 404)
 }

@@ -68,7 +68,10 @@ if "$root/start.sh" ../invalid >/dev/null 2>&1; then
 fi
 
 # Resolve the caller's workspace before switching to the build directory.
-mkdir -p workspace/.git workspace/src
+mkdir -p workspace/src
+git init -q workspace
 cd workspace/src
+"$root/bin/mnemic" init --workspace --confirm >/dev/null
 start 0 --workspace
+start 0 --all
 "$root/bin/mnemic" list --workspace | grep -qx '\[\]'
