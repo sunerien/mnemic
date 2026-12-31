@@ -48,31 +48,33 @@ func (s *Store) Review(ctx context.Context, id string, accept, confirm bool) err
 	if !ValidID(id) {
 		return ErrInvalid
 	}
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		var record string
-		var rev int
-		err := tx.QueryRow("SELECT record_id,base_revision FROM pending WHERE id=? AND state='pending'", id).Scan(&record, &rev)
-		if errors.Is(err, sql.ErrNoRows) {
-			return s.reviewFirst(tx, id, accept)
-		}
-		if err != nil {
+	return s.transaction(ctx, func(tx *sql.Tx) error { return s.review(tx, id, accept) })
+}
+
+func (s *Store) review(tx *sql.Tx, id string, accept bool) error {
+	var record string
+	var rev int
+	err := tx.QueryRow("SELECT record_id,base_revision FROM pending WHERE id=? AND state='pending'", id).Scan(&record, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.reviewFirst(tx, id, accept)
+	}
+	if err != nil {
+		return err
+	}
+	state := "rejected"
+	if accept {
+		state = "accepted"
+		if err = change(tx, "UPDATE records SET revision=revision+1 WHERE id=? AND revision=? AND status='active'", record, rev); err != nil {
 			return err
 		}
-		state := "rejected"
-		if accept {
-			state = "accepted"
-			if err = change(tx, "UPDATE records SET revision=revision+1 WHERE id=? AND revision=? AND status='active'", record, rev); err != nil {
-				return err
-			}
-			if err = approve(tx, record, id, rev+1); err != nil {
-				return err
-			}
-		}
-		if err = change(tx, "UPDATE pending SET state=? WHERE id=? AND state='pending'", state, id); err != nil {
+		if err = approve(tx, record, id, rev+1); err != nil {
 			return err
 		}
-		return audit(tx, "review", state, id)
-	})
+	}
+	if err = change(tx, "UPDATE pending SET state=? WHERE id=? AND state='pending'", state, id); err != nil {
+		return err
+	}
+	return audit(tx, "review", state, id)
 }
 
 func change(tx *sql.Tx, query string, args ...any) error {

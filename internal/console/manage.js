@@ -8,6 +8,7 @@ const manage = (() => {
   };
   const labels = {
     ...changes.labels,
+    ...review.labels,
     create: ["创建项目", "在这个目录下新建 .mnemic 并登记到本机。"],
     register: ["登记项目", "仅登记你信任的本地数据库。请核对目录和项目 ID。"],
     locate: ["更新位置", "用新位置替换原来的登记。需要重新设置捕获权限。"],
@@ -117,9 +118,10 @@ const manage = (() => {
       const [title, effect] = labels[info.action];
       ticket = info.ticket;
       pendingAction = {action: info.action, id: data.id};
-      if (info.details) changes.describe(info.details, info.action);
+      if (review.handles(info.action)) review.compare($("#details"), info.details);
+      else if (info.details) changes.describe(info.details, info.action);
       $("#dialog-heading").textContent = "确认" + title;
-      $("#impact").textContent = effect;
+      $("#impact").textContent = review.handles(info.action) ? review.impact(info.action, info.details) : effect;
       const p = info.project;
       const list = $("dialog dl");
       list.replaceChildren();
@@ -130,17 +132,24 @@ const manage = (() => {
         add(list, "dd", value);
       }
       $("#confirm").textContent = title;
-      $("#confirm").classList.toggle("danger", ["forget", "delete"].includes(info.action));
+      $("#confirm").classList.toggle("danger", ["forget", "delete", "reject"].includes(info.action));
       lock(false);
       $("#confirmation").showModal();
     } catch (e) {
       if (!session) return;
-      if (e.message === "400" && data.action === "edit") {
+      if (review.handles(data.action) && e.message === "409") {
+        await reviewConflict();
+      } else if (e.message === "400" && data.action === "edit") {
         notice("修改未通过校验。请检查内容、JSON 格式、长度和敏感信息。", true);
       } else {
         conflict("无法预览。项目或记忆可能已变动，请核实后再试。");
       }
     } finally { lock(false); }
+  }
+
+  async function reviewConflict() {
+    notice("审核未完成。提案或当前记忆已有变化，或确认已过期。请核对最新列表。", true);
+    await load();
   }
 
   async function confirm() {
@@ -161,8 +170,9 @@ const manage = (() => {
           notice("项目登记已更新。");
         }
       }
-    } catch {
-      if (session) conflict(id ? "未确认保存。预览可能已过期或记忆已有变化，请重新加载核对。"
+    } catch (e) {
+      if (session && review.handles(action) && e.message === "409") await reviewConflict();
+      else if (session) conflict(id ? "未确认保存。预览可能已过期或记忆已有变化，请重新加载核对。"
         : "操作未确认。预览可能已过期或项目已变动，请用 mnemic projects 核实后再试。");
     } finally { lock(false); }
   }

@@ -355,6 +355,12 @@ With a management link, open an active record and choose **修正**. Compare the
 - **置顶到画像** selects the record for the project profile, like `profile-set --include`. Run `"$M" consolidate --workspace --confirm` to publish changed selections. **取消置顶** immediately hides the reference. Membership never changes ranking, evidence authority or visibility rules.
 - **删除记忆** removes the record from recall, preserves history and rejects outstanding proposals. Review the affected count. **已删除 → 恢复记忆** requires separate confirmation. Restore keeps prior membership but does not recover proposals or cached vectors. Archived legacy rows remain unavailable for restoration. Permanent erasure is outside the console.
 
+**Review one proposal at a time**
+
+Open **待审核** to compare the current decision with each proposal. Evidence IDs, source, times and confidence are shown when recorded. A direct `retain` conflict has no gate score. In a management session, choose **采纳提案** or **拒绝提案** and check the effect. Acceptance publishes a user correction, creating the first version if the topic is still empty. Rejection leaves the current decision intact.
+
+The console refuses acceptance after a version change, when a first proposal acquires a competing record or when a scored proposal passes its seven-day consolidation deadline. Review again after a conflict. The CLI retains its existing manual decision rules until consolidation removes expired items. Unscored direct conflicts do not age out. Viewer links allow comparison only.
+
 **Migration, moves and recovery**
 
 1. Stop all processes using the project. From the original directory, run `"$M" migrate --workspace` and verify the legacy name, path and UUID in the preview. Replace `UUID` below with the actual ID.

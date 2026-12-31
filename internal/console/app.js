@@ -118,19 +118,7 @@ function card(item, reveal) {
   const el = add($("section"), "article", "");
   const pending = view === "pending";
   add(el, "h2", item.key || "未分类");
-  if (pending) {
-    if (item.current_revision) {
-      add(el, "small", "当前版本 v" + item.current_revision);
-      add(el, "p", item.current_value);
-    }
-    const label = item.current_revision ? "建议修改" : "建议新建";
-    const meta = [item.base_revision === item.current_revision ? label : "提案已过期"];
-    if (item.proposal) meta.push(sources[item.proposal.source], "置信度 " + percent(item.proposal.score.confidence));
-    add(el, "small", meta.join(" · "));
-    add(el, "p", item.candidate);
-    add(el, "code", "提案 " + item.id);
-    return;
-  }
+  if (pending) return review.render(el, item, generation);
   add(el, "p", item.current_value);
   add(el, "code", item.id);
   if (item.version && manage.selection()) changes.controls(el, item, generation);
@@ -169,7 +157,7 @@ async function load(reveal) {
     const rows = await read(view === "profile" ? view : view + "?" + params);
     if (request !== serial) return;
     if (view === "profile") return profile(rows);
-    status.textContent = rows.length ? (view === "pending" ? "在终端中使用 review 命令处理提案。" : "") : (view === "pending" ? "暂无待审核提案" : "暂无匹配的记忆");
+    status.textContent = rows.length ? (view === "pending" && !manage.selection() ? "当前链接只读。请在管理会话中或使用终端 review 命令处理。" : "") : (view === "pending" ? "暂无待审核提案" : "暂无匹配的记忆");
     rows.slice(0, 20).forEach(item => card(item, reveal));
     $("footer").hidden = !offset && rows.length <= 20;
     $("footer span").textContent = "第 " + (offset / 20 + 1) + " 页";
