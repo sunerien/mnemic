@@ -15,7 +15,7 @@
 </p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-[Quickstart](#quickstart) · [Decision history](#decision-history) · [Evaluation](#evaluation) · [Codex and MCP](#codex-and-mcp) · [Local models](#optional-local-models) · [Data and upgrades](#data-and-upgrades)
+[Quickstart](#quickstart) · [Architecture](#architecture) · [Decision history](#decision-history) · [Evaluation](#evaluation) · [Codex and MCP](#codex-and-mcp) · [Local models](#optional-local-models) · [Data and upgrades](#data-and-upgrades)
 
 **Where does Atlas store sessions?** In January, the answer was SQLite. In March, the team moved to Redis. In April, an agent finds a setup guide that still says SQLite. Which answer should it use for a new feature? Which one should it investigate for a bug from February?
 
@@ -85,6 +85,33 @@ printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
 | Feb 15 | Another file agrees | `strengthen` | SQLite |
 | Mar 20 | Maintainer switches to Redis | `supersede` | Redis |
 | Apr 1 | Guide still says SQLite | `weaken` | Redis |
+
+## Architecture
+
+The CLI, MCP server and web viewer run from the same Go binary. Each opens the selected project's SQLite file directly. You can stop the viewer and still recall the Atlas decision from a new agent session.
+
+```mermaid
+flowchart TB
+    agent["AI agent"] -->|stdio| mcp
+    user["Terminal"] --> cli
+    browser["Browser"] -->|localhost| web
+    mcp["MCP server · serve"] --> core
+    cli["CLI · local commands"] --> core
+    web["Web viewer · read only"] --> core
+    core["Project memory engine<br/>Decisions and evidence"]
+    core --> write["Write<br/>Admit and resolve"]
+    core --> read["Read<br/>Search, rank, replay"]
+    write --> db[("Project SQLite file<br/>History and FTS5 index")]
+    read --> db
+    core -. optional .-> models["Local models<br/>Extract, embed, rerank"]
+    classDef engine fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef storage fill:#0f6463,stroke:#27918d,color:#fff
+    class core engine
+    class db storage
+```
+
+- **Project selection.** `--project atlas` opens `project-atlas.db` in the Mnemic data directory. `--workspace` verifies the registered workspace and opens `.mnemic/memory.db` in its root. One MCP server stays bound to one project. The [multi-project viewer](#use-memory-across-workspaces) switches between registered workspaces without merging their data.
+- **Memory lifecycle.** A [write](#how-memory-changes) can add evidence without replacing the current decision. [Replay](#decision-history) uses that evidence to reconstruct a past decision without changing the stored one. Keyword search and replay work offline. [Local models](#optional-local-models) are optional.
 
 ## Decision history
 

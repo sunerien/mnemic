@@ -15,7 +15,7 @@
 </p>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-[快速开始](#快速开始) · [回看决策](#回看决策) · [评测结果](#评测结果) · [接入 Codex](#接入-codex) · [本机模型](#可选的本机模型) · [数据与升级](#数据与升级)
+[快速开始](#快速开始) · [系统架构](#系统架构) · [回看决策](#回看决策) · [评测结果](#评测结果) · [接入 Codex](#接入-codex) · [本机模型](#可选的本机模型) · [数据与升级](#数据与升级)
 
 **Atlas 的会话存在哪里？** 一月用的是 SQLite，三月迁到了 Redis。四月，智能体又翻到一份仍写着 SQLite 的部署指南。今天开发新功能该用哪个？如果要排查二月的故障呢？
 
@@ -85,6 +85,33 @@ printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
 | 2 月 15 日 | 另一份文件佐证原方案 | `strengthen` | SQLite |
 | 3 月 20 日 | 维护者明确改用 Redis | `supersede` | Redis |
 | 4 月 1 日 | 部署指南仍写着 SQLite | `weaken` | Redis |
+
+## 系统架构
+
+CLI、MCP 服务和 Web 查看器由同一个 Go 可执行文件启动，各自直接打开所选项目的 SQLite 文件。关掉查看器后，智能体在新会话里依然能查到 Atlas 的决定。
+
+```mermaid
+flowchart TB
+    agent["AI 智能体"] -->|stdio| mcp
+    user["终端"] --> cli
+    browser["浏览器"] -->|localhost| web
+    mcp["MCP 服务 · serve"] --> core
+    cli["CLI · 本地命令"] --> core
+    web["Web 查看器 · 只读"] --> core
+    core["项目记忆引擎<br/>决策与证据"]
+    core --> write["写入<br/>准入判断与冲突消解"]
+    core --> read["读取<br/>检索、排序与历史回放"]
+    write --> db[("项目 SQLite 文件<br/>历史与 FTS5 索引")]
+    read --> db
+    core -. 可选 .-> models["本机模型<br/>提取、向量化与精排"]
+    classDef engine fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef storage fill:#0f6463,stroke:#27918d,color:#fff
+    class core engine
+    class db storage
+```
+
+- **项目选择** `--project atlas` 打开 Mnemic 数据目录下的 `project-atlas.db`。`--workspace` 核验工作区登记信息后，打开项目根目录下的 `.mnemic/memory.db`。每个 MCP 服务进程只绑定一个项目。[多项目查看器](#按工作区使用记忆)可以切换已登记的工作区，各项目的数据始终分开存放。
+- **记忆演变** [写入](#记忆如何演变)新证据时，当前决定可能保持不变。[历史回放](#回看决策)根据证据还原当时的决定，不会改写当前值。关键词检索和历史回放都能离线运行，[本机模型](#可选的本机模型)按需启用。
 
 ## 回看决策
 
