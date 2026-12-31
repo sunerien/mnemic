@@ -88,30 +88,54 @@ printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
 
 ## 系统架构
 
-CLI、MCP 服务和 Web 查看器由同一个 Go 可执行文件启动，各自直接打开所选项目的 SQLite 文件。关掉查看器后，智能体在新会话里依然能查到 Atlas 的决定。
+同一个 Go 可执行文件提供四种入口。每个入口先确定项目，再打开对应的 SQLite 文件。命令行写入的决定，智能体下次启动就能查到，无需保持 Web 查看器运行。
+
+[写入与审核](#记忆如何演变) · [检索与回放](#检索与查看) · [工作区登记](#按工作区使用记忆) · [本机模型](#可选的本机模型)
 
 ```mermaid
 flowchart TB
-    agent["AI 智能体"] -->|stdio| mcp
-    user["终端"] --> cli
-    browser["浏览器"] -->|localhost| web
-    mcp["MCP 服务 · serve"] --> core
-    cli["CLI · 本地命令"] --> core
-    web["Web 查看器 · 只读"] --> core
-    core["项目记忆引擎<br/>决策与证据"]
-    core --> write["写入<br/>准入判断与冲突消解"]
-    core --> read["读取<br/>检索、排序与历史回放"]
-    write --> db[("项目 SQLite 文件<br/>历史与 FTS5 索引")]
-    read --> db
-    core -. 可选 .-> models["本机模型<br/>提取、向量化与精排"]
-    classDef engine fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
-    classDef storage fill:#0f6463,stroke:#27918d,color:#fff
-    class core engine
-    class db storage
+    mcp["智能体 · MCP stdio<br/>internal/tools"] --> bind
+    cli["终端 · CLI<br/>cmd/mnemic"] --> bind
+    web["只读 Web 查看器<br/>internal/console"] --> bind
+    hook["Codex 提问钩子<br/>只读提示与记忆 ID"] --->|--workspace| ws
+    bind["项目选择"]
+    bind --> named["--project atlas<br/>按名称定位"]
+    bind --> ws["internal/workspace<br/>核验 projects.json"]
+    named --> home["用户数据目录<br/>project-atlas.db"]
+    ws --> local["项目根目录<br/>.mnemic/memory.db"]
+    home --> store
+    local --> store
+    store["internal/memory · Store<br/>每次打开一个项目"]
+    store --> ingest["写入与审核<br/>准入与冲突消解"]
+    store --> find["检索与回放<br/>internal/retrieval"]
+    store --> view["查看历史<br/>决策时间线与项目画像"]
+    ingest --> db
+    find --> db
+    view --> db
+    db[("项目 SQLite 文件<br/>证据与版本<br/>FTS5 与向量缓存")]
+    store -.-> models["可选本机模型<br/>internal/provider"]
+    classDef core fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef data fill:#0f6463,stroke:#27918d,color:#fff
+    class bind,store core
+    class db data
+    classDef opt stroke-dasharray:5 4
+    class models,hook opt
 ```
 
-- **项目选择** `--project atlas` 打开 Mnemic 数据目录下的 `project-atlas.db`。`--workspace` 核验工作区登记信息后，打开项目根目录下的 `.mnemic/memory.db`。每个 MCP 服务进程只绑定一个项目。[多项目查看器](#按工作区使用记忆)可以切换已登记的工作区，各项目的数据始终分开存放。
-- **记忆演变** [写入](#记忆如何演变)新证据时，当前决定可能保持不变。[历史回放](#回看决策)根据证据还原当时的决定，不会改写当前值。关键词检索和历史回放都能离线运行，[本机模型](#可选的本机模型)按需启用。
+**项目边界** 命名项目保存在用户数据目录。工作区模式下，[工作区模块](internal/workspace) 会将项目路径、文件系统身份和 UUID 与仓库外的 `projects.json` 核对。登记表只保存定位和核验信息，记忆留在项目里。
+
+**访问权限** [MCP 服务](internal/tools) 在启动时绑定一个项目，工具参数不能切换数据库。[Codex 钩子](cmd/mnemic/codex.go) 只返回固定提示和匹配的记忆 ID，正文需要另行检索。[查看器](internal/console) 的 `web --all` 可以在已登记的工作区之间切换，每次以只读方式打开所选项目。
+
+### 一条决定如何保存在 SQLite 中
+
+上面的 Atlas 示例写入了 **4 条证据，只发布了 2 个版本**。`records` 保存主题和当前版本号，`versions` 通过 ID 指向不可变的 `evidence`。查询 `current_memory` 时，SQLite 沿这条关系取出当前正文。
+
+| 查询 | Atlas 返回什么 | 数据来源 |
+| --- | --- | --- |
+| 当前值 | Redis，版本 2 | `records → versions → evidence` |
+| 变更历史 | 一月的 SQLite 和三月的 Redis | `versions` 中的两次发布 |
+| 决策时间线 | 还包括二月的佐证和四月的冲突 | `observations` 记录来源、意图和双时间，`decision_trace` 记录每次决策后采用的证据 |
+| 截至二月的回放 | SQLite，引用一月的证据 | [回放逻辑](internal/memory/replay.go) 按时间筛选后重新执行消解规则，当前版本仍为 2 |
 
 ## 回看决策
 
@@ -143,16 +167,31 @@ flowchart TB
 智能体请求记住一句话时，用 `retain`。在本地录入有明确来源、意图和生效时间的证据时，用 `observe`。两条路径处理冲突的方式不同。
 
 ```mermaid
-flowchart LR
-    A[retain] -->|内容冲突| B[人工审核]
-    A -->|新增或重复佐证| D[项目记忆]
-    B -->|接受| D
-    C[observe] --> G[准入判断]
-    G -->|通过| R[结合已有证据消解冲突]
-    R --> D
-    D --> H[检索当前值]
-    D --> T[查看时间线和回放]
+flowchart TB
+    fact["retain<br/>已确认的事实"] --> explicit["比对主题与当前值"]
+    event["observe<br/>指定来源与意图"] --> gate
+    extract["extract<br/>可选本机模型"] -->|推断| gate
+    gate["评估证据<br/>准入与冲突消解"]
+    explicit -->|新增或重复| logged
+    explicit -->|冲突| pending
+    gate -->|PENDING| pending
+    gate -->|WRITE| logged
+    gate -->|SKIP| skipped["跳过候选"]
+    pending["命令行审核<br/>批准前复核原版本"]
+    pending -->|批准| logged
+    pending -->|拒绝| rejected["不发布提案"]
+    logged["记录证据与决策结果"]
+    logged -->|佐证、削弱、忽略| keep["保留当前版本"]
+    logged -->|创建、扩展、替换、撤回| publish["发布新版本<br/>更新检索索引"]
+    classDef core fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef data fill:#0f6463,stroke:#27918d,color:#fff
+    class gate,pending core
+    class logged,publish data
+    classDef opt stroke-dasharray:5 4
+    class extract opt
 ```
+
+[写入事务](internal/memory/observation.go) 将证据、决策记录、必要的版本和索引变更与审计一起提交。待审核提案不会进入当前检索结果。批准已有记忆的变更时，[审核事务](internal/memory/write.go) 会复核原版本，防止旧提案覆盖后来的修正。
 
 来源和意图由本地操作者指定。准入策略计算重要度、可信度、新颖性、未来效用和具体程度。低可信度的候选可能被跳过或进入待审核列表。普通提及 `ASSERT` 不会推翻冲突的现有决定，`UPDATE` 和 `CORRECT` 经过权威及时间比较，只有用户来源可以撤回。首次提案在获批前没有记忆 ID。详见[评测说明](evaluation/README.md)。
 
@@ -194,6 +233,38 @@ printf '%s' 'Atlas uses local time.' | ./bin/mnemic retain --project atlas --key
 执行 `./bin/mnemic web --project atlas`，打开终端打印的完整本机链接即可查看记忆、提案、版本、生效中记忆的决策轨迹和最新发布的项目画像。页面刷新后要重新打开原链接。按 Ctrl+C 停止查看服务。批准、拒绝和恢复在命令行执行。全部命令见 `./bin/mnemic --help`。
 
 加上 `--hybrid` 后，混合检索会用倒数排名融合（RRF）合并 FTS5、主题和实体标签的匹配结果。可选 `--decay` 或 `--weights '{"keyword":0.7,"entity":0.3}'`。只有 CLI 的 `recall --hybrid --reinforce --confirm` 会显式强化选中证据，该实验不能与衰减、回放同时开启。
+
+### 混合检索如何选择证据
+
+[检索流程](internal/memory/search.go)先找到当前生效的记忆，再按需回放。查询 `storage` 能命中现在的 Redis 决定，随后把生效时间限定到二月，就能取回当时的 SQLite。只搜旧值 `SQLite` 可能在第一步就找不到这条记忆。
+
+```mermaid
+flowchart TB
+    query["查询生效中的记忆"]
+    query -->|默认| simple["FTS5<br/>最多 5 条匹配"]
+    query -->|--hybrid| hybrid["收集候选记忆"]
+    hybrid --> lex["FTS5 关键词"]
+    hybrid --> ent["主题与实体标签"]
+    hybrid -.-> vec["向量相似度"]
+    lex --> fuse
+    ent --> fuse
+    vec --> fuse
+    fuse["RRF 或加权融合<br/>可选衰减 · 前 20 条"]
+    fuse -->|当前值| rank
+    fuse -->|--replay| replay["回放历史证据<br/>--valid-at · --known-at"]
+    replay --> rank["可选精排<br/>最多保留 5 条"]
+    rank --> pack["可选 Token 预算<br/>复核当前证据"]
+    simple --> result
+    pack --> result["返回记忆与证据 ID<br/>或 abstained = true"]
+    classDef core fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef data fill:#0f6463,stroke:#27918d,color:#fff
+    class fuse,replay core
+    class result data
+    classDef opt stroke-dasharray:5 4
+    class vec opt
+```
+
+[排序模块](internal/retrieval)负责融合和预算裁剪。向量检索、精排和 Token 计数各自需要启用对应的[本机模型能力](internal/provider)。回放没有选出有效证据时，该候选会被移除，不会用今天的值补位。
 
 ### 结构化证据和项目画像
 

@@ -88,30 +88,54 @@ printf '%s' 'SQLite' | ./bin/mnemic observe --project atlas --key storage \
 
 ## Architecture
 
-The CLI, MCP server and web viewer run from the same Go binary. Each opens the selected project's SQLite file directly. You can stop the viewer and still recall the Atlas decision from a new agent session.
+One Go binary provides four entry points. Each entry point resolves the project before opening its SQLite file. A decision saved from the CLI is available to the next agent session even when the web viewer is closed.
+
+[Writes and review](#how-memory-changes) · [Retrieval and replay](#search-and-inspection) · [Workspace registration](#use-memory-across-workspaces) · [Local models](#optional-local-models)
 
 ```mermaid
 flowchart TB
-    agent["AI agent"] -->|stdio| mcp
-    user["Terminal"] --> cli
-    browser["Browser"] -->|localhost| web
-    mcp["MCP server · serve"] --> core
-    cli["CLI · local commands"] --> core
-    web["Web viewer · read only"] --> core
-    core["Project memory engine<br/>Decisions and evidence"]
-    core --> write["Write<br/>Admit and resolve"]
-    core --> read["Read<br/>Search, rank, replay"]
-    write --> db[("Project SQLite file<br/>History and FTS5 index")]
-    read --> db
-    core -. optional .-> models["Local models<br/>Extract, embed, rerank"]
-    classDef engine fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
-    classDef storage fill:#0f6463,stroke:#27918d,color:#fff
-    class core engine
-    class db storage
+    mcp["Agent · MCP over stdio<br/>internal/tools"] --> bind
+    cli["Terminal · CLI<br/>cmd/mnemic"] --> bind
+    web["Read-only web viewer<br/>internal/console"] --> bind
+    hook["Codex prompt hook<br/>Read-only hints"] --->|--workspace| ws
+    bind["Project selection"]
+    bind --> named["--project atlas<br/>Look up by name"]
+    bind --> ws["internal/workspace<br/>Check projects.json"]
+    named --> home["User data directory<br/>project-atlas.db"]
+    ws --> local["Workspace root<br/>.mnemic/memory.db"]
+    home --> store
+    local --> store
+    store["internal/memory · Store<br/>One project per store"]
+    store --> ingest["Write and review<br/>Admission and resolution"]
+    store --> find["Recall and replay<br/>internal/retrieval"]
+    store --> view["Inspect<br/>Timeline and profiles"]
+    ingest --> db
+    find --> db
+    view --> db
+    db[("Project SQLite file<br/>Evidence and versions<br/>FTS5 and vector cache")]
+    store -.-> models["Optional local models<br/>internal/provider"]
+    classDef core fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef data fill:#0f6463,stroke:#27918d,color:#fff
+    class bind,store core
+    class db data
+    classDef opt stroke-dasharray:5 4
+    class models,hook opt
 ```
 
-- **Project selection.** `--project atlas` opens `project-atlas.db` in the Mnemic data directory. `--workspace` verifies the registered workspace and opens `.mnemic/memory.db` in its root. One MCP server stays bound to one project. The [multi-project viewer](#use-memory-across-workspaces) switches between registered workspaces without merging their data.
-- **Memory lifecycle.** A [write](#how-memory-changes) can add evidence without replacing the current decision. [Replay](#decision-history) uses that evidence to reconstruct a past decision without changing the stored one. Keyword search and replay work offline. [Local models](#optional-local-models) are optional.
+**Project boundary.** Named projects live in the user data directory. In workspace mode, [internal/workspace](internal/workspace) checks the path, filesystem identities and project UUID against `projects.json` outside the checkout. The registry locates and verifies stores. Memory stays in the project.
+
+**Access.** The [MCP server](internal/tools) binds to one project at startup. Tool arguments cannot switch databases. The [Codex hook](cmd/mnemic/codex.go) returns fixed guidance and matching IDs, so the agent must request the text separately. The [viewer](internal/console) can switch registered workspaces with `web --all`, opening the selected store read-only.
+
+### How SQLite represents a decision
+
+The Atlas walkthrough produces **four pieces of evidence and two published revisions**. A row in `records` holds the topic and current revision. Each row in `versions` points to immutable `evidence` by ID. The `current_memory` view follows these links to read the current text.
+
+| Query | Atlas result | Source |
+| --- | --- | --- |
+| Current value | Redis, revision 2 | `records → versions → evidence` |
+| Version history | SQLite in January and Redis in March | The two publications in `versions` |
+| Decision timeline | Also includes February's corroboration and April's conflict | `observations` records source, intent and both timestamps. `decision_trace` records which evidence prevailed at each step. |
+| Replay through February | SQLite, citing January's evidence | [Replay](internal/memory/replay.go) filters by time and reapplies the resolution policy. The current revision stays at 2. |
 
 ## Decision history
 
@@ -143,16 +167,31 @@ Hybrid replay starts from **currently active** search hits. Search for the stabl
 Use `retain` when an agent asks to save a fact. Use `observe` locally when you can identify the source, intent and effective date. These paths handle conflicts differently.
 
 ```mermaid
-flowchart LR
-    A[retain] -->|conflict| B[Human review]
-    A -->|new or repeated fact| D[Project memory]
-    B -->|accept| D
-    C[observe] --> G[Admission]
-    G -->|admit| R[Resolve against prior evidence]
-    R --> D
-    D --> H[Current recall]
-    D --> T[Timeline and replay]
+flowchart TB
+    fact["retain<br/>Approved fact"] --> explicit["Compare key and value"]
+    event["observe<br/>Source and intent"] --> gate
+    extract["extract<br/>Optional local model"] -->|inference| gate
+    gate["Evaluate evidence<br/>Admission and resolution"]
+    explicit -->|new or repeated| logged
+    explicit -->|conflict| pending
+    gate -->|PENDING| pending
+    gate -->|WRITE| logged
+    gate -->|SKIP| skipped["Skip candidate"]
+    pending["CLI review<br/>Check for changes"]
+    pending -->|accept| logged
+    pending -->|reject| rejected["Leave unpublished"]
+    logged["Record evidence<br/>and decision"]
+    logged -->|strengthen · weaken · ignore| keep["Keep current revision"]
+    logged -->|create · extend · supersede · retract| publish["Publish a revision<br/>Refresh the search index"]
+    classDef core fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef data fill:#0f6463,stroke:#27918d,color:#fff
+    class gate,pending core
+    class logged,publish data
+    classDef opt stroke-dasharray:5 4
+    class extract opt
 ```
+
+The [write transaction](internal/memory/observation.go) commits evidence, decision history, any revision and index changes, and the audit entry together. Pending proposals stay out of current recall. When accepting a change to an existing memory, the [review transaction](internal/memory/write.go) checks the base revision so a stale proposal cannot overwrite a later correction.
 
 The local operator assigns source and intent. The gate scores importance, confidence, novelty, expected utility and specificity. A low-confidence candidate may be dropped or held for review. A conflicting `ASSERT` cannot overturn an established decision. `UPDATE` and `CORRECT` go through authority and time comparisons. Only user sources can retract. A first proposal has no memory ID until accepted. See [the evaluation guide](evaluation/README.md) for policy details and reproducible checks.
 
@@ -194,6 +233,38 @@ SQLite FTS5 ranks keyword matches against active keys and text. Recall uses up t
 Run `./bin/mnemic web --project atlas` to print a private loopback URL. Open the full link to browse records, proposals, versions, the decision timeline for each active memory and the latest published project profile. The viewer currently uses Chinese labels. Refreshing clears access, so reopen the original link. Stop the viewer with Ctrl+C. Approvals and restores are CLI operations. See `./bin/mnemic --help` for all commands.
 
 Hybrid mode (`--hybrid`) combines FTS5, topics and entity labels using reciprocal rank fusion. Optional flags include `--decay` and `--weights '{"keyword":0.7,"entity":0.3}'`. Only the CLI can explicitly reinforce selected evidence with `recall --hybrid --reinforce --confirm`. This is incompatible with decay and replay.
+
+### How hybrid recall selects evidence
+
+[Search](internal/memory/search.go) finds active memories before replay. Searching for `storage` can find the current Redis decision and then recover SQLite with a February cutoff. Searching for the old value `SQLite` alone can miss the record before replay starts.
+
+```mermaid
+flowchart TB
+    query["Query active memories"]
+    query -->|default| simple["FTS5<br/>Up to 5 matches"]
+    query -->|--hybrid| hybrid["Collect candidates"]
+    hybrid --> lex["FTS5 keywords"]
+    hybrid --> ent["Topics and entities"]
+    hybrid -.-> vec["Vector similarity"]
+    lex --> fuse
+    ent --> fuse
+    vec --> fuse
+    fuse["RRF or weighted fusion<br/>Optional decay · top 20"]
+    fuse -->|current| rank
+    fuse -->|--replay| replay["Replay evidence<br/>--valid-at · --known-at"]
+    replay --> rank["Optional reranking<br/>Keep up to 5"]
+    rank --> pack["Optional token budget<br/>Recheck active evidence"]
+    simple --> result
+    pack --> result["Memories with evidence IDs<br/>or abstained = true"]
+    classDef core fill:#174ea6,stroke:#407bdb,color:#fff,stroke-width:2px
+    classDef data fill:#0f6463,stroke:#27918d,color:#fff
+    class fuse,replay core
+    class result data
+    classDef opt stroke-dasharray:5 4
+    class vec opt
+```
+
+[internal/retrieval](internal/retrieval) handles fusion and budget packing. Vector search, reranking and token counting each require the corresponding [local model capability](internal/provider). If replay finds no applicable evidence, the candidate drops out. Today's value never fills that gap.
 
 ### Structured evidence and project profiles
 
