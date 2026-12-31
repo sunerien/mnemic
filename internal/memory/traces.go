@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 
@@ -50,13 +51,14 @@ type Hit struct {
 }
 
 type Trace struct {
-	ID         string            `json:"id"`
-	At         string            `json:"at"`
-	Settings   RetrievalSettings `json:"settings"`
-	Candidates int               `json:"candidates"`
-	Abstained  bool              `json:"abstained"`
-	Hits       []Hit             `json:"hits"`
-	Tokens     *int              `json:"token_count,omitempty"`
+	Selection  *retrieval.Selection `json:"selection,omitempty"`
+	ID         string               `json:"id"`
+	At         string               `json:"at"`
+	Settings   RetrievalSettings    `json:"settings"`
+	Candidates int                  `json:"candidates"`
+	Abstained  bool                 `json:"abstained"`
+	Hits       []Hit                `json:"hits"`
+	Tokens     *int                 `json:"token_count,omitempty"`
 }
 
 func point(v time.Time) *time.Time {
@@ -80,7 +82,7 @@ func writeTrace(tx *sql.Tx, o SearchOptions, count int, anchors map[string]strin
 		s.PolicyRevision = &o.policy.Revision
 		s.BelowFloor = o.belowFloor
 	}
-	t := Trace{ID: uuid.NewString(), At: now(), Settings: s, Candidates: count, Abstained: r.Abstained, Hits: []Hit{}, Tokens: r.Tokens}
+	t := Trace{Selection: r.Selection, ID: uuid.NewString(), At: now(), Settings: s, Candidates: count, Abstained: r.Abstained, Hits: []Hit{}, Tokens: r.Tokens}
 	for i, m := range r.Memories {
 		t.Hits = append(t.Hits, Hit{Match: r.Ranking[i], Anchor: anchors[m.ID], EvidenceID: m.EvidenceID})
 	}
@@ -111,10 +113,45 @@ func (s *Store) Traces(ctx context.Context, f Filter) ([]Trace, error) {
 		if err = rows.Scan(&id, &at, &raw); err != nil {
 			return nil, err
 		}
-		if !ValidID(id) || len(raw) > 64<<10 || json.Unmarshal([]byte(raw), &t) != nil || t.At != at || t.ID != id || len(t.Hits) > 5 || t.Abstained != (len(t.Hits) == 0) {
+		if !ValidID(id) || len(raw) > 64<<10 || json.Unmarshal([]byte(raw), &t) != nil || t.At != at || t.ID != id || !t.validSelection() || len(t.Hits) > 5 || t.Abstained != (len(t.Hits) == 0) {
 			return nil, ErrUnsafe
 		}
 		traces = append(traces, t)
 	}
 	return traces, rows.Err()
+}
+
+// Keep arbitrary metadata out of responses even if a stored explanation was
+// damaged. Older traces have no estimated context selection.
+func (t Trace) validSelection() bool {
+	s := t.Selection
+	if s == nil {
+		return true
+	}
+	if s.Policy != retrieval.PrefixPolicy && s.Policy != retrieval.TaskPolicy || !s.Estimated || s.Estimator != retrieval.EstimatedTokens ||
+		t.Settings.Budget == nil || t.Tokens == nil || *t.Tokens < 0 || *t.Tokens > *t.Settings.Budget ||
+		s.Considered > 20 || s.Considered != len(t.Hits)+len(s.Omissions) || s.BeforeSelection < 0 || s.BeforeSelection != t.Candidates-s.Considered {
+		return false
+	}
+	counts := map[string]int{}
+	seen := map[string]bool{}
+	for _, h := range t.Hits {
+		if !ValidID(h.ID) || !ValidID(h.EvidenceID) || seen[h.ID] {
+			return false
+		}
+		seen[h.ID] = true
+	}
+	for _, o := range s.Omissions {
+		if !ValidID(o.ID) || !ValidID(o.EvidenceID) || seen[o.ID] {
+			return false
+		}
+		switch o.Reason {
+		case "budget", "byte_limit", "duplicate", "item_limit", "prefix_stopped":
+		default:
+			return false
+		}
+		seen[o.ID] = true
+		counts[o.Reason]++
+	}
+	return maps.Equal(counts, s.Counts)
 }

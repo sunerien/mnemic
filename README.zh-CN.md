@@ -301,7 +301,18 @@ flowchart TB
     class vec opt
 ```
 
-[排序模块](internal/retrieval)负责融合和预算裁剪。向量检索、精排和 Token 计数各自需要启用对应的[本机模型能力](internal/provider)。回放没有选出有效证据时，该候选会被移除，不会用今天的值补位。
+[排序模块](internal/retrieval)负责融合和预算裁剪。向量检索、精排和模型分词计数各自需要启用对应的[本机模型能力](internal/provider)。回放没有选出有效证据时，该候选会被移除，不会用今天的值补位。
+
+### 在小窗口中选取任务记忆
+
+```sh
+./bin/mnemic recall --workspace --query storage --hybrid --context-policy task --token-budget 200
+./bin/mnemic serve --workspace --hybrid --context-policy task --token-budget 200
+```
+
+`task` 会从最多 20 条匹配中选取最多 5 条完整记忆。排序考虑相关性、类型、证据新鲜度、置顶和已确认的前置或替代关系。它跳过重复的长文本，遇到放不下的条目仍会继续尝试后面的短条目。对照策略 `prefix` 在第一条放不下时停止。详见[权重、限制和实测漏选](evaluation/README.md#context-selection)。
+
+两种策略都可离线运行。估算范围**只包括 context 字段**，用渲染后的 UTF-8 字节数除以三向上取整，包含 JSON 引号和转义、编号与换行。其他返回字段和宿主提示词不计入预算。`[1]` 对应 `memories[0].evidence_id`。没有条目能放下时返回 `abstained: true`，用量为零，不返回正文。`selection` 按 ID 和数量解释省略原因。省略 `--context-policy` 即可沿用普通检索或原有的 `--models --token-budget` 分词器路径。
 
 ### 结构化证据和项目画像
 
