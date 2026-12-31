@@ -103,10 +103,21 @@ func Projects(home string) ([]Project, error) {
 // Serialize local enrollment and publish the registry with one rename.
 // Readers see either snapshot and never need write access.
 func update(home string, fn func([]binding) ([]binding, error)) error {
+	return updateWhen(home, nil, fn)
+}
+
+type guard func([]binding) error
+
+func updateWhen(home string, before guard, fn func([]binding) ([]binding, error)) error {
 	return withHomeLock(home, func() error {
 		rows, err := registry(home)
 		if err != nil {
 			return err
+		}
+		if before != nil {
+			if err := before(rows); err != nil {
+				return err
+			}
 		}
 		rows, err = fn(rows)
 		if err != nil {
@@ -157,11 +168,13 @@ func writeSettings(home, name string, v any) error {
 	return os.Rename(f.Name(), filepath.Join(home, name))
 }
 
-func Forget(home, id string) error {
+func Forget(home, id string) error { return forget(home, id, nil) }
+
+func forget(home, id string, before guard) error {
 	if !memory.ValidID(id) {
 		return memory.ErrInvalid
 	}
-	return update(home, func(rows []binding) ([]binding, error) {
+	return updateWhen(home, before, func(rows []binding) ([]binding, error) {
 		for i, r := range rows {
 			if r.ID == id {
 				return slices.Delete(rows, i, i+1), nil

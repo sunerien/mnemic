@@ -14,11 +14,15 @@ import (
 // Stage on the same volume, ignored by Git before any data arrives. A crash
 // after the rename but before registry publication needs explicit registration.
 func Init(ctx context.Context, home, root, name, legacyID string) (Project, error) {
+	return initialize(ctx, home, root, name, legacyID, nil)
+}
+
+func initialize(ctx context.Context, home, root, name, legacyID string, before guard) (Project, error) {
 	var p Project
 	if name != "" && !validName(name) || legacyID != "" && !memory.ValidID(legacyID) {
 		return p, memory.ErrInvalid
 	}
-	err := update(home, func(rows []binding) ([]binding, error) {
+	err := updateWhen(home, before, func(rows []binding) ([]binding, error) {
 		if _, err := rootKey(root); err != nil {
 			return nil, err
 		}

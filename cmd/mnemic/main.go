@@ -34,6 +34,8 @@ Usage: mnemic <command> (--project <name> | --workspace) [options]
   init       Create or reopen a project
   serve      Run an MCP server on stdio. Optional --task-hints requires --workspace
   codex-hook --workspace   Check a Codex SessionStart or UserPromptSubmit event on stdin
+  web --manage --root /absolute/workspace [--root ...] --confirm [--open]
+             Manage only these folders for 15 minutes. Keep the URL private.
   web --all [--open]    Browse all locally registered workspaces
   web        [--open]   Print a private viewer URL and optionally open it in a browser
   capture    Show this project's effective capture mode. Change with --mode MODE --confirm
@@ -135,6 +137,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	opts.register(fs, cmd)
 	var project, id, key, query, sourceProject, destination, display, mode string
 	var confirm, accept, reject, markdown, openBrowser, workspace, all, taskHints bool
+	var roots []string
+	var manage bool
 	var revision, depth int
 	var evidence string
 	f := memory.Filter{Limit: 20}
@@ -156,6 +160,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		withID()
 		write()
 	case "web":
+		write()
+		fs.BoolVar(&manage, "manage", false, "authorize local management")
+		fs.Func("root", "approved absolute workspace directory", func(s string) error { roots = append(roots, s); return nil })
 		fs.BoolVar(&all, "all", false, "show registered projects")
 		fs.BoolVar(&openBrowser, "open", false, "open the viewer in a browser")
 	case "backup":
@@ -208,7 +215,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return memory.ErrInvalid
 	}
 	// Reject repeated flags, especially competing project names or confirmations.
-	fs.VisitAll(func(f *flag.Flag) { f.Value = &single{Value: f.Value} })
+	fs.VisitAll(func(f *flag.Flag) {
+		if f.Name != "root" {
+			f.Value = &single{Value: f.Value}
+		}
+	})
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (cmd == "review" || cmd == "profile-set") && accept == reject {
 		return memory.ErrInvalid
 	}
@@ -228,6 +239,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	path, err := home()
 	if err != nil {
 		return err
+	}
+	if cmd == "web" && (manage || len(roots) > 0 || confirm) {
+		if !manage || len(roots) == 0 || selectors != 0 || all {
+			return memory.ErrInvalid
+		}
+		if !confirm {
+			return memory.ErrConfirm
+		}
+		return console.ServeManagement(ctx, path, roots, out, openBrowser)
 	}
 	if all {
 		if selectors != 0 {

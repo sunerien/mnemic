@@ -1,4 +1,4 @@
-// Package console serves an opt-in, read-only viewer on a random loopback port.
+// Package console serves a read-only viewer or separately authorized management session on a random loopback port.
 package console
 
 import (
@@ -24,28 +24,36 @@ import (
 	"github.com/sunerien/mnemic/internal/workspace"
 )
 
-//go:embed index.html app.js style.css
+//go:embed index.html app.js manage.js style.css
 var assets embed.FS
 
 func Serve(ctx context.Context, db *memory.Store, out io.Writer, openBrowser bool) error {
-	return serve(ctx, db, "", out, openBrowser)
+	return serve(ctx, db, "", out, openBrowser, nil)
 }
 
 func ServeProjects(ctx context.Context, home string, out io.Writer, openBrowser bool) error {
 	if _, err := workspace.Projects(home); err != nil {
 		return err
 	}
-	return serve(ctx, nil, home, out, openBrowser)
+	return serve(ctx, nil, home, out, openBrowser, nil)
 }
 
-func serve(ctx context.Context, db *memory.Store, home string, out io.Writer, openBrowser bool) error {
+func ServeManagement(ctx context.Context, home string, roots []string, out io.Writer, openBrowser bool) error {
+	m, err := newManagement(home, roots, time.Now)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, nil, home, out, openBrowser, m)
+}
+
+func serve(ctx context.Context, db *memory.Store, home string, out io.Writer, openBrowser bool, m *management) error {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
 	defer l.Close()
 	host, key := l.Addr().String(), rand.Text()
-	server := &http.Server{Handler: viewer(db, home, host, key), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	server := &http.Server{Handler: consoleHandler(db, home, host, key, m), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	link := fmt.Sprintf("http://%s/#%s", host, key)
 	if _, err = fmt.Fprintln(out, link); err != nil {
 		return err
@@ -87,6 +95,10 @@ func handler(db *memory.Store, host, key string) http.Handler {
 
 // A single-project link must never grant access to the local registry.
 func viewer(single *memory.Store, home, host, key string) http.Handler {
+	return consoleHandler(single, home, host, key, nil)
+}
+
+func consoleHandler(single *memory.Store, home, host, key string, m *management) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -94,7 +106,7 @@ func viewer(single *memory.Store, home, host, key string) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		if r.Host != host || r.Method != http.MethodGet {
+		if r.Host != host || r.Method != http.MethodGet && (m == nil || r.Method != http.MethodPost) || m != nil && !loopback(r.RemoteAddr) {
 			w.WriteHeader(403)
 			return
 		}
@@ -102,7 +114,7 @@ func viewer(single *memory.Store, home, host, key string) http.Handler {
 		if file == "" {
 			file = "index.html"
 		}
-		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" {
+		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
 			data, err := assets.ReadFile(file)
 			if err != nil {
 				w.WriteHeader(500)
@@ -112,7 +124,7 @@ func viewer(single *memory.Store, home, host, key string) http.Handler {
 			w.Write(data)
 			return
 		}
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+key)) != 1 {
+		if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+key)) != 1 {
 			w.WriteHeader(403)
 			return
 		}
@@ -121,12 +133,28 @@ func viewer(single *memory.Store, home, host, key string) http.Handler {
 			return
 		}
 		view := strings.TrimPrefix(file, "api/")
+		if m != nil {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !m.live() {
+				w.WriteHeader(403)
+				return
+			}
+			if r.Method == http.MethodPost {
+				m.write(w, r, view)
+				return
+			}
+		}
 		if view == "projects" {
 			if r.URL.RawQuery != "" {
 				w.WriteHeader(400)
 				return
 			}
 			h.Set("Content-Type", "application/json")
+			if m != nil {
+				m.index(w)
+				return
+			}
 			if single != nil {
 				json.NewEncoder(w).Encode(map[string]string{"single": single.Name})
 				return
@@ -147,7 +175,15 @@ func viewer(single *memory.Store, home, host, key string) http.Handler {
 				return
 			}
 			var err error
-			db, err = workspace.OpenID(home, parts[1])
+			if m != nil {
+				if !m.selectionMatches(r) || m.selected < 0 || m.grants[m.selected].Choice().ID != parts[1] || m.grants[m.selected].Choice().Status != "registered" {
+					w.WriteHeader(403)
+					return
+				}
+				db, err = m.grants[m.selected].OpenRead()
+			} else {
+				db, err = workspace.OpenID(home, parts[1])
+			}
 			if err != nil {
 				w.WriteHeader(404)
 				return

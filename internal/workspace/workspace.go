@@ -208,12 +208,14 @@ func checkGit(root string) error {
 	return nil
 }
 
-func Register(home, root, id string) (Project, error) {
+func Register(home, root, id string) (Project, error) { return register(home, root, id, nil) }
+
+func register(home, root, id string, before guard) (Project, error) {
 	var p Project
 	if !memory.ValidID(id) {
 		return p, memory.ErrInvalid
 	}
-	err := update(home, func(rows []binding) ([]binding, error) {
+	err := updateWhen(home, before, func(rows []binding) ([]binding, error) {
 		if _, err := rootKey(root); err != nil {
 			return nil, err
 		}

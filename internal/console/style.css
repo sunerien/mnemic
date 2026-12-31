@@ -79,3 +79,34 @@ aside code { margin-top:0; overflow-wrap:anywhere }
   aside:has(button) p, aside:has(button) code { display:none }
   .multiple main { padding-top:12px }
 }
+
+#access { font-variant-numeric:tabular-nums }
+#end-session, #workspace button { font-size:14px; white-space:nowrap }
+#projects small { font-size:12px; font-weight:450 }
+#workspace:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 20px; margin:16px 0 24px; background:white; border-radius:12px; border:1px solid #d7e2f4 }
+#workspace div { min-width:0; overflow-wrap:anywhere }
+#workspace b { display:block; font-size:14px; color:#2156ba }
+#workspace input { width:100%; margin-top:8px }
+#workspace code { margin:3px 0 0 }
+#workspace p { font-size:14px; margin:4px 0 0 }
+#notice { padding:10px 16px; border-left:3px solid #2159d2; background:#e6efff; color:#174ca9; font-size:14px }
+#notice.error { background:#fff2ee; color:#902d19; border-color:#be422d }
+dialog { width:min(92%,520px); color:inherit; border:1px solid #dce5f2; border-radius:18px; padding:26px; box-shadow:0 16px 70px #14274730; overflow-wrap:anywhere }
+dialog::backdrop { background:#10234566 }
+dialog h2 { font-size:21px; color:inherit }
+dialog dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px 18px; font-size:14px }
+dialog dt, #impact { font-size:14px; color:#506480 }
+dialog dd { margin:0; white-space:pre-wrap; unicode-bidi:plaintext }
+.buttons { display:flex; gap:12px; justify-content:flex-end; margin-top:22px }
+.primary { background:#2159d2; color:#fff; border-color:#2159d2 }
+.primary:hover { background:#1845aa }
+.primary.danger { background:#ab3327; border-color:#ab3327 }
+.primary.danger:hover { background:#8d231c }
+@media (max-width:520px) {
+  body:has(#end-session:not([hidden])) #project { display:none }
+  #end-session { padding:6px 9px; font-size:13px }
+  #workspace:not([hidden]) { flex-direction:column; align-items:stretch; padding:14px; gap:12px }
+  dialog { padding:18px }
+  header strong { font-size:17px }
+  #access { font-size:12px }
+}

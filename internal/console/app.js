@@ -1,6 +1,6 @@
 "use strict";
 const $ = (selector) => document.querySelector(selector);
-const key = location.hash.slice(1);
+let key = location.hash.slice(1);
 history.replaceState(null, "", "/");
 let scope = "";
 let view = "active", offset = 0, query = "", serial = 0;
@@ -13,7 +13,11 @@ function add(parent, tag, text) {
 }
 
 async function read(path) {
-  const res = await fetch("/api/" + scope + path, {headers: {Authorization: "Bearer " + key}});
+  const selection = manage.selection();
+  const res = await fetch("/api/" + scope + path, {redirect: "error", headers: {
+    Authorization: "Bearer " + key, ...selection && {"X-Mnemic-Selection": selection}
+  }});
+  if (res.status === 403 && selection && selection === manage.selection()) manage.stop();
   if (!res.ok) throw new Error();
   return res.json();
 }
@@ -173,7 +177,7 @@ async function load() {
 }
 $("form").onsubmit = (event) => {
   event.preventDefault();
-  query = $("input").value.trim();
+  query = $('form input').value.trim();
   offset = 0;
   load();
 };
@@ -182,7 +186,7 @@ for (const button of document.querySelectorAll("nav button")) {
     $('[aria-pressed="true"]').setAttribute("aria-pressed", "false");
     button.setAttribute("aria-pressed", "true");
     view = button.dataset.view;
-    query = $("input").value = "";
+    query = $('form input').value = "";
     offset = 0;
     load();
   };
@@ -201,6 +205,7 @@ async function start() {
   $("#layout").classList.add("multiple");
   $("aside").hidden = false;
   $("#project").textContent = "项目工作区";
+  if (index.management) return manage.start(index);
   if (!index.projects.length) {
     $("#status").textContent = "还没有登记项目。请在终端中初始化项目，然后重新打开完整链接。";
     return;

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Local management
+
+- Manage explicitly approved workspaces in a separate 15-minute browser session. Create, register, relocate or forget a project after reviewing its identity. Existing viewer links stay read-only.
+
 ### Capture controls
 
 - Add project-specific manual, confirmed and draft modes. The default remains explicit confirmation. The opt-in draft queue revalidates local permission and requires separate review before publication.
