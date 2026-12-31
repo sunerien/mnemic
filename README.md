@@ -234,6 +234,12 @@ Run `./bin/mnemic web --project atlas` to print a private loopback URL. Open the
 
 Hybrid mode (`--hybrid`) combines FTS5, topics and entity labels using reciprocal rank fusion. Optional flags include `--decay` and `--weights '{"keyword":0.7,"entity":0.3}'`. Only the CLI can explicitly reinforce selected evidence with `recall --hybrid --reinforce --confirm`. This is incompatible with decay and replay.
 
+### Inspect a local recall
+
+Open **召回分析** in a viewer or management session. Enter a query to run the same offline ranking as `recall --hybrid`. Each result shows its current evidence ID, keyword and entity contributions and a link to the decision timeline. The inspector explains empty results and the top-five cutoff. It runs without models, decay, replay, reinforcement or trace writes. Switching projects clears the query and results.
+
+The counters show visible active and deleted records and the current review queue. A conflict is a pending proposal against an active record, so multiple proposals can count for one topic. Storage is allocated SQLite pages including free pages, excluding journals and backups. Recall frequency uses up to the 100 most recently recorded requests in this project, including abstentions. A result counts only when the returned record and evidence IDs both match. The displayed interval runs from the first sample to the last. Missing or unreadable samples show as unavailable. Untraced traffic is outside this measure.
+
 ### How hybrid recall selects evidence
 
 [Search](internal/memory/search.go) finds active memories before replay. Searching for `storage` can find the current Redis decision and then recover SQLite with a February cutoff. Searching for the old value `SQLite` alone can miss the record before replay starts.

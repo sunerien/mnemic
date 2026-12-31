@@ -24,7 +24,7 @@ import (
 	"github.com/sunerien/mnemic/internal/workspace"
 )
 
-//go:embed index.html app.js manage.js changes.js review.js transfers.js style.css
+//go:embed index.html app.js manage.js changes.js review.js transfers.js inspector.js style.css
 var assets embed.FS
 
 func Serve(ctx context.Context, db *memory.Store, out io.Writer, openBrowser bool) error {
@@ -120,7 +120,7 @@ func consoleHandler(single *memory.Store, home, host, key string, m *management)
 		if file == "" {
 			file = "index.html"
 		}
-		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "changes.js": "text/javascript", "review.js": "text/javascript", "transfers.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
+		if mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "manage.js": "text/javascript", "changes.js": "text/javascript", "review.js": "text/javascript", "transfers.js": "text/javascript", "inspector.js": "text/javascript", "style.css": "text/css"}[file]; mime != "" && r.Method == http.MethodGet {
 			data, err := assets.ReadFile(file)
 			if err != nil {
 				w.WriteHeader(500)
@@ -248,6 +248,17 @@ func read(r *http.Request, db *memory.Store, view string, managed bool) (any, er
 		}
 	}
 	switch view {
+	case "inspect":
+		// Leave query text out of request URLs, history and referrers.
+		const field = "X-Mnemic-Query"
+		if len(r.Header.Values(field)) > 1 || len(r.Header.Get(field)) > 12000 || r.URL.RawQuery != "" {
+			return nil, memory.ErrInvalid
+		}
+		text, err := url.PathUnescape(r.Header.Get(field))
+		if err != nil {
+			return nil, memory.ErrInvalid
+		}
+		return db.Inspect(ctx, text)
 	case "profile":
 		snapshot, err := db.Profile(ctx, 0)
 		if errors.Is(err, memory.ErrNotFound) {

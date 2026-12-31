@@ -65,6 +65,10 @@ func (o SearchOptions) Validate() error {
 }
 
 func (s *Store) Search(ctx context.Context, q string, o SearchOptions) (SearchResult, error) {
+	return s.search(ctx, q, o, nil)
+}
+
+func (s *Store) search(ctx context.Context, q string, o SearchOptions, poolSize *int) (SearchResult, error) {
 	var empty SearchResult
 	if err := o.Validate(); err != nil {
 		return empty, err
@@ -120,6 +124,9 @@ func (s *Store) Search(ctx context.Context, q string, o SearchOptions) (SearchRe
 		return empty, err
 	}
 	candidates := len(ranked)
+	if poolSize != nil {
+		*poolSize = candidates
+	}
 	if o.Decay {
 		ranked, err = s.projectSalience(ctx, ranked, pool, o, time.Now())
 		if err != nil {

@@ -9,6 +9,7 @@
 <script src="/changes.js" defer></script>
 <script src="/transfers.js" defer></script>
 <script src="/manage.js" defer></script>
+<script src="/inspector.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -26,8 +27,8 @@
 <div id="workspace" hidden></div>
 <div id="transfers" class="actions" hidden></div>
 <p id="notice" role="status" hidden></p>
-<nav aria-label="记忆视图"><button data-view="active" aria-pressed="true">生效中</button><button data-view="pending" aria-pressed="false">待审核</button><button data-view="deleted" aria-pressed="false">已删除</button><button data-view="profile" aria-pressed="false">项目画像</button></nav>
-<form><input type="search" maxlength="200" aria-label="搜索记忆" placeholder="搜索主题或正文"><button type="submit">搜索</button></form>
+<nav aria-label="记忆视图"><button data-view="active" aria-pressed="true">生效中</button><button data-view="pending" aria-pressed="false">待审核</button><button data-view="deleted" aria-pressed="false">已删除</button><button data-view="profile" aria-pressed="false">项目画像</button><button data-view="inspect" aria-pressed="false">召回分析</button></nav>
+<form><input type="search" autocomplete="off" spellcheck="false" maxlength="200" aria-label="搜索记忆" placeholder="搜索主题或正文"><button type="submit">搜索</button></form>
 <p id="status" role="status"></p>
 <section aria-label="结果"></section>
 <footer hidden><button id="prev">上一页</button><span></span><button id="next">下一页</button></footer>

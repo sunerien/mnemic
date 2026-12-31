@@ -12,9 +12,10 @@ function add(parent, tag, text) {
   return el;
 }
 
-async function read(path) {
+async function read(path, inspectionQuery) {
   const selection = manage.selection();
   const res = await fetch("/api/" + scope + path, {redirect: "error", headers: {
+    ...inspectionQuery && {"X-Mnemic-Query": encodeURIComponent(inspectionQuery)},
     Authorization: "Bearer " + key, ...selection && {"X-Mnemic-Selection": selection}
   }});
   if (res.status === 403 && selection && selection === manage.selection()) manage.stop();
@@ -148,12 +149,18 @@ async function load(reveal) {
   const request = ++serial;
   $("section").replaceChildren();
   $("footer").hidden = true;
+  diagnostics.form(view === "inspect");
   $("form").hidden = view === "pending" || view === "profile";
   const status = $("#status");
   status.textContent = "正在读取…";
   const params = new URLSearchParams({offset});
   if (query) params.set("q", query);
   try {
+    if (view === "inspect") {
+      const info = await read("inspect", query);
+      if (request === serial) diagnostics.render(info);
+      return;
+    }
     const rows = await read(view === "profile" ? view : view + "?" + params);
     if (request !== serial) return;
     if (view === "profile") return profile(rows);
