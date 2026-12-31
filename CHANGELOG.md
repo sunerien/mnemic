@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Decision previews
+
+- Add read-only MCP `suggest_memory` and optional guarded `retain` arguments. Conflict previews cite the current evidence. Confirmed submissions use the existing local review flow and survive retries.
+
 ### Task hints
 
 - Add opt-in Codex startup guidance and workspace-scoped `serve --task-hints`. Prompt matches carry current evidence IDs for verification with `get_memory`. Standard MCP tools and the command-only prompt hook keep their defaults.

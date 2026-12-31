@@ -53,7 +53,7 @@ func addTaskHints(server *mcp.Server, db *memory.Store, cwd string) {
 			},
 		},
 	}, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		a, err := fields(r.Params.Arguments)
+		a, err := fields(r.Params.Arguments, 3)
 		session, _ := a["session_id"].(string)
 		prompt, _ := a["prompt"].(string)
 		// The event cannot choose a project or cause a filesystem lookup.

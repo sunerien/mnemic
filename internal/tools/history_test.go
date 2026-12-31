@@ -40,7 +40,7 @@ func TestOptionalHistoryTools(t *testing.T) {
 	}
 	defer c.Close()
 	tools, err := c.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 11 {
+	if err != nil || len(tools.Tools) != 12 {
 		t.Fatal(tools, err)
 	}
 	for _, x := range tools.Tools {

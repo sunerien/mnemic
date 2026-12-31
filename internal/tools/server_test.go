@@ -29,7 +29,7 @@ func TestTools(t *testing.T) {
 	}
 	defer c.Close()
 	list, err := c.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != 6 {
+	if err != nil || len(list.Tools) != 7 {
 		t.Fatal(list, err)
 	}
 	for _, tool := range list.Tools {
@@ -77,7 +77,7 @@ func TestTools(t *testing.T) {
 
 func TestAmbiguousInputs(t *testing.T) {
 	for _, raw := range []string{`{"confirm":false,"confirm":true}`, `{"id":"x","id":"y"}`, "[]", "{}{}", `{"q":{}}`, strings.Repeat(" ", 65537) + "{}"} {
-		if _, err := fields([]byte(raw)); err == nil {
+		if _, err := fields([]byte(raw), 5); err == nil {
 			t.Error("ambiguous payload")
 		}
 	}
