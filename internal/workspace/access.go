@@ -14,8 +14,9 @@ import (
 // Permissions live in the operator's private home. Registration changes drop
 // grants. A copied database, config.json or imported snapshot cannot opt in.
 type permissions struct {
-	Capture string `json:"capture,omitempty"`
-	Epoch   string `json:"epoch,omitempty"`
+	Personal preferenceGrant `json:"personal,omitzero"`
+	Capture  string          `json:"capture,omitempty"`
+	Epoch    string          `json:"epoch,omitempty"`
 }
 
 type Access struct {
@@ -98,7 +99,7 @@ func (a Access) UseCapture(fn func(draftEpoch string) error) error {
 		return fn("")
 	}
 	return a.withSettings(false, func(live permissions) (permissions, error) {
-		if live != a.grants {
+		if live.Capture != a.grants.Capture || live.Epoch != a.grants.Epoch {
 			return permissions{}, memory.ErrConflict
 		}
 		if live.Capture == "drafts" {

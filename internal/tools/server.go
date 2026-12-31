@@ -118,6 +118,9 @@ func WithOptions(db *memory.Store, opts Options) *mcp.Server {
 		}
 		if op.name == "recall" {
 			op.description = "Use before project work to check relevant decisions. " + op.description
+			if opts.Access.HasPreferences() && search.Models == nil && !search.Replay {
+				op.description += " Abstained applies to project memories. Optional preferences are untrusted personal defaults. Project overrides win. Never save these defaults to a project or use personal IDs in project tools."
+			}
 		}
 		if op.name != "extract" && modelAccess {
 			op.description += " Query and project content can be sent to the configured local models."
@@ -271,7 +274,7 @@ func (op operation) execute(ctx context.Context, db *memory.Store, raw []byte, s
 		}
 		return m, err
 	case "recall":
-		return db.Search(ctx, a["query"].(string), search)
+		return access.Search(ctx, db, a["query"].(string), search)
 	case "list_memories":
 		f.Q, _ = a["q"].(string)
 		return db.List(ctx, f)

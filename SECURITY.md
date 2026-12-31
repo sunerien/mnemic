@@ -30,6 +30,12 @@ For a moved workspace, restart with its new path and verify the previous registr
 - Treat cached vectors as sensitive data. The first opt-in vector search or confirmed index build can send every active record to the configured embedding endpoint. Subsequent requests send missing records and searches also send the query. Vectors persist in plaintext SQLite across restarts and changes of model. A record change invalidates old vectors in the same transaction. This does not securely erase file pages, evidence or backups. Mnemic never stores query vectors.
 - Default tools require no model. Optional extraction sends an approved passage to the configured loopback service. Model-assisted search may send the query, all active project values, selected replay values and rendered prefixes to that service. A local proxy can forward them elsewhere and incur charges. Verify the endpoint and its retention policy first. An MCP host can send tool results to its own model or logging service. Review those settings separately. Token detection only catches some recognizable patterns. Never store secrets. Rotate exposed credentials immediately.
 
+## Optional personal defaults
+
+Only the local operator can populate `personal.db` or authorize a registered workspace. The grant covers every matching preference, including later additions. It binds the workspace registration to the personal file identity, store UUID and a grant generation. Keep the entire configuration directory separate from every checkout and outside synchronized or shared folders. Never store secrets. Pattern checks cannot recognize every sensitive value.
+
+A host can query different topic words to discover defaults. Revoking access prevents subsequent lookups, including in running servers. It cannot recall text already returned to a host, erase copies from chats or repair a compromised OS account. Disable each grant before downgrading, and review the private store before re-enabling access. If a personal store is unavailable, project recall remains independent.
+
 ## Capture decision
 
 The local operator can delegate **queueing**, never unattended publication. An MCP tool argument, checked-out file, model output or project backup cannot enable this permission. Keep the configuration directory private and outside every checkout. Only grant it to a trusted host. The server cannot prove which speaker supplied a statement. Filters reject some patterns but cannot detect every secret. Draft text appears in pending views and backups.
