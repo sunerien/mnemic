@@ -54,3 +54,28 @@ details code, article > code:last-child { margin-bottom:0 }
   code { font-size:12px }
   details li { padding-left:14px }
 }
+
+.multiple { width:min(1160px,94%); margin:auto; display:grid; grid-template-columns:260px minmax(0,1fr); gap:40px }
+body:has(.multiple) header div { width:min(1160px,94%) }
+.multiple main { width:100%; margin:0; padding-top:40px }
+.multiple h1 { margin:0; overflow-wrap:anywhere }
+#directory { color:#506480; margin:0 0 20px; font:13px/1.6 monospace; overflow-wrap:anywhere }
+aside { padding:48px 22px 24px 0; border-right:1px solid #dbe4f2; min-height:calc(100vh - 73px) }
+aside h2 { color:#475d7c; font-size:14px; margin:0 12px 16px }
+#projects { display:grid; gap:6px; min-width:0 }
+#projects button { display:grid; text-align:left; gap:3px; background:transparent; border:1px solid transparent; padding:10px 12px; min-width:0 }
+#projects button:hover { background:#ecf2ff }
+#projects [aria-current=true] { background:#e4edff; color:#174ebf; border-color:#c5d8ff }
+#projects span, #projects b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#projects span { direction:rtl; text-align:left; font:12px/1.5 monospace; color:#506480 }
+aside p, aside code { font-size:12px; color:#506480; margin:24px 12px 6px }
+aside code { margin-top:0; overflow-wrap:anywhere }
+@media (max-width:760px) {
+  .multiple { display:block; width:92% }
+  aside { padding:20px 0 12px; border:0; min-height:0 }
+  aside h2 { margin:0 0 10px }
+  #projects { display:flex; overflow-x:auto; padding:3px }
+  #projects button { min-width:150px; max-width:210px; flex-shrink:0 }
+  aside:has(button) p, aside:has(button) code { display:none }
+  .multiple main { padding-top:12px }
+}

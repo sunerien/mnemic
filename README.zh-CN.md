@@ -35,6 +35,8 @@ Mnemic 让智能体在新会话里继续使用项目已有的决定。它保留�
 
 脚本会编译 `bin/mnemic`，创建或重新打开本地 `demo` 项目，并在浏览器中打开只读查看器。新项目初始为空。要查看下方示例项目，运行 `./start.sh atlas`。再次启动同名项目会沿用已有数据。
 
+要在同一个页面切换多个已登记的项目，请运行 `./start.sh --all`。首次使用请先[登记工作区](#按工作区使用记忆)。此链接可以查看所有已登记工作区的路径和记忆，请妥善保管。
+
 如果浏览器没有自动打开，请复制终端输出的完整链接访问。查看器运行期间，能访问本机且持有该链接的人可以读取项目内容，请勿分享。按 Ctrl+C 停止服务。初始化后，如需手动启动且不自动打开浏览器，可运行 `./bin/mnemic web --project demo`。
 
 ### 试用命令行
@@ -220,11 +222,28 @@ CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
 codex mcp add mnemic -- "$PWD/bin/mnemic" serve --workspace
 ```
 
+在上面编译的目录执行 `M="$PWD/bin/mnemic"`，在同一个终端进入你信任的项目根目录，然后运行以下命令。**升级旧工作区时请先阅读下方迁移说明。**
+
+```sh
+"$M" init --workspace --confirm
+"$M" projects
+"$M" web --all --open
+```
+
+首次登记时可传 `--name "Atlas"` 设置显示名，默认使用文件夹名。控制台按名称和路径区分同名项目。按 Ctrl+C 关闭。仅查看当前项目可用 `"$M" web --workspace --open`。
+
 重启 Codex，在目标项目里开启新会话。Mnemic 会提示智能体在项目任务前查询相关决定，发现值得长期保留的约定时先展示键名和原文，逐条征求同意。客户端决定是否遵循这些提示。可以先说「这个项目决定使用 SQLite」，核对并批准拟保存的内容，然后换个会话直接问「这个项目用什么数据库？」。同一主题有冲突时，用 `mnemic pending --workspace` 查看提案。
 
-`--workspace` 在进程启动时绑定最近的 Git 根目录，只检查各级目录的 `.git` 标记，不读文件内容。非 Git 目录按当前目录区分。每个物理路径对应一个独立的本地项目，`serve --workspace` 会自动初始化。不同克隆、工作树或移动后的目录会使用不同的记忆库，路径被重新使用时会沿用原库。原有 `demo` 项目保持独立。
+工作区模式支持 macOS 和 Linux。CLI、MCP 和提示钩子都使用最近的 Git 根目录，嵌套仓库和工作树各自独立。非 Git 目录沿用最近的已初始化祖先，否则以当前目录为根。MCP 启动后固定绑定一个项目，切换项目请重新连接。MCP 和钩子不会自动创建或信任数据库。
 
-在目标目录执行 `/absolute/path/to/mnemic/start.sh --workspace` 可以查看同一份记忆。命令行也可以用 `--workspace` 代替 `--project 名称`。确认客户端以目标目录为工作目录启动服务，切换仓库后重新连接。客户端若总在同一目录启动服务，请使用固定项目模式。
+项目内的 `.mnemic/memory.db` 保存明文记忆，`config.json` 保存 UUID 和可选显示名。目录内的 `.gitignore` 防止普通 Git 操作误提交。不要强制添加这些文件。运行 `git clean -fdx` 或删除工作树前请另外备份。本机的 `projects.json` 位于用户配置目录下的 `mnemic` 或 `MNEMIC_HOME` 内，只登记项目标识、名称、路径和文件身份，勿将它放入仓库。
+
+**迁移、移动和恢复**
+
+1. 停止使用该项目的进程。在旧工作区的原路径执行 `"$M" migrate --workspace`，核实预览中的路径、旧库名和 UUID。用实际 UUID 替换下文的 `UUID`。
+2. 执行 `"$M" migrate --workspace --id UUID --confirm`。它保留原库，先在本机配置目录中生成并验证备份，再复制到工作区。记录输出的 `backup` 路径，用 `"$M" list --workspace` 检查结果。若在发布前中断，确认没有 `.mnemic` 后可重试。若目录已生成但未登记，请按下一步确认，切勿覆盖。
+3. 移动整个项目后，检查来源和 `.mnemic/config.json`，在新目录执行 `"$M" register --workspace --id UUID --confirm`。旧副本仍在时拒绝重复登记。要改用副本，先用 `"$M" forget --id UUID --confirm` 撤销旧登记，文件保持不变。切勿信任从陌生仓库取得的数据库。
+4. 回滚时停止进程，另存当前目录，撤销登记。使用迁移预览中的旧库名替换 `OLD_NAME`，通过 `"$M" list --project OLD_NAME` 访问原库，或用 `MNEMIC_HOME="/备份目录" "$M" list --project OLD_NAME` 打开备份。回滚不会合并迁移后的变更。
 
 ### 可选的每次提问自动检索
 
@@ -308,8 +327,8 @@ export MNEMIC_LOCAL_MODELS='{"base":"http://127.0.0.1:8000","embed":"local-embed
 
 **打开已有 Go v1、v2 或 v3 项目前**，先停止所有访问该项目的进程，并完整复制私有数据目录。首次打开会在事务内自动升级到 SQLite 结构 v4，查询和导入预览也会打开数据库。回滚时请用原二进制文件和升级前的副本。v1 已发布版本的生效时间与记录时间均取记录时刻，部分旧评分和未生成版本的重复佐证无法重建。根据旧操作补出的决策轨迹带有 `pre-v4` 标记。
 
-- `init` 会打印数据目录和稳定的项目 UUID。默认目录为 Go 用户配置目录下的 `mnemic`，macOS 上通常是 `~/Library/Application Support/mnemic`。自定义时，将 CLI 和 MCP 客户端的 `MNEMIC_HOME` 设为同一个专用绝对路径。
-- 每个项目对应 `project-<name>.db`。请使用私有目录和文件，权限分别为 0700 和 0600。SQLite、导出文件和备份都以明文保存，详见[安全策略](SECURITY.md)。
+- `init --project NAME` 会打印数据目录和稳定的项目 UUID。默认目录为 Go 用户配置目录下的 `mnemic`，macOS 上通常是 `~/Library/Application Support/mnemic`。自定义时，将 CLI 和 MCP 客户端的 `MNEMIC_HOME` 设为同一个专用绝对路径。
+- 每个具名项目对应 `project-<name>.db`。请使用私有目录和文件，权限分别为 0700 和 0600。SQLite、导出文件和备份都以明文保存，详见[安全策略](SECURITY.md)。
 - 对已升级的项目，`./bin/mnemic backup --project research --to "$HOME/research-snapshot" --confirm` 会生成并校验独立副本。目标目录必须尚不存在，父目录须已存在且可信。使用 `MNEMIC_HOME="$HOME/research-snapshot" ./bin/mnemic list --project research` 检查副本。`audit --project research` 可查看操作元数据。
 - `purge --id MEMORY_ID --project research --confirm` 会永久移除已软删除的记忆及关联证据。旧备份、磁盘残留和仅含 ID 的引用可能保留。希望日后恢复时只做软删除。
 

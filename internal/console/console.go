@@ -21,19 +21,31 @@ import (
 	"time"
 
 	"github.com/sunerien/mnemic/internal/memory"
+	"github.com/sunerien/mnemic/internal/workspace"
 )
 
 //go:embed index.html app.js style.css
 var assets embed.FS
 
 func Serve(ctx context.Context, db *memory.Store, out io.Writer, openBrowser bool) error {
+	return serve(ctx, db, "", out, openBrowser)
+}
+
+func ServeProjects(ctx context.Context, home string, out io.Writer, openBrowser bool) error {
+	if _, err := workspace.Projects(home); err != nil {
+		return err
+	}
+	return serve(ctx, nil, home, out, openBrowser)
+}
+
+func serve(ctx context.Context, db *memory.Store, home string, out io.Writer, openBrowser bool) error {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
 	defer l.Close()
 	host, key := l.Addr().String(), rand.Text()
-	server := &http.Server{Handler: handler(db, host, key), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	server := &http.Server{Handler: viewer(db, home, host, key), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	link := fmt.Sprintf("http://%s/#%s", host, key)
 	if _, err = fmt.Fprintln(out, link); err != nil {
 		return err
@@ -70,6 +82,11 @@ func launchBrowser(ctx context.Context, link string) {
 }
 
 func handler(db *memory.Store, host, key string) http.Handler {
+	return viewer(db, "", host, key)
+}
+
+// A single-project link must never grant access to the local registry.
+func viewer(single *memory.Store, home, host, key string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -103,7 +120,42 @@ func handler(db *memory.Store, host, key string) http.Handler {
 			w.WriteHeader(404)
 			return
 		}
-		data, err := read(r, db, strings.TrimPrefix(file, "api/"))
+		view := strings.TrimPrefix(file, "api/")
+		if view == "projects" {
+			if r.URL.RawQuery != "" {
+				w.WriteHeader(400)
+				return
+			}
+			h.Set("Content-Type", "application/json")
+			if single != nil {
+				json.NewEncoder(w).Encode(map[string]string{"single": single.Name})
+				return
+			}
+			entries, err := workspace.Projects(home)
+			if err != nil {
+				w.WriteHeader(500)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"projects": entries})
+			return
+		}
+		db := single
+		if single == nil {
+			parts := strings.Split(view, "/")
+			if len(parts) != 3 || parts[0] != "projects" || !memory.ValidID(parts[1]) {
+				w.WriteHeader(404)
+				return
+			}
+			var err error
+			db, err = workspace.OpenID(home, parts[1])
+			if err != nil {
+				w.WriteHeader(404)
+				return
+			}
+			defer db.Close()
+			view = parts[2]
+		}
+		data, err := read(r, db, view)
 		switch {
 		case errors.Is(err, memory.ErrInvalid):
 			w.WriteHeader(400)

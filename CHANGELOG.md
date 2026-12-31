@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Project-local workspaces
+
+- Require explicit initialization or migration for workspace mode. Keep named stores unchanged.
+- Store SQLite memory in each project's private `.mnemic/` directory. Register moved projects locally and browse registered projects with `./start.sh --all`.
+
 ### Go and SQLite
 
 - Ship one executable with a project-bound stdio MCP server, maintenance commands and an optional read-only viewer.

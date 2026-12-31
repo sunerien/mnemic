@@ -35,6 +35,8 @@ On macOS or desktop Linux, run this from the repository root with Bash and Go 1.
 
 The script builds `bin/mnemic`, creates or reopens the local `demo` project and opens its read-only viewer in your browser. A new project starts empty. Use `./start.sh atlas` to view the project from the example below. Run it again to reuse the same data.
 
+To switch between registered projects in one window, run `./start.sh --all` after [registering your workspaces](#use-memory-across-workspaces). Keep this link private. It grants access to the paths and memories of all registered workspaces.
+
 If the browser stays closed, open the full private link printed in the terminal. Anyone with the link and local access can read the project while the viewer runs. Press Ctrl+C to stop it. For a manual launch without a browser, run `./bin/mnemic web --project demo` after initialization.
 
 ### Try the CLI
@@ -220,11 +222,28 @@ CGO_ENABLED=0 go build -trimpath -o bin/mnemic ./cmd/mnemic
 codex mcp add mnemic -- "$PWD/bin/mnemic" serve --workspace
 ```
 
+Run `M="$PWD/bin/mnemic"` in the checkout above. In the same terminal, change into a trusted project root and run the commands below. **For an existing workspace, read the migration steps below first.**
+
+```sh
+"$M" init --workspace --confirm
+"$M" projects
+"$M" web --all --open
+```
+
+Add `--name "Atlas"` at initialization for a display name. The default is the folder name. The console shows paths to distinguish projects with the same name. Stop with Ctrl+C. For a link limited to this project use `"$M" web --workspace --open`.
+
 Restart Codex and start a new session in your project. Mnemic asks the agent to check relevant decisions before project work and propose the exact key and text before saving a durable choice. The host decides whether to follow that guidance. Try “We've decided to use SQLite,” review and approve the proposed entry, then ask “Which database did we choose?” in another session. Review conflicts with `mnemic pending --workspace`.
 
-`--workspace` binds at process startup to the nearest Git root. It checks ancestor `.git` markers without reading their contents. Outside Git it uses the current directory. `serve --workspace` initializes a separate local store per physical path. Other clones, worktrees and moved directories get distinct stores. Reusing a path reopens its store. Existing named projects such as `demo` stay separate.
+Workspace mode supports macOS and Linux. The CLI, MCP server and prompt hook use the nearest Git root, including nested repositories and worktrees. Outside Git they reuse the nearest initialized ancestor or start at the working directory. A running MCP server stays bound to one project. Reconnect when switching repositories. Neither MCP nor the hook silently creates or trusts a store.
 
-From the target directory, run `/absolute/path/to/mnemic/start.sh --workspace` to view the same memory. CLI commands accept `--workspace` in place of `--project NAME`. Check that your host launches the server in the intended directory and reconnect when switching repositories. Use a fixed project if your host always launches from one directory.
+The project contains plaintext memory in `.mnemic/memory.db` and its UUID and optional name in `.mnemic/config.json`. An internal `.gitignore` prevents ordinary staging. Never force-add these files. Back up separately before running `git clean -fdx` or removing a worktree. The private `projects.json` in the user configuration directory under `mnemic` or in `MNEMIC_HOME` records only identity, name, path and filesystem identifiers. Keep it outside checkouts.
+
+**Migration, moves and recovery**
+
+1. Stop all processes using the project. From the original directory, run `"$M" migrate --workspace` and verify the legacy name, path and UUID in the preview. Replace `UUID` below with the actual ID.
+2. Run `"$M" migrate --workspace --id UUID --confirm`. This preserves the original and verifies a backup in the private home before copying it into the workspace. Save the returned `backup` path and check `"$M" list --workspace`. After an interruption before publication, retry if the destination is absent. If the directory already exists but registration failed, verify it and use the next step.
+3. After moving the whole project, verify its provenance and `.mnemic/config.json`. Run `"$M" register --workspace --id UUID --confirm` in the new root. A second copy is rejected while the original exists. To switch to the copy, first run `"$M" forget --id UUID --confirm` to remove only the old registration. Never trust a database from an unfamiliar checkout.
+4. To roll back, stop the processes, save the current directory separately and forget the registration. Substitute the legacy name from the preview for `OLD_NAME`. Use `"$M" list --project OLD_NAME` to access the original or `MNEMIC_HOME="/path/to/backup" "$M" list --project OLD_NAME` to open the snapshot. Later edits are separate and do not merge back.
 
 ### Optional lookup on each prompt
 
@@ -308,8 +327,8 @@ Each project keeps normalized vectors in SQLite, separated by endpoint, model an
 
 **Before opening an existing Go v1, v2 or v3 project**, stop every process using it and copy its entire private directory. Opening the project automatically upgrades it to SQLite schema v4 in a transaction. Even a read or import preview opens the store. Roll back with the old binary and the untouched copy. Published v1 versions use recording time for both clocks. Earlier scores and unversioned duplicates may be unavailable. Reconstructed decision rows are marked `pre-v4`.
 
-- `init` prints the storage directory and stable project UUID. The default is `mnemic` under Go's user configuration directory. On macOS this is `~/Library/Application Support/mnemic`. Set `MNEMIC_HOME` to the same dedicated absolute directory for the CLI and MCP host to override it.
-- Each project uses `project-<name>.db`. Keep directories private (0700) and files private (0600). SQLite data, exports and backups are plaintext. See [security](SECURITY.md).
+- `init --project NAME` prints the storage directory and stable project UUID. The default is `mnemic` under Go's user configuration directory. On macOS this is `~/Library/Application Support/mnemic`. Set `MNEMIC_HOME` to the same dedicated absolute directory for the CLI and MCP host to override it.
+- Each named project uses `project-<name>.db`. Keep directories private (0700) and files private (0600). SQLite data, exports and backups are plaintext. See [security](SECURITY.md).
 - For a current project, `./bin/mnemic backup --project research --to "$HOME/research-snapshot" --confirm` verifies a standalone copy and requires a new directory under an existing trusted parent. Inspect the copy with `MNEMIC_HOME="$HOME/research-snapshot" ./bin/mnemic list --project research`. `audit --project research` shows operation metadata.
 - `purge --id MEMORY_ID --project research --confirm` permanently removes a soft-deleted record and its evidence graph. Old backups, disk remnants and ID-only references may survive. Prefer soft deletion when recovery matters.
 

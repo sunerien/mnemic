@@ -18,17 +18,23 @@ import (
 	"github.com/sunerien/mnemic/internal/memory"
 	"github.com/sunerien/mnemic/internal/provider"
 	"github.com/sunerien/mnemic/internal/tools"
+	ws "github.com/sunerien/mnemic/internal/workspace"
 )
 
 const help = `Mnemic | local project memory
 Usage: mnemic <command> (--project <name> | --workspace) [options]
 
-  --workspace binds to the nearest Git root or the current directory.
-  serve --workspace initializes its own local store on first use.
+  --workspace uses a trusted project directory. Run init --workspace --confirm first.
+  init --workspace [--name DISPLAY] --confirm   Create a local .mnemic store
+  projects   List registered workspaces and their paths
+  register --workspace --id UUID --confirm   Trust or relocate a verified store
+  forget --id UUID --confirm   Remove registration only
+  migrate --workspace [--id UUID --confirm]   Preview or copy legacy memory
 
   init       Create or reopen a project
   serve      Run an MCP server on stdio
   codex-hook --workspace   Check a Codex UserPromptSubmit event on stdin
+  web --all [--open]    Browse all locally registered workspaces
   web        [--open]   Print a private viewer URL and optionally open it in a browser
   retain     [--key topic] --confirm   Read a single fact from stdin
   observe    --key topic --source SOURCE [--kind fact] [--intent ASSERT]
@@ -88,11 +94,14 @@ func exitCode(args []string, err error, stderr io.Writer) int {
 			return 130
 		}
 		msg := "operation failed"
-		for _, known := range []error{memory.ErrInvalid, memory.ErrConfirm, memory.ErrConflict, memory.ErrDeleted, memory.ErrNotFound, memory.ErrSecret, memory.ErrUnsafe, memory.ErrUninitialized, memory.ErrReplayLimit, memory.ErrPoolLimit, legacy.ErrArchive, provider.ErrModel} {
+		for _, known := range []error{ws.ErrLegacy, ws.ErrTrust, ws.ErrTracked, memory.ErrInvalid, memory.ErrConfirm, memory.ErrConflict, memory.ErrDeleted, memory.ErrNotFound, memory.ErrSecret, memory.ErrUnsafe, memory.ErrUninitialized, memory.ErrReplayLimit, memory.ErrPoolLimit, legacy.ErrArchive, provider.ErrModel} {
 			if errors.Is(err, known) {
 				msg = known.Error()
 				break
 			}
+		}
+		if errors.Is(err, memory.ErrUninitialized) && len(args) > 0 && args[0] == "serve" {
+			msg += "; for a trusted workspace run mnemic init --workspace --confirm"
 		}
 		fmt.Fprintln(stderr, "mnemic:", msg, "(see mnemic --help)")
 		return 1
@@ -121,8 +130,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	fs.SetOutput(io.Discard)
 	var opts researchFlags
 	opts.register(fs, cmd)
-	var project, id, key, query, sourceProject, destination string
-	var confirm, accept, reject, markdown, openBrowser, workspace bool
+	var project, id, key, query, sourceProject, destination, display string
+	var confirm, accept, reject, markdown, openBrowser, workspace, all bool
 	var revision, depth int
 	var evidence string
 	f := memory.Filter{Limit: 20}
@@ -131,8 +140,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	withID := func() { fs.StringVar(&id, "id", "", "record or proposal ID") }
 	write := func() { fs.BoolVar(&confirm, "confirm", false, "approve this change") }
 	switch cmd {
-	case "init", "serve", "index-status", "codex-hook":
+	case "serve", "index-status", "codex-hook", "projects":
+	case "init":
+		write()
+		fs.StringVar(&display, "name", "", "workspace display name")
+	case "register", "migrate", "forget":
+		withID()
+		write()
 	case "web":
+		fs.BoolVar(&all, "all", false, "show registered projects")
 		fs.BoolVar(&openBrowser, "open", false, "open the viewer in a browser")
 	case "backup":
 		write()
@@ -194,12 +210,28 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			selectors++
 		}
 	})
-	if selectors != 1 || (!workspace && (project == "" || cmd == "codex-hook")) {
+	path, err := home()
+	if err != nil {
+		return err
+	}
+	if all {
+		if selectors != 0 {
+			return memory.ErrInvalid
+		}
+		return console.ServeProjects(ctx, path, out, openBrowser)
+	}
+	if cmd == "projects" || cmd == "forget" {
+		if selectors != 0 {
+			return memory.ErrInvalid
+		}
+		return manageWorkspace(ctx, out, cmd, path, "", id, "", confirm)
+	}
+	workspaceOnly := cmd == "codex-hook" || cmd == "register" || cmd == "migrate" || (cmd == "init" && fs.NFlag() != 1)
+	if selectors != 1 || (!workspace && (project == "" || workspaceOnly)) {
 		return memory.ErrInvalid
 	}
 	if workspace {
-		var err error
-		project, err = workspaceProject()
+		project, err = ws.Root()
 		if err != nil {
 			return err
 		}
@@ -207,14 +239,18 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if err := opts.bind(fs, cmd, confirm); err != nil {
 		return err
 	}
-	path, err := home()
-	if err != nil {
-		return err
+	if workspace && (cmd == "register" || cmd == "init" || cmd == "migrate") {
+		return manageWorkspace(ctx, out, cmd, path, project, id, display, confirm)
 	}
 	if cmd == "codex-hook" {
 		return codexHook(ctx, path, project, in, out)
 	}
-	db, err := memory.Open(path, project, cmd == "init" || (workspace && cmd == "serve"))
+	var db *memory.Store
+	if workspace {
+		db, err = ws.Open(path, project, cmd == "web")
+	} else {
+		db, err = memory.Open(path, project, cmd == "init")
+	}
 	if err != nil {
 		return err
 	}

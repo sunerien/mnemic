@@ -2,6 +2,7 @@
 const $ = (selector) => document.querySelector(selector);
 const key = location.hash.slice(1);
 history.replaceState(null, "", "/");
+let scope = "";
 let view = "active", offset = 0, query = "", serial = 0;
 
 function add(parent, tag, text) {
@@ -12,9 +13,8 @@ function add(parent, tag, text) {
 }
 
 async function read(path) {
-  const res = await fetch("/api/" + path, {headers: {Authorization: "Bearer " + key}});
+  const res = await fetch("/api/" + scope + path, {headers: {Authorization: "Bearer " + key}});
   if (!res.ok) throw new Error();
-  $("#project").textContent = res.headers.get("X-Project");
   return res.json();
 }
 
@@ -58,6 +58,7 @@ function decision(list, event) {
 }
 
 function timeline(el, id) {
+  const generation = serial;
   const details = add(el, "details", "");
   add(details, "summary", "决策轨迹");
   const list = add(details, "ol", "");
@@ -66,6 +67,7 @@ function timeline(el, id) {
   const more = add(details, "button", "加载更早记录");
   more.hidden = true;
   async function earlier() {
+    if (generation !== serial) return;
     more.disabled = true;
     state.textContent = "正在读取…";
     try {
@@ -108,6 +110,7 @@ function profile(snapshot) {
 }
 
 function card(item) {
+  const generation = serial;
   const el = add($("section"), "article", "");
   const pending = view === "pending";
   add(el, "h2", item.key || "未分类");
@@ -130,7 +133,7 @@ function card(item) {
   const details = add(el, "details", "");
   add(details, "summary", "版本记录 · v" + item.revision + " · " + item.evidence_count + " 条证据");
   details.addEventListener("toggle", async () => {
-    if (!details.open || details.querySelector("div")) return;
+    if (generation !== serial || !details.open || details.querySelector("div")) return;
     const box = add(details, "div", "正在读取…");
     box.className = "versions";
     try {
@@ -165,7 +168,7 @@ async function load() {
     $("#prev").disabled = !offset;
     $("#next").disabled = rows.length <= 20;
   } catch {
-    if (request === serial) status.textContent = "读取失败，请重新打开终端中打印的完整链接。";
+    if (request === serial) status.textContent = scope ? "此项目暂不可用，请检查目录和本机登记信息。" : "读取失败，请重新打开终端中打印的完整链接。";
   }
 }
 $("form").onsubmit = (event) => {
@@ -186,4 +189,41 @@ for (const button of document.querySelectorAll("nav button")) {
 }
 $("#prev").onclick = () => { offset -= 20; load(); };
 $("#next").onclick = () => { offset += 20; load(); };
-load();
+
+async function start() {
+  $("nav").hidden = $("form").hidden = true;
+  const index = await read("projects");
+  if (index.single) {
+    $("#project").textContent = index.single;
+    $("nav").hidden = false;
+    return load();
+  }
+  $("#layout").classList.add("multiple");
+  $("aside").hidden = false;
+  $("#project").textContent = "项目工作区";
+  if (!index.projects.length) {
+    $("#status").textContent = "还没有登记项目。请在终端中初始化项目，然后重新打开完整链接。";
+    return;
+  }
+  for (const project of index.projects) {
+    const button = add($("#projects"), "button", "");
+    add(button, "b", project.name);
+    add(button, "span", "\u2066" + project.path + "\u2069");
+    button.title = project.path;
+    button.onclick = () => {
+      for (const item of $("#projects").children) {
+        item.setAttribute("aria-current", String(item === button));
+      }
+      scope = "projects/" + encodeURIComponent(project.id) + "/";
+      $("h1").textContent = project.name;
+      $("#directory").textContent = project.path;
+      $("#directory").hidden = $("nav").hidden = false;
+      $('nav button[data-view="active"]').click();
+    };
+  }
+  $("#projects button").click();
+}
+
+start().catch(() => {
+  $("#status").textContent = "无法读取项目信息，请重新打开终端中打印的完整链接。";
+});
